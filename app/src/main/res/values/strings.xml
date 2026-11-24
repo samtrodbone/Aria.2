@@ -1,0 +1,20 @@
+<resources>
+    <string name="app_name">Aria</string>
+    <string name="nav_live">Live</string>
+    <string name="nav_mind">Mind</string>
+    <string name="nav_memory">Memory</string>
+    <string name="nav_kernel">Kernel</string>
+    <string name="aria_tagline">Bicameral Awareness • Vision • Voice • LivePatch</string>
+    <string name="cam_label">CAM</string>
+    <string name="mic_label">MIC</string>
+    <string name="voice_label">VOICE</string>
+    <string name="snap_analyze">Analyze Frame</string>
+    <string name="camera_permission_rationale">ARIA needs camera access for continuous real-time object recognition and scene translation.</string>
+    <string name="mic_permission_rationale">ARIA needs microphone access for continuous hands-free speech recognition and live voice translation.</string>
+    <string name="grant_permission">Grant Access</string>
+    <string name="permissions_dialog_title">Sensory Permissions</string>
+    <string name="permissions_dialog_subtitle">Grant runtime access so ARIA can see objects, translate text in real time, and listen continuously at will.</string>
+    <string name="permissions_grant_all">Grant Camera &amp; Mic</string>
+    <string name="permissions_open_settings">Open Settings</string>
+    <string name="permissions_continue_standby">Continue in Standby</string>
+</resources>

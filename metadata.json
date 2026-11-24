@@ -1,0 +1,6 @@
+{
+  "name": "Aria",
+  "description": "ARIA v3.2 + LivePatch bicameral epistemic companion with continuous camera, microphone, voice, real-time translation, and object recognition.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

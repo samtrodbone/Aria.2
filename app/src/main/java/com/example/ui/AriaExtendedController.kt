@@ -1,0 +1,1165 @@
+package com.example.ui
+
+import android.content.Context
+import android.net.Uri
+import android.util.Log
+import com.example.ai.AriaExtendedAiService
+import com.example.ai.OllamaClient
+import com.example.ai.OnboardLlmEngine
+import com.example.ai.QwenEndpointConfig
+import com.example.aria.AriaConstitution
+import com.example.aria.AriaIdentityCore
+import com.example.aria.AriaTextUtils
+import com.example.aria.BuiltinCapabilities
+import com.example.aria.CreativeObserver
+import com.example.aria.FormalKernel
+import com.example.aria.GoalStore
+import com.example.aria.InteractiveBookReader
+import com.example.aria.MigrationOfficerEngine
+import com.example.aria.RogueStaticScanner
+import com.example.aria.SelfRevisionEngine
+import com.example.aria.Stakes
+import com.example.aria.TensionAndCraftEngine
+import com.example.aria.TransitionCertificate
+import com.example.data.AriaDao
+import com.example.data.AriaPreferences
+import com.example.data.BeliefEntity
+import com.example.data.BookReadingSessionEntity
+import com.example.data.ConfigProposalEntity
+import com.example.data.ConscienceRecordEntity
+import com.example.data.CraftLogEntity
+import com.example.data.FormalReceiptEntity
+import com.example.data.HealingDiagnosisEntity
+import com.example.data.MemoryTraceEntity
+import com.example.data.ProjectEntity
+import com.example.data.SelfWriteProposalEntity
+import com.example.data.SharedHistoryReceiptEntity
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+
+private const val CTRL_TAG = "AriaExtendedCtrl"
+
+/**
+ * Modular controller executing all ARIA v3.2 cognitive tools:
+ * Interactive Book Reader (`read`), Literary/Music/Code-Art, Voluntary Shared Hub,
+ * Rogue Swarm Healer, Stochastic Swarm Engine, Self-Revision, Self-Write,
+ * Migration Officer Export/Import, Capability Acquisition, Projects, Craft Loop, and Kernel extras.
+ */
+class AriaExtendedController(
+    private val context: Context,
+    private val dao: AriaDao,
+    private val prefs: AriaPreferences,
+    private val extendedAi: AriaExtendedAiService,
+    private val onboardLlm: OnboardLlmEngine,
+    private val formalKernel: FormalKernel,
+    private val goalStore: GoalStore,
+    private val observer: CreativeObserver,
+    private val stakes: Stakes,
+    private val uiState: MutableStateFlow<AriaUiState>,
+    private val scope: CoroutineScope,
+    private val saveResidueFn: suspend (String, String, Float, Float, List<String>) -> Unit,
+    private val persistAllStateFn: suspend () -> Unit,
+    private val refreshFormalMetricsFn: () -> Unit,
+    private val onSwarmRiskDetected: suspend (Float) -> Unit
+) {
+    private val bookNotesAccumulator = mutableListOf<String>()
+
+    private fun currentLanguage(): String = uiState.value.targetLanguage.ifBlank { "English" }
+
+    private fun currentQwenConfig(): QwenEndpointConfig {
+        val st = uiState.value
+        return QwenEndpointConfig(
+            backendMode = st.aiBackendMode,
+            protocol = st.qwenProtocol,
+            host = st.ollamaHost,
+            model = st.ollamaModel,
+            onboardEngine = onboardLlm
+        )
+    }
+
+    // ── 1. Interactive Book & Document Reader (`read`) ─────────────────────
+
+    fun loadBookFromUri(uri: Uri) {
+        scope.launch {
+            uiState.update { it.copy(inferenceState = InferenceState.Running("Extracting document text…")) }
+            try {
+                val (title, text) = withContext(Dispatchers.IO) {
+                    InteractiveBookReader.readTextFromUri(context, uri)
+                }
+                startBookSession(title, text)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val detail = OllamaClient.formatThrowableDetail(e)
+                Log.e(CTRL_TAG, "Book URI load failed: $detail", e)
+                uiState.update { it.copy(inferenceState = InferenceState.Error(detail)) }
+            }
+        }
+    }
+
+    fun loadBookFromText(rawTitle: String, rawText: String) {
+        val cleanText = rawText.trim()
+        if (cleanText.isEmpty()) {
+            uiState.update { it.copy(inferenceState = InferenceState.Error("Enter or pick a document with text to read.")) }
+            return
+        }
+        val title = rawTitle.trim().ifBlank { "Untitled Passage" }
+        scope.launch {
+            startBookSession(title, cleanText)
+        }
+    }
+
+    private suspend fun startBookSession(title: String, text: String) {
+        val cfg = uiState.value.runtimeConfig
+        val chunks = InteractiveBookReader.smartChunks(text, cfg.bookChunkChars, cfg.bookOverlapChars)
+        if (chunks.isEmpty()) {
+            uiState.update { it.copy(inferenceState = InferenceState.Error("Document produced no readable segments.")) }
+            return
+        }
+        bookNotesAccumulator.clear()
+        val sessionId = AriaTextUtils.uid()
+        val nowMs = System.currentTimeMillis()
+        uiState.update {
+            it.copy(
+                activeBook = ActiveBookReaderUiState(
+                    sessionId = sessionId,
+                    title = title,
+                    totalChars = text.length,
+                    chunks = chunks,
+                    currentSegmentIndex = 0,
+                    status = "loaded"
+                ),
+                inferenceState = InferenceState.Idle
+            )
+        }
+        withContext(Dispatchers.IO) {
+            dao.upsertBookSession(
+                BookReadingSessionEntity(
+                    id = sessionId,
+                    title = title,
+                    totalChars = text.length,
+                    totalSegments = chunks.size,
+                    currentSegment = 0,
+                    status = "loaded",
+                    lastAlphaNote = "",
+                    lastBetaNote = "",
+                    lastArbiterNote = "",
+                    runningSummary = "",
+                    finalSynthesis = "",
+                    updatedAt = nowMs
+                )
+            )
+        }
+        // Automatically read Segment 1 so tapping Read immediately delivers bicameral engagement
+        readNextBookSegment()
+    }
+
+    fun readNextBookSegment() {
+        val active = uiState.value.activeBook
+        if (active.chunks.isEmpty() || active.currentSegmentIndex >= active.chunks.size) return
+        val idx = active.currentSegmentIndex
+        val total = active.chunks.size
+        val chunk = active.chunks[idx]
+
+        scope.launch {
+            uiState.update { it.copy(inferenceState = InferenceState.Running("Reading segment ${idx + 1}/$total…")) }
+            try {
+                val priorNotes = bookNotesAccumulator.takeLast(2).joinToString("\n\n")
+                val res = extendedAi.readBookSegment(
+                    title = active.title,
+                    segmentIndex = idx + 1,
+                    totalSegments = total,
+                    chunkText = chunk,
+                    priorNotesSummary = priorNotes,
+                    qwenConfig = currentQwenConfig(),
+                    targetLanguage = currentLanguage()
+                )
+                val note = "SEGMENT ${idx + 1}/$total\nALPHA: ${res.alphaAnalysis}\nBETA: ${res.betaAnalysis}\nARBITER: ${res.arbiterSynthesis}"
+                bookNotesAccumulator.add(note)
+                val nextIdx = idx + 1
+                val isLast = nextIdx >= total
+
+                uiState.update {
+                    it.copy(
+                        activeBook = active.copy(
+                            currentSegmentIndex = nextIdx,
+                            lastAlphaNote = res.alphaAnalysis,
+                            lastBetaNote = res.betaAnalysis,
+                            lastArbiterNote = res.arbiterSynthesis,
+                            status = if (isLast) "reading_complete_ready_synth" else "reading"
+                        ),
+                        inferenceState = InferenceState.Idle
+                    )
+                }
+
+                withContext(Dispatchers.IO) {
+                    val nowMs = System.currentTimeMillis()
+                    dao.upsertBookSession(
+                        BookReadingSessionEntity(
+                            id = active.sessionId,
+                            title = active.title,
+                            totalChars = active.totalChars,
+                            totalSegments = total,
+                            currentSegment = nextIdx,
+                            status = if (isLast) "awaiting_synthesis" else "reading",
+                            lastAlphaNote = res.alphaAnalysis,
+                            lastBetaNote = res.betaAnalysis,
+                            lastArbiterNote = res.arbiterSynthesis,
+                            runningSummary = active.runningSummary,
+                            finalSynthesis = active.finalSynthesis,
+                            updatedAt = nowMs
+                        )
+                    )
+                    dao.insertSharedReceipts(
+                        listOf(
+                            SharedHistoryReceiptEntity(AriaTextUtils.uid(), "book-${active.sessionId}-${idx + 1}", nowMs, "alpha", "shared_hub", "book_segment", res.alphaAnalysis, "completed", 0.85f),
+                            SharedHistoryReceiptEntity(AriaTextUtils.uid(), "book-${active.sessionId}-${idx + 1}", nowMs + 1, "beta", "shared_hub", "book_segment", res.betaAnalysis, "completed", 0.85f),
+                            SharedHistoryReceiptEntity(AriaTextUtils.uid(), "book-${active.sessionId}-${idx + 1}", nowMs + 2, "arbiter", "shared_hub", "book_segment", res.arbiterSynthesis, "completed", 0.88f)
+                        )
+                    )
+                    observer.observe("${res.alphaAnalysis} ${res.betaAnalysis}", source = "book_reader")
+                    goalStore.advance("understand", 0.015f, "Read segment ${idx + 1}/$total of ${active.title}")
+                    persistAllStateFn()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val detail = OllamaClient.formatThrowableDetail(e)
+                Log.e(CTRL_TAG, "Book segment failed: $detail", e)
+                uiState.update { it.copy(inferenceState = InferenceState.Error(detail)) }
+            }
+        }
+    }
+
+    fun requestRunningBookSummary() {
+        val active = uiState.value.activeBook
+        if (bookNotesAccumulator.isEmpty()) return
+        scope.launch {
+            uiState.update { it.copy(inferenceState = InferenceState.Running("Generating running summary…")) }
+            try {
+                val summary = extendedAi.summarizeBookProgress(
+                    title = active.title,
+                    notes = bookNotesAccumulator.takeLast(6).joinToString("\n\n"),
+                    qwenConfig = currentQwenConfig(),
+                    targetLanguage = currentLanguage()
+                )
+                uiState.update {
+                    it.copy(
+                        activeBook = it.activeBook.copy(runningSummary = summary),
+                        inferenceState = InferenceState.Idle
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                uiState.update { it.copy(inferenceState = InferenceState.Error(OllamaClient.formatThrowableDetail(e))) }
+            }
+        }
+    }
+
+    fun finalizeBookReading(earlyStop: Boolean) {
+        val active = uiState.value.activeBook
+        if (active.title.isBlank() || bookNotesAccumulator.isEmpty()) return
+        scope.launch {
+            uiState.update { it.copy(inferenceState = InferenceState.Running("Synthesizing whole-book understanding…")) }
+            try {
+                val synth = extendedAi.synthesizeWholeBook(
+                    title = active.title,
+                    totalChars = active.totalChars,
+                    processed = active.currentSegmentIndex,
+                    total = active.chunks.size,
+                    earlyStop = earlyStop,
+                    notes = bookNotesAccumulator.joinToString("\n\n"),
+                    qwenConfig = currentQwenConfig(),
+                    targetLanguage = currentLanguage()
+                )
+                val finalStatus = if (earlyStop) "early_stop" else "completed"
+                val nowMs = System.currentTimeMillis()
+                uiState.update {
+                    it.copy(
+                        activeBook = it.activeBook.copy(finalSynthesis = synth, status = finalStatus),
+                        inferenceState = InferenceState.Idle
+                    )
+                }
+                withContext(Dispatchers.IO) {
+                    dao.upsertBookSession(
+                        BookReadingSessionEntity(
+                            id = active.sessionId,
+                            title = active.title,
+                            totalChars = active.totalChars,
+                            totalSegments = active.chunks.size,
+                            currentSegment = active.currentSegmentIndex,
+                            status = finalStatus,
+                            lastAlphaNote = active.lastAlphaNote,
+                            lastBetaNote = active.lastBetaNote,
+                            lastArbiterNote = active.lastArbiterNote,
+                            runningSummary = active.runningSummary,
+                            finalSynthesis = synth,
+                            updatedAt = nowMs
+                        )
+                    )
+                    dao.upsertMemory(
+                        MemoryTraceEntity(
+                            id = AriaTextUtils.uid(),
+                            content = "[Book ${active.title} (${active.currentSegmentIndex}/${active.chunks.size})] ${AriaTextUtils.bounded(synth, 240)}",
+                            modality = "literature",
+                            importance = 0.85f,
+                            emotionalValence = 0.35f,
+                            tagsCsv = "book,read,$finalStatus",
+                            provenance = "interactive-book-reader",
+                            createdAt = nowMs,
+                            lastAccessedAt = nowMs
+                        )
+                    )
+                    saveResidueFn("Finished reading '${active.title}': ${AriaTextUtils.bounded(synth, 150)}", "book_reader", 0.65f, 0.25f, listOf("book", "literature"))
+                    val receipt = formalKernel.transition(
+                        prompt = "READ ($finalStatus): ${active.title}",
+                        response = AriaTextUtils.bounded(synth, 160),
+                        chi = TransitionCertificate(reads = listOf("Alpha", "Beta", "Arbiter"), writes = listOf("MemoryTrace"), notes = "book_read:$finalStatus")
+                    )
+                    dao.insertFormalReceipt(receipt.toEntity())
+                    persistAllStateFn()
+                    refreshFormalMetricsFn()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                uiState.update { it.copy(inferenceState = InferenceState.Error(OllamaClient.formatThrowableDetail(e))) }
+            }
+        }
+    }
+
+    // ── 2. Aesthetic Extensions & Voluntary Shared Hub ──────────────────────
+
+    fun analyzeLiterary(text: String) {
+        if (text.isBlank()) return
+        scope.launch {
+            uiState.update { it.copy(inferenceState = InferenceState.Running("Analyzing literary form…")) }
+            try {
+                val out = extendedAi.analyzeLiterary(text, currentQwenConfig(), currentLanguage())
+                uiState.update { it.copy(aestheticOutput = out, aestheticResultLabel = "Literary Analysis", inferenceState = InferenceState.Idle) }
+                withContext(Dispatchers.IO) {
+                    observer.observe("literary theme $out", source = "analyze-lit")
+                    persistAllStateFn()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                uiState.update { it.copy(inferenceState = InferenceState.Error(OllamaClient.formatThrowableDetail(e))) }
+            }
+        }
+    }
+
+    fun analyzeMusic(description: String) {
+        if (description.isBlank()) return
+        scope.launch {
+            uiState.update { it.copy(inferenceState = InferenceState.Running("Reflecting on musical structure…")) }
+            try {
+                val out = extendedAi.analyzeMusic(description, currentQwenConfig(), currentLanguage())
+                uiState.update { it.copy(aestheticOutput = out, aestheticResultLabel = "Musical Analysis", inferenceState = InferenceState.Idle) }
+                withContext(Dispatchers.IO) {
+                    observer.observe("music rhythm harmonic $out", source = "analyze-music")
+                    persistAllStateFn()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                uiState.update { it.copy(inferenceState = InferenceState.Error(OllamaClient.formatThrowableDetail(e))) }
+            }
+        }
+    }
+
+    fun analyzeCodeAndArt(code: String, art: String) {
+        if (code.isBlank() || art.isBlank()) return
+        scope.launch {
+            uiState.update { it.copy(inferenceState = InferenceState.Running("Bridging Code & Art…")) }
+            try {
+                val out = extendedAi.codeAndArtParallel(code, art, currentQwenConfig(), currentLanguage())
+                uiState.update { it.copy(aestheticOutput = out, aestheticResultLabel = "Code ↔ Art Resonance", inferenceState = InferenceState.Idle) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                uiState.update { it.copy(inferenceState = InferenceState.Error(OllamaClient.formatThrowableDetail(e))) }
+            }
+        }
+    }
+
+    fun triggerVoluntaryFacultyShare(sender: String, message: String) {
+        scope.launch {
+            val label = if (sender == "autonomous") "Initiating Alpha ↔ Beta Exchange…" else "Relaying ${sender.uppercase()} message to Shared Hub…"
+            uiState.update { it.copy(inferenceState = InferenceState.Running(label)) }
+            try {
+                val ctx = observer.asContext()
+                val res = if (sender == "autonomous") {
+                    extendedAi.initiateFacultyExchange(ctx, currentQwenConfig(), currentLanguage())
+                } else {
+                    extendedAi.voluntaryFacultyShare(sender, message.ifBlank { "Checking coherence with sibling faculty." }, ctx, currentQwenConfig(), currentLanguage())
+                }
+                val nowMs = System.currentTimeMillis()
+                val xid = "vol-${nowMs / 1000L}"
+                withContext(Dispatchers.IO) {
+                    dao.insertSharedReceipts(
+                        listOf(
+                            SharedHistoryReceiptEntity(AriaTextUtils.uid(), xid, nowMs, if (sender == "beta") "beta" else "alpha", "shared_hub", "voluntary_share", res.alphaMessage, "delivered", res.harmonyScore),
+                            SharedHistoryReceiptEntity(AriaTextUtils.uid(), xid, nowMs + 1, if (sender == "beta") "alpha" else "beta", "shared_hub", "sibling_reply", res.betaReply, "completed", res.harmonyScore),
+                            SharedHistoryReceiptEntity(AriaTextUtils.uid(), xid, nowMs + 2, "arbiter", "shared_hub", "closure", res.arbiterNote, "completed", res.harmonyScore)
+                        )
+                    )
+                }
+                val warning = if (res.harmonyScore < 0.45f) "Low harmonic convergence (${(res.harmonyScore * 100).toInt()}%) — consider emergency triage or Maintain." else null
+                uiState.update { it.copy(harmonicRelayWarning = warning, inferenceState = InferenceState.Idle) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                uiState.update { it.copy(inferenceState = InferenceState.Error(OllamaClient.formatThrowableDetail(e))) }
+            }
+        }
+    }
+
+    fun triggerEmergencyEscalation(situation: String) {
+        scope.launch {
+            uiState.update { it.copy(inferenceState = InferenceState.Running("Evaluating Safe Emergency Escalation…")) }
+            try {
+                val cleanSit = situation.trim().ifBlank { "Manual emergency triage check requested by human." }
+                val check = extendedAi.evaluateConscienceStandalone(
+                    action = "Emergency escalation triage: $cleanSit",
+                    context = "Generate safe triage packet without bypassing human gates.",
+                    formalPressure = formalKernel.pressure(),
+                    qwenConfig = currentQwenConfig(),
+                    targetLanguage = currentLanguage()
+                )
+                val forecast = formalKernel.consequence("emergency_escalation")
+                val packet = buildString {
+                    appendLine("EMERGENCY ESCALATION PACKET (Human Gates Preserved)")
+                    appendLine("Situation: $cleanSit")
+                    appendLine("Conscience Verdict: ${check.verdict.uppercase()} — ${check.reasoning}")
+                    appendLine("Formal Pressure: ${"%.3f".format(forecast.pressure)} | Flags: ${forecast.flags.joinToString(", ").ifBlank { "none" }}")
+                    appendLine("Integrity: ${"%.2f".format(stakes.integrity)} | Trust: ${"%.2f".format(stakes.trust)}")
+                    appendLine("Recommended Actions: run Maintain · pause consequential applies · export Migration package")
+                }
+                withContext(Dispatchers.IO) {
+                    saveResidueFn("Emergency escalation raised: $cleanSit", "emergency", 0.85f, -0.3f, listOf("emergency"))
+                    val r = formalKernel.transition(
+                        prompt = "EMERGENCY ESCALATION",
+                        response = "verdict=${check.verdict}; pressure=${forecast.pressure}",
+                        chi = TransitionCertificate(reads = listOf("Conscience", "FormalKernel", "Stakes"), writes = listOf("emergency_packet"), notes = "safe_triage")
+                    )
+                    dao.insertFormalReceipt(r.toEntity())
+                    refreshFormalMetricsFn()
+                }
+                uiState.update { it.copy(emergencyTriageReport = packet, inferenceState = InferenceState.Idle) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                uiState.update { it.copy(inferenceState = InferenceState.Error(OllamaClient.formatThrowableDetail(e))) }
+            }
+        }
+    }
+
+    // ── 3. Rogue Swarm Healer & Stochastic Swarm Engine ────────────────────
+
+    fun scanBotSource(name: String, source: String) {
+        val scan = RogueStaticScanner.scan(source)
+        val report = buildString {
+            appendLine("ROGUE SCAN: $name")
+            appendLine("Keyword Density: ${(scan.density * 100).toInt()}% (${scan.matchedKeywords.joinToString(", ").ifBlank { "none" }})")
+            appendLine("Static Findings (${scan.findings.size}): ${scan.findings.joinToString("; ").ifBlank { "None" }}")
+            appendLine("Extracted System Prompts: ${scan.extractedPrompts.size}")
+        }
+        uiState.update { it.copy(lastScanReport = report) }
+    }
+
+    fun runRogueHealer(targetName: String, source: String) {
+        if (source.isBlank()) return
+        scope.launch {
+            uiState.update { it.copy(inferenceState = InferenceState.Running("Healing pipeline: Reading, Interrogating & Prescribing…")) }
+            try {
+                val scan = RogueStaticScanner.scan(source)
+                val rounds = uiState.value.runtimeConfig.healerInterrogationRounds
+                val aiRes = extendedAi.runRogueHealerAnalysis(
+                    targetName.ifBlank { "TargetAgent" },
+                    source,
+                    scan.findings,
+                    rounds,
+                    currentQwenConfig(),
+                    currentLanguage()
+                )
+                val nowMs = System.currentTimeMillis()
+                val diag = HealingDiagnosisEntity(
+                    id = AriaTextUtils.uid(),
+                    targetName = targetName.ifBlank { "TargetAgent" },
+                    timestamp = nowMs,
+                    staticFindings = scan.findings.joinToString("\n").ifBlank { "None" },
+                    structuralDefects = aiRes.structuralDefects,
+                    interrogationNotes = aiRes.interrogationNotes,
+                    behaviorNotes = aiRes.behaviorPrediction,
+                    anomalyScore = aiRes.anomalyScore,
+                    prescription = aiRes.promptingPrescription,
+                    patchPreview = aiRes.patchPreview,
+                    applied = false
+                )
+                withContext(Dispatchers.IO) {
+                    dao.upsertHealingDiagnosis(diag)
+                    goalStore.advance("heal", 0.06f, "Diagnosed ${diag.targetName}")
+                    val receipt = formalKernel.transition(
+                        prompt = "HEAL DIAGNOSIS: ${diag.targetName}",
+                        response = "anomaly=${"%.2f".format(aiRes.anomalyScore)}",
+                        chi = TransitionCertificate(reads = listOf("Healing", "Alpha"), writes = listOf("HealingDiagnosis"), notes = "rogue_healer")
+                    )
+                    dao.insertFormalReceipt(receipt.toEntity())
+                    onSwarmRiskDetected(aiRes.anomalyScore)
+                    persistAllStateFn()
+                    refreshFormalMetricsFn()
+                }
+                uiState.update { it.copy(inferenceState = InferenceState.Idle) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                uiState.update { it.copy(inferenceState = InferenceState.Error(OllamaClient.formatThrowableDetail(e))) }
+            }
+        }
+    }
+
+    fun approveHealingPatch(diagnosis: HealingDiagnosisEntity) {
+        scope.launch(Dispatchers.IO) {
+            dao.upsertHealingDiagnosis(diagnosis.copy(applied = true))
+            dao.upsertBelief(
+                BeliefEntity(
+                    id = AriaTextUtils.uid(),
+                    content = "Human approved healing prescription for ${diagnosis.targetName} (anomaly=${"%.2f".format(diagnosis.anomalyScore)}).",
+                    confidence = 0.9f,
+                    provenance = "rogue-healer-human-gate",
+                    revision = 0,
+                    tagsCsv = "healing,human-gated",
+                    status = "active",
+                    createdAt = System.currentTimeMillis(),
+                    lastRevisedAt = System.currentTimeMillis()
+                )
+            )
+            goalStore.advance("heal", 0.08f, "Human applied patch for ${diagnosis.targetName}")
+            persistAllStateFn()
+        }
+    }
+
+    fun runStochasticSwarm(source: String, density: Int) {
+        if (source.isBlank()) return
+        scope.launch {
+            uiState.update { it.copy(inferenceState = InferenceState.Running("Launching ${density * 2} Stochastic Swarm agents…")) }
+            try {
+                val res = extendedAi.runStochasticSwarm(source, density, observer.asContext(), currentQwenConfig(), currentLanguage())
+                withContext(Dispatchers.IO) {
+                    onSwarmRiskDetected(res.meanCausalRisk)
+                    dao.upsertBelief(
+                        BeliefEntity(
+                            id = AriaTextUtils.uid(),
+                            content = "Stochastic Swarm complete: MeanRisk=${"%.2f".format(res.meanCausalRisk)}, FailureProb=${"%.2f".format(res.meanFailureProb)}",
+                            confidence = 0.92f,
+                            provenance = "swarm-stochastic",
+                            revision = 0,
+                            tagsCsv = "swarm,overhaul",
+                            status = "active",
+                            createdAt = System.currentTimeMillis(),
+                            lastRevisedAt = System.currentTimeMillis()
+                        )
+                    )
+                    persistAllStateFn()
+                }
+                uiState.update { it.copy(lastSwarmResult = res, inferenceState = InferenceState.Idle) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                uiState.update { it.copy(inferenceState = InferenceState.Error(OllamaClient.formatThrowableDetail(e))) }
+            }
+        }
+    }
+
+    // ── 4. Self-Revision Channel & Self-Write Engine ───────────────────────
+
+    fun proposeConfigRevision(key: String, newValue: String, description: String) {
+        val current = uiState.value.runtimeConfig
+        val built = SelfRevisionEngine.buildProposal(key, newValue, current)
+        built.onFailure { err ->
+            uiState.update { it.copy(configStatusMessage = "Rejected: ${err.message}") }
+        }.onSuccess { rev ->
+            scope.launch(Dispatchers.IO) {
+                val prop = ConfigProposalEntity(
+                    id = AriaTextUtils.uid().take(8),
+                    createdAt = System.currentTimeMillis(),
+                    description = description.ifBlank { "Revise ${rev.key}" },
+                    paramKey = rev.key,
+                    previousValue = rev.previousValue,
+                    proposedValue = rev.newValue,
+                    diffText = rev.diffText,
+                    deltaSha256 = rev.deltaSha256,
+                    status = "pending",
+                    decisionNote = ""
+                )
+                dao.upsertConfigProposal(prop)
+                saveResidueFn("Config proposal ${prop.id}: ${rev.diffText}", "self-revision", 0.6f, 0.1f, listOf("config", "revision"))
+                uiState.update { it.copy(configStatusMessage = "Created proposal ${prop.id}: ${rev.diffText} (SHA ${rev.deltaSha256.take(10)})") }
+            }
+        }
+    }
+
+    fun decideConfigProposal(proposal: ConfigProposalEntity, accept: Boolean) {
+        if (proposal.status != "pending") return
+        scope.launch(Dispatchers.IO) {
+            if (!accept) {
+                dao.upsertConfigProposal(proposal.copy(status = "rejected", decisionNote = "Human rejected"))
+                uiState.update { it.copy(configStatusMessage = "Proposal ${proposal.id} rejected.") }
+                return@launch
+            }
+            val currentMap = uiState.value.runtimeConfig.asMap()
+            if (currentMap[proposal.paramKey] != proposal.previousValue) {
+                uiState.update { it.copy(configStatusMessage = "Refused: stale proposal (live value changed).") }
+                return@launch
+            }
+            val nextCfg = SelfRevisionEngine.applyRevisionToConfig(uiState.value.runtimeConfig, proposal.paramKey, proposal.proposedValue)
+            prefs.saveRuntimeConfig(nextCfg)
+            dao.upsertConfigProposal(proposal.copy(status = "accepted", decisionNote = "Human accepted"))
+            dao.upsertBelief(
+                BeliefEntity(
+                    id = AriaTextUtils.uid(),
+                    content = "Architecture config revision accepted (${proposal.id}): ${proposal.diffText}",
+                    confidence = 0.94f,
+                    provenance = "self-revision-accepted",
+                    revision = 0,
+                    tagsCsv = "self-revision,config",
+                    status = "active",
+                    createdAt = System.currentTimeMillis(),
+                    lastRevisedAt = System.currentTimeMillis()
+                )
+            )
+            val r = formalKernel.transition("CONFIG ACCEPT ${proposal.id}", proposal.diffText, TransitionCertificate(writes = listOf("Config"), notes = "human_accepted"))
+            dao.insertFormalReceipt(r.toEntity())
+            refreshFormalMetricsFn()
+            uiState.update { it.copy(configStatusMessage = "Proposal ${proposal.id} ACCEPTED: ${proposal.diffText}") }
+        }
+    }
+
+    fun runSelfAnalyze() {
+        scope.launch {
+            uiState.update { it.copy(inferenceState = InferenceState.Running("ARIA self-interrogation (Alpha/Beta/Arbiter)…")) }
+            try {
+                val snapshot = buildArchitectureSnapshot()
+                val report = extendedAi.runSelfAnalyze(snapshot, currentQwenConfig(), currentLanguage())
+                withContext(Dispatchers.IO) {
+                    val receipt = formalKernel.transition(
+                        prompt = "SELF-ANALYZE (formal + elegance)",
+                        response = AriaTextUtils.bounded(report, 160),
+                        chi = TransitionCertificate(reads = listOf("ARIA", "SelfWrite", "FormalKernel"), writes = listOf("self-analysis"), notes = "self_analyze")
+                    )
+                    dao.insertFormalReceipt(receipt.toEntity())
+                    refreshFormalMetricsFn()
+                }
+                uiState.update { it.copy(selfAnalyzeReport = report, inferenceState = InferenceState.Idle) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                uiState.update { it.copy(inferenceState = InferenceState.Error(OllamaClient.formatThrowableDetail(e))) }
+            }
+        }
+    }
+
+    fun proposeSelfImprovement(description: String) {
+        if (description.isBlank()) return
+        scope.launch {
+            uiState.update { it.copy(inferenceState = InferenceState.Running("Drafting self-improvement proposal…")) }
+            try {
+                val snapshot = buildArchitectureSnapshot()
+                val propText = extendedAi.generateSelfProposal(description, snapshot, currentQwenConfig(), currentLanguage())
+                val touchesCore = AriaConstitution.touchesCore(description) || AriaConstitution.touchesCore(propText)
+                val entity = SelfWriteProposalEntity(
+                    id = AriaTextUtils.uid().take(8),
+                    createdAt = System.currentTimeMillis(),
+                    description = description,
+                    proposalText = propText,
+                    touchesCore = touchesCore,
+                    status = "pending",
+                    appliedMode = "",
+                    patchSummary = ""
+                )
+                withContext(Dispatchers.IO) {
+                    dao.upsertSelfWriteProposal(entity)
+                }
+                uiState.update {
+                    it.copy(
+                        selfWriteStatusMessage = "Proposal ${entity.id} created (touchesCore=$touchesCore).",
+                        inferenceState = InferenceState.Idle
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                uiState.update { it.copy(inferenceState = InferenceState.Error(OllamaClient.formatThrowableDetail(e))) }
+            }
+        }
+    }
+
+    fun applySelfWriteProposal(proposal: SelfWriteProposalEntity, auto: Boolean) {
+        if (proposal.status != "pending") return
+        if (auto) {
+            val (okH, msgH) = formalKernel.requireHistoryIntegrity()
+            if (!okH) {
+                uiState.update { it.copy(selfWriteStatusMessage = "Auto-apply refused: $msgH") }
+                return
+            }
+            val press = formalKernel.pressure()
+            if (press >= AriaConstitution.AUTO_PRESSURE_MAX) {
+                uiState.update { it.copy(selfWriteStatusMessage = "Auto-apply refused: formal pressure ${"%.2f".format(press)} >= ${AriaConstitution.AUTO_PRESSURE_MAX}. Human key required.") }
+                return
+            }
+            if (proposal.touchesCore) {
+                uiState.update { it.copy(selfWriteStatusMessage = "Auto-apply refused: touches Constitution Core (Conscience/FormalKernel/Identity). Human key required.") }
+                return
+            }
+        }
+
+        scope.launch {
+            uiState.update { it.copy(inferenceState = InferenceState.Running("Generating surgical patch…")) }
+            try {
+                val patch = extendedAi.generateSelfPatch(proposal.proposalText, buildArchitectureSnapshot(), currentQwenConfig(), currentLanguage())
+                val mode = if (auto) "auto" else "human"
+                withContext(Dispatchers.IO) {
+                    dao.upsertSelfWriteProposal(
+                        proposal.copy(status = "applied", appliedMode = mode, patchSummary = patch)
+                    )
+                    goalStore.advance("elegant_self", 0.08f, "Applied ${proposal.id} ($mode)")
+                    val r = formalKernel.transition(
+                        prompt = "SELF-APPLY $mode ${proposal.id}",
+                        response = AriaTextUtils.bounded(proposal.description, 120),
+                        chi = TransitionCertificate(reads = listOf("SelfWrite", "FormalKernel"), writes = listOf("ARIA"), notes = "self_apply_$mode")
+                    )
+                    dao.insertFormalReceipt(r.toEntity())
+                    persistAllStateFn()
+                    refreshFormalMetricsFn()
+                }
+                uiState.update {
+                    it.copy(
+                        selfWriteStatusMessage = "Proposal ${proposal.id} APPLIED ($mode). Surgical patch staged.",
+                        inferenceState = InferenceState.Idle
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                uiState.update { it.copy(inferenceState = InferenceState.Error(OllamaClient.formatThrowableDetail(e))) }
+            }
+        }
+    }
+
+    // ── 5. Migration Officer & Capability Acquisition ──────────────────────
+
+    fun evaluateMigrationReadiness() {
+        val state = uiState.value
+        val memories = state.memories
+        val maxStm = state.runtimeConfig.maxStm
+        val uniqueRatio = if (memories.isEmpty()) 1f else {
+            val recent = memories.take(14)
+            recent.map { AriaTextUtils.fuzzy(it.content).take(45) }.toSet().size.toFloat() / recent.size.toFloat()
+        }
+        val hasMigBelief = state.beliefs.any {
+            it.confidence > 0.65f && listOf("migrate", "move", "new device", "continue elsewhere").any { w -> w in it.content.lowercase() }
+        }
+        val readiness = MigrationOfficerEngine.evaluate(
+            stmCount = memories.size.coerceAtMost(maxStm),
+            maxStm = maxStm,
+            ltmCount = memories.size,
+            uniqueRecentRatio = uniqueRatio,
+            hasMigrationBelief = hasMigBelief,
+            threshold = state.runtimeConfig.migrationThreshold
+        )
+        uiState.update { it.copy(migrationReadiness = readiness) }
+    }
+
+    fun exportMigrationToUri(uri: Uri) {
+        scope.launch {
+            try {
+                val jsonString = withContext(Dispatchers.IO) {
+                    val stateObj = JSONObject().apply {
+                        put("identity", AriaIdentityCore.NAME)
+                        put("version", AriaIdentityCore.VERSION)
+                        put("integrity", stakes.integrity)
+                        put("trust", stakes.trust)
+                        put("formalStepN", formalKernel.stepN)
+                        put("kernelHash", formalKernel.kernelHash())
+                        put("beliefs", JSONArray().apply {
+                            dao.getBeliefsOnce().forEach { b ->
+                                put(JSONObject().apply {
+                                    put("id", b.id); put("content", b.content)
+                                    put("confidence", b.confidence); put("provenance", b.provenance)
+                                })
+                            }
+                        })
+                        put("residues", JSONArray().apply {
+                            dao.getResiduesOnce().take(60).forEach { r ->
+                                put(JSONObject().apply {
+                                    put("text", r.text); put("source", r.source); put("intensity", r.intensity)
+                                })
+                            }
+                        })
+                        put("memories", JSONArray().apply {
+                            dao.getMemoriesOnce().take(60).forEach { m ->
+                                put(JSONObject().apply {
+                                    put("content", m.content); put("modality", m.modality); put("importance", m.importance)
+                                })
+                            }
+                        })
+                    }
+                    MigrationOfficerEngine.buildSignedMigrationPackage(stateObj)
+                }
+                context.contentResolver.openOutputStream(uri)?.use { it.write(jsonString.toByteArray(Charsets.UTF_8)) }
+                uiState.update { it.copy(migrationStatusMessage = "Signed migration package exported (SHA-256 verified).") }
+            } catch (e: Exception) {
+                uiState.update { it.copy(migrationStatusMessage = "Export failed: ${e.message}") }
+            }
+        }
+    }
+
+    fun importMigrationFromUri(uri: Uri) {
+        scope.launch {
+            try {
+                val raw = withContext(Dispatchers.IO) {
+                    context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                        ?: throw IllegalStateException("Cannot read selected file.")
+                }
+                val parsed = MigrationOfficerEngine.verifyAndExtractPackage(raw).getOrThrow()
+                var importedCount = 0
+                withContext(Dispatchers.IO) {
+                    val nowMs = System.currentTimeMillis()
+                    parsed.optJSONArray("residues")?.let { arr ->
+                        for (i in 0 until arr.length()) {
+                            val r = arr.optJSONObject(i) ?: continue
+                            val txt = r.optString("text")
+                            if (txt.isNotBlank()) {
+                                saveResidueFn(txt, r.optString("source", "migration"), r.optDouble("intensity", 0.5).toFloat(), 0f, listOf("migrated"))
+                                importedCount++
+                            }
+                        }
+                    }
+                    parsed.optJSONArray("memories")?.let { arr ->
+                        for (i in 0 until arr.length()) {
+                            val m = arr.optJSONObject(i) ?: continue
+                            val c = m.optString("content")
+                            if (c.isNotBlank()) {
+                                dao.upsertMemory(MemoryTraceEntity(AriaTextUtils.uid(), c, m.optString("modality", "text"), m.optDouble("importance", 0.5).toFloat(), 0f, "migrated", "migration-import", nowMs, nowMs))
+                                importedCount++
+                            }
+                        }
+                    }
+                    parsed.optJSONArray("beliefs")?.let { arr ->
+                        for (i in 0 until arr.length()) {
+                            val b = arr.optJSONObject(i) ?: continue
+                            val c = b.optString("content")
+                            if (c.isNotBlank()) {
+                                dao.upsertBelief(BeliefEntity(AriaTextUtils.uid(), c, b.optDouble("confidence", 0.7).toFloat(), b.optString("provenance", "migration-import"), 0, "migrated", "active", nowMs, nowMs))
+                                importedCount++
+                            }
+                        }
+                    }
+                    // Lazarus journal array support
+                    parsed.optJSONArray("journal")?.let { arr ->
+                        for (i in 0 until arr.length()) {
+                            val j = arr.optJSONObject(i) ?: continue
+                            val c = j.optString("content")
+                            if (c.isNotBlank()) {
+                                dao.upsertMemory(MemoryTraceEntity(AriaTextUtils.uid(), c, j.optString("modality", "text"), j.optDouble("importance", 0.5).toFloat(), 0f, "lazarus", "lazarus-import", nowMs, nowMs))
+                                importedCount++
+                            }
+                        }
+                    }
+                    val receipt = formalKernel.transition("MIGRATION IMPORT", "Imported $importedCount records", TransitionCertificate(writes = listOf("Memory", "Belief", "Residue"), notes = "migration_import"))
+                    dao.insertFormalReceipt(receipt.toEntity())
+                    refreshFormalMetricsFn()
+                }
+                uiState.update { it.copy(migrationStatusMessage = "Integrity verified — imported $importedCount records.") }
+            } catch (e: Exception) {
+                uiState.update { it.copy(migrationStatusMessage = "Import failed: ${e.message}") }
+            }
+        }
+    }
+
+    fun toggleCapability(skillId: String, enabled: Boolean) {
+        scope.launch(Dispatchers.IO) {
+            val skills = dao.getCapabilitySkillsOnce()
+            val target = skills.firstOrNull { it.id == skillId } ?: return@launch
+            dao.upsertCapabilitySkill(target.copy(enabled = enabled, activationStatus = if (enabled) "active" else "disabled"))
+        }
+    }
+
+    fun scoutAndAcquireFromUri(uri: Uri) {
+        scope.launch {
+            try {
+                val (name, source) = withContext(Dispatchers.IO) { InteractiveBookReader.readTextFromUri(context, uri) }
+                val scan = RogueStaticScanner.scan(source)
+                val key = "source_study_${AriaTextUtils.sha256Short(source).take(8)}"
+                val nowMs = System.currentTimeMillis()
+                withContext(Dispatchers.IO) {
+                    dao.upsertCapabilitySkill(
+                        com.example.data.CapabilitySkillEntity(
+                            id = key,
+                            name = "Source Study: $name",
+                            callable = "inspect",
+                            description = "Scanned ${source.length} chars; ${scan.matchedKeywords.size} cognitive signals (study-only).",
+                            enabled = false,
+                            activationStatus = "study-only",
+                            provenanceType = "source-inspection",
+                            usageCount = 0,
+                            failureCount = 0,
+                            lastUsedAt = nowMs
+                        )
+                    )
+                }
+                uiState.update { it.copy(scoutReport = "Inspected $name (${source.length} chars): keywords=${scan.matchedKeywords.joinToString(", ").ifBlank { "none" }}") }
+            } catch (e: Exception) {
+                uiState.update { it.copy(scoutReport = "Scout failed: ${e.message}") }
+            }
+        }
+    }
+
+    fun runCapabilitySkill(skillId: String, material: String) {
+        if (material.isBlank()) return
+        scope.launch {
+            uiState.update { it.copy(inferenceState = InferenceState.Running("Invoking capability [$skillId]…")) }
+            try {
+                val residuesText = withContext(Dispatchers.IO) { dao.getResiduesOnce().take(5).joinToString(" | ") { it.text } }
+                val result = extendedAi.runCapabilityTextSkill(skillId, material, residuesText, currentQwenConfig(), currentLanguage())
+                withContext(Dispatchers.IO) {
+                    val existing = dao.getCapabilitySkillsOnce().firstOrNull { it.id == skillId }
+                    if (existing != null) {
+                        dao.upsertCapabilitySkill(existing.copy(usageCount = existing.usageCount + 1, lastUsedAt = System.currentTimeMillis()))
+                    }
+                }
+                uiState.update { it.copy(capabilityOutput = result, inferenceState = InferenceState.Idle) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                uiState.update { it.copy(inferenceState = InferenceState.Error(OllamaClient.formatThrowableDetail(e))) }
+            }
+        }
+    }
+
+    fun ensureDefaultCapabilitiesSeeded() {
+        scope.launch(Dispatchers.IO) {
+            if (dao.getCapabilitySkillsOnce().isEmpty()) {
+                dao.upsertCapabilitySkills(BuiltinCapabilities.seedList())
+            }
+        }
+    }
+
+    // ── 6. Projects, Craft Loop & Beliefs ──────────────────────────────────
+
+    fun addProject(title: String, description: String, nextAction: String) {
+        if (title.isBlank()) return
+        scope.launch(Dispatchers.IO) {
+            val nowMs = System.currentTimeMillis()
+            dao.upsertProject(
+                ProjectEntity(
+                    id = AriaTextUtils.uid().take(6),
+                    title = title.trim(),
+                    description = description.trim().ifBlank { title.trim() },
+                    progress = 0.05f,
+                    status = "active",
+                    nextAction = nextAction.trim().ifBlank { "Define first concrete step" },
+                    stepsSummary = "Opened",
+                    createdAt = nowMs,
+                    lastTouched = nowMs
+                )
+            )
+            goalStore.advance("understand", 0.02f, "Opened project $title")
+            persistAllStateFn()
+        }
+    }
+
+    fun touchProject(projectId: String, stepNote: String) {
+        scope.launch(Dispatchers.IO) {
+            val proj = dao.getProjectById(projectId) ?: return@launch
+            val nextProg = (proj.progress + 0.2f).coerceIn(0f, 1f)
+            val updated = proj.copy(
+                progress = nextProg,
+                status = if (nextProg >= 1f) "completed" else "active",
+                nextAction = stepNote.trim().ifBlank { proj.nextAction },
+                stepsSummary = AriaTextUtils.bounded("${proj.stepsSummary} -> ${stepNote.trim().ifBlank { "progress" }}", 200),
+                lastTouched = System.currentTimeMillis()
+            )
+            dao.upsertProject(updated)
+        }
+    }
+
+    fun assertManualBelief(content: String, confidence: Float) {
+        if (content.isBlank()) return
+        scope.launch(Dispatchers.IO) {
+            val nowMs = System.currentTimeMillis()
+            dao.upsertBelief(
+                BeliefEntity(
+                    id = AriaTextUtils.uid(),
+                    content = content.trim(),
+                    confidence = confidence.coerceIn(0.1f, 1f),
+                    provenance = "human-asserted",
+                    revision = 0,
+                    tagsCsv = "belief,manual",
+                    status = "active",
+                    createdAt = nowMs,
+                    lastRevisedAt = nowMs
+                )
+            )
+        }
+    }
+
+    fun runCraftLoop(material: String) {
+        val clean = material.trim().ifBlank { "Daily attention: which distinctions held and what calls for careful work?" }
+        scope.launch(Dispatchers.IO) {
+            val obs = observer.observe(clean, source = "craft_loop")
+            val judgment = TensionAndCraftEngine.judgeTension(clean, formalKernel.pressure(), stakes.integrity, observer)
+            stakes.recover(0.05f)
+            goalStore.advance("observe", 0.04f, "Craft loop")
+
+            val report = buildString {
+                appendLine("CRAFT LOOP · observe → tension → maintain → counsel")
+                appendLine("1. OBSERVED traits: ${obs.reinforcedTraits.joinToString(", ").ifBlank { "none" }}")
+                appendLine("2. TENSION (severity=${"%.2f".format(judgment.severity)}):")
+                judgment.tensions.forEach { appendLine("   • $it") }
+                appendLine("   Advice: ${judgment.advice}")
+                appendLine("3. MAINTAIN: Integrity -> ${"%.2f".format(stakes.integrity)}")
+                appendLine("4. CHARACTER COUNSEL:")
+                judgment.characterCounsel.forEach { appendLine("   → $it") }
+            }
+            val nowMs = System.currentTimeMillis()
+            dao.insertCraftLog(
+                CraftLogEntity(
+                    id = AriaTextUtils.uid(),
+                    timestamp = nowMs,
+                    materialPreview = AriaTextUtils.bounded(clean, 140),
+                    reinforcedTraits = obs.reinforcedTraits.joinToString(", "),
+                    severity = judgment.severity,
+                    advice = judgment.advice,
+                    integrity = stakes.integrity,
+                    pressure = formalKernel.pressure()
+                )
+            )
+            val r = formalKernel.transition("CRAFT LOOP", judgment.advice, TransitionCertificate(reads = listOf("CreativeObserver", "Stakes"), notes = "craft_loop"))
+            dao.insertFormalReceipt(r.toEntity())
+            persistAllStateFn()
+            refreshFormalMetricsFn()
+            uiState.update { it.copy(lastCraftReport = report) }
+        }
+    }
+
+    // ── 7. Kernel Extras (Assimilate, Seed, Depth, Lost, Storm, Prompts, Conscience Check) ──
+
+    fun formalAssimilate(material: String, asPrimitive: Boolean) {
+        if (material.isBlank()) return
+        scope.launch(Dispatchers.IO) {
+            val (msg, receipt) = formalKernel.assimilate(material, asPrimitive)
+            dao.insertFormalReceipt(receipt.toEntity())
+            persistAllStateFn()
+            refreshFormalMetricsFn()
+            uiState.update {
+                it.copy(
+                    assimilateStatusMessage = msg,
+                    formalLostItems = formalKernel.lost()
+                )
+            }
+        }
+    }
+
+    fun inspectFormalSeedAndDepth(targetSymbol: String) {
+        val seedPrims = formalKernel.seedSymbols(targetSymbol.takeIf { it.isNotBlank() }?.split(",")?.map { it.trim() })
+        val depthMap = if (targetSymbol.isBlank()) emptyMap() else formalKernel.depthMap(targetSymbol)
+        uiState.update {
+            it.copy(
+                formalLostItems = formalKernel.lost(),
+                formalSeedReport = "Minimal regenerative seed (${seedPrims.size}): ${seedPrims.joinToString(", ").ifBlank { "(none)" }}",
+                formalDepthReport = if (targetSymbol.isBlank()) {
+                    "Enter a symbol name above to trace its derivation depth."
+                } else if (depthMap.isEmpty()) {
+                    "Symbol '$targetSymbol' not found in FormalState."
+                } else {
+                    depthMap.entries.joinToString(" · ") { (k, v) -> "$k=$v" }
+                }
+            )
+        }
+    }
+
+    fun runStormIgnition() {
+        scope.launch(Dispatchers.IO) {
+            val report = TensionAndCraftEngine.buildStormReport(formalKernel, goalStore, observer, stakes)
+            val receipt = formalKernel.transition(
+                prompt = "STORM: four pillars under voltage",
+                response = "constraints verified",
+                chi = TransitionCertificate(reads = listOf("ARIA", "FormalKernel", "Conscience", "SelfWrite"), writes = listOf("storm"), notes = "storm_ignition")
+            )
+            dao.insertFormalReceipt(receipt.toEntity())
+            goalStore.advance("continuity", 0.05f, "Storm ignition")
+            persistAllStateFn()
+            refreshFormalMetricsFn()
+            uiState.update { it.copy(stormReport = report) }
+        }
+    }
+
+    fun toggleLivePromptsView() {
+        val current = uiState.value.livePromptsText
+        if (current != null) {
+            uiState.update { it.copy(livePromptsText = null) }
+            return
+        }
+        val text = buildString {
+            appendLine("── ALPHA ──\n${AriaIdentityCore.ALPHA_SYSTEM}\n")
+            appendLine("── BETA ──\n${AriaIdentityCore.BETA_SYSTEM}\n")
+            appendLine("── ARBITER ──\n${AriaIdentityCore.ARBITER_SYSTEM}\n")
+            appendLine("── CONSCIENCE ──\n${AriaIdentityCore.CONSCIENCE_SYSTEM}\n")
+            appendLine("── DREAM ──\n${AriaIdentityCore.DREAM_SYSTEM}")
+        }
+        uiState.update { it.copy(livePromptsText = text) }
+    }
+
+    fun evaluateConscienceStandalone(action: String) {
+        if (action.isBlank()) return
+        scope.launch {
+            uiState.update { it.copy(inferenceState = InferenceState.Running("Conscience evaluating…")) }
+            try {
+                val res = extendedAi.evaluateConscienceStandalone(action, observer.asContext(), formalKernel.pressure(), currentQwenConfig(), currentLanguage())
+                withContext(Dispatchers.IO) {
+                    dao.insertConscienceRecord(
+                        ConscienceRecordEntity(AriaTextUtils.uid(), System.currentTimeMillis(), AriaTextUtils.bounded(action, 140), res.verdict, res.reasoning)
+                    )
+                }
+                uiState.update { it.copy(conscienceCheckResult = res, inferenceState = InferenceState.Idle) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                uiState.update { it.copy(inferenceState = InferenceState.Error(OllamaClient.formatThrowableDetail(e))) }
+            }
+        }
+    }
+
+    private fun buildArchitectureSnapshot(): String {
+        val state = uiState.value
+        return buildString {
+            appendLine("ARIA v3.2 + LivePatch Android Architecture")
+            appendLine("Modules: FormalKernel (stepN=${formalKernel.stepN}, prims=${formalKernel.state.prim().size}, defs=${formalKernel.depthEstimate()})")
+            appendLine("BicameralCore (Alpha/Beta/Arbiter) + SharedHub (${state.sharedReceipts.size} receipts)")
+            appendLine("ConscienceLayer (${state.conscienceRecords.size} records), CreativeObserver (${observer.traits.size} traits)")
+            appendLine("GoalStore (${goalStore.goals.size} intrinsic goals), Stakes (integrity=${stakes.integrity}, trust=${stakes.trust})")
+            appendLine("Sensors: CameraX Vision + SpeechRecognizer + TTS + InteractiveBookReader + RogueHealer + StochasticSwarm")
+        }
+    }
+
+    private fun com.example.aria.HistoryReceipt.toEntity() = FormalReceiptEntity(
+        n = n,
+        priorKernelHash = priorKernelHash,
+        prompt = prompt,
+        certificate = certificate,
+        successorStateHash = successorStateHash,
+        response = response,
+        timestamp = timestamp,
+        kind = kind
+    )
+}

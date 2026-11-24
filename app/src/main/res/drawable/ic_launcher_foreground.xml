@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Outer bicameral crescent left (Alpha Cyan) -->
+    <path
+        android:fillColor="#38BDF8"
+        android:pathData="M54,24 C37.43,24 24,37.43 24,54 C24,70.57 37.43,84 54,84 C45.5,79 40,67.5 40,54 C40,40.5 45.5,29 54,24 Z" />
+    <!-- Outer bicameral crescent right (Beta Amber) -->
+    <path
+        android:fillColor="#F59E0B"
+        android:pathData="M54,24 C70.57,24 84,37.43 84,54 C84,70.57 70.57,84 54,84 C62.5,79 68,67.5 68,54 C68,40.5 62.5,29 54,24 Z" />
+    <!-- Central Harmonic Iris (Arbiter Emerald) -->
+    <path
+        android:fillColor="#34D399"
+        android:pathData="M54,39 A15,15 0 1,1 53.99,39 Z" />
+    <!-- Inner Observer Pupil -->
+    <path
+        android:fillColor="#080C12"
+        android:pathData="M54,47 A7,7 0 1,1 53.99,47 Z" />
+    <!-- Specular glint -->
+    <path
+        android:fillColor="#E2F1FF"
+        android:pathData="M57,49.5 A2.5,2.5 0 1,1 56.99,49.5 Z" />
+</vector>

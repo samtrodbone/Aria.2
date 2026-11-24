@@ -1,0 +1,194 @@
+package com.example.data
+
+import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface AriaDao {
+    @Query("SELECT * FROM memory_traces ORDER BY createdAt DESC LIMIT 120")
+    fun observeMemories(): Flow<List<MemoryTraceEntity>>
+
+    @Query("SELECT * FROM memory_traces ORDER BY createdAt DESC LIMIT 120")
+    suspend fun getMemoriesOnce(): List<MemoryTraceEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertMemory(item: MemoryTraceEntity)
+
+    @Query("SELECT * FROM residues ORDER BY timestamp DESC LIMIT 150")
+    fun observeResidues(): Flow<List<ResidueEntity>>
+
+    @Query("SELECT * FROM residues ORDER BY timestamp DESC LIMIT 150")
+    suspend fun getResiduesOnce(): List<ResidueEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertResidue(item: ResidueEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertResidues(items: List<ResidueEntity>)
+
+    @Query("SELECT * FROM residue_history ORDER BY seqId DESC LIMIT 60")
+    fun observeResidueHistory(): Flow<List<ResidueHistoryEntity>>
+
+    @Insert
+    suspend fun insertResidueHistory(item: ResidueHistoryEntity)
+
+    @Query("SELECT * FROM beliefs ORDER BY lastRevisedAt DESC LIMIT 120")
+    fun observeBeliefs(): Flow<List<BeliefEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertBelief(item: BeliefEntity)
+
+    @Query("SELECT * FROM traits ORDER BY strength DESC")
+    fun observeTraits(): Flow<List<TraitStateEntity>>
+
+    @Query("SELECT * FROM traits")
+    suspend fun getTraitsOnce(): List<TraitStateEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertTraits(items: List<TraitStateEntity>)
+
+    @Query("SELECT * FROM trait_history ORDER BY seqId DESC LIMIT 40")
+    fun observeTraitSnapshots(): Flow<List<TraitSnapshotEntity>>
+
+    @Insert
+    suspend fun insertTraitSnapshot(item: TraitSnapshotEntity)
+
+    @Query("SELECT * FROM interests ORDER BY weight DESC, sightings DESC LIMIT 60")
+    fun observeInterests(): Flow<List<InterestEntity>>
+
+    @Query("SELECT * FROM interests")
+    suspend fun getInterestsOnce(): List<InterestEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertInterests(items: List<InterestEntity>)
+
+    @Query("SELECT * FROM goals ORDER BY priority DESC")
+    fun observeGoals(): Flow<List<GoalEntity>>
+
+    @Query("SELECT * FROM goals")
+    suspend fun getGoalsOnce(): List<GoalEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertGoals(items: List<GoalEntity>)
+
+    @Query("SELECT * FROM shared_history_receipts ORDER BY timestamp DESC LIMIT 120")
+    fun observeSharedReceipts(): Flow<List<SharedHistoryReceiptEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertSharedReceipts(items: List<SharedHistoryReceiptEntity>)
+
+    @Query("SELECT * FROM formal_symbols ORDER BY introducedAt ASC")
+    fun observeFormalSymbols(): Flow<List<FormalSymbolEntity>>
+
+    @Query("SELECT * FROM formal_symbols")
+    suspend fun getFormalSymbolsOnce(): List<FormalSymbolEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertFormalSymbols(items: List<FormalSymbolEntity>)
+
+    @Query("SELECT * FROM formal_receipts ORDER BY n DESC LIMIT 120")
+    fun observeFormalReceipts(): Flow<List<FormalReceiptEntity>>
+
+    @Query("SELECT * FROM formal_receipts ORDER BY n ASC")
+    suspend fun getFormalReceiptsOnce(): List<FormalReceiptEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertFormalReceipt(item: FormalReceiptEntity)
+
+    @Query("SELECT * FROM conscience_records ORDER BY timestamp DESC LIMIT 60")
+    fun observeConscienceRecords(): Flow<List<ConscienceRecordEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertConscienceRecord(item: ConscienceRecordEntity)
+
+    @Query("SELECT * FROM dream_logs ORDER BY timestamp DESC LIMIT 40")
+    fun observeDreamLogs(): Flow<List<DreamLogEntity>>
+
+    @Query("SELECT * FROM dream_logs ORDER BY timestamp DESC LIMIT 1")
+    suspend fun getLatestDream(): DreamLogEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertDreamLog(item: DreamLogEntity)
+
+    @Query("SELECT * FROM vision_translation_logs ORDER BY timestamp DESC LIMIT 80")
+    fun observeVisionTranslationLogs(): Flow<List<VisionTranslationLogEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertVisionTranslationLog(item: VisionTranslationLogEntity)
+
+    @Query("SELECT * FROM conversation_messages ORDER BY timestamp DESC LIMIT 80")
+    fun observeConversation(): Flow<List<ConversationMessageEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertConversationMessage(item: ConversationMessageEntity)
+
+    @Query("SELECT * FROM projects ORDER BY lastTouched DESC LIMIT 60")
+    fun observeProjects(): Flow<List<ProjectEntity>>
+
+    @Query("SELECT * FROM projects WHERE id = :id LIMIT 1")
+    suspend fun getProjectById(id: String): ProjectEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertProject(item: ProjectEntity)
+
+    @Query("SELECT * FROM healing_diagnoses ORDER BY timestamp DESC LIMIT 50")
+    fun observeHealingDiagnoses(): Flow<List<HealingDiagnosisEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertHealingDiagnosis(item: HealingDiagnosisEntity)
+
+    @Query("SELECT * FROM config_proposals ORDER BY createdAt DESC LIMIT 40")
+    fun observeConfigProposals(): Flow<List<ConfigProposalEntity>>
+
+    @Query("SELECT * FROM config_proposals WHERE id = :id LIMIT 1")
+    suspend fun getConfigProposalById(id: String): ConfigProposalEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertConfigProposal(item: ConfigProposalEntity)
+
+    @Query("SELECT * FROM self_write_proposals ORDER BY createdAt DESC LIMIT 40")
+    fun observeSelfWriteProposals(): Flow<List<SelfWriteProposalEntity>>
+
+    @Query("SELECT * FROM self_write_proposals WHERE id = :id LIMIT 1")
+    suspend fun getSelfWriteProposalById(id: String): SelfWriteProposalEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSelfWriteProposal(item: SelfWriteProposalEntity)
+
+    @Query("SELECT * FROM capability_skills ORDER BY usageCount DESC, name ASC")
+    fun observeCapabilitySkills(): Flow<List<CapabilitySkillEntity>>
+
+    @Query("SELECT * FROM capability_skills")
+    suspend fun getCapabilitySkillsOnce(): List<CapabilitySkillEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertCapabilitySkill(item: CapabilitySkillEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertCapabilitySkills(items: List<CapabilitySkillEntity>)
+
+    @Query("SELECT * FROM craft_logs ORDER BY timestamp DESC LIMIT 40")
+    fun observeCraftLogs(): Flow<List<CraftLogEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertCraftLog(item: CraftLogEntity)
+
+    @Query("SELECT * FROM book_sessions ORDER BY updatedAt DESC LIMIT 30")
+    fun observeBookSessions(): Flow<List<BookReadingSessionEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertBookSession(item: BookReadingSessionEntity)
+
+    @Query("SELECT * FROM beliefs")
+    suspend fun getBeliefsOnce(): List<BeliefEntity>
+
+    @Query("SELECT * FROM dream_logs ORDER BY timestamp DESC LIMIT 30")
+    suspend fun getDreamLogsOnce(): List<DreamLogEntity>
+
+    @Query("SELECT * FROM conscience_records ORDER BY timestamp DESC LIMIT 40")
+    suspend fun getConscienceRecordsOnce(): List<ConscienceRecordEntity>
+}
+

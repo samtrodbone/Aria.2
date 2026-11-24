@@ -1,0 +1,480 @@
+package com.example.ai
+
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
+import android.util.Log
+import com.google.ai.edge.litertlm.Backend
+import com.google.ai.edge.litertlm.Contents
+import com.google.ai.edge.litertlm.Conversation
+import com.google.ai.edge.litertlm.ConversationConfig
+import com.google.ai.edge.litertlm.Engine
+import com.google.ai.edge.litertlm.EngineConfig
+import com.google.ai.edge.litertlm.SamplerConfig
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.concurrent.Executors
+
+private const val TAG = "OnboardLlmEngine"
+
+enum class OnboardModelPreset(
+    val title: String,
+    val fileName: String,
+    val downloadUrl: String,
+    val approxSizeLabel: String,
+    val expectedMinBytes: Long
+) {
+    QWEN_25_15B(
+        title = "Qwen 2.5 1.5B Instruct (Q8)",
+        fileName = "Qwen2.5-1.5B-Instruct_multi-prefill-seq_q8_ekv4096.litertlm",
+        downloadUrl = "https://huggingface.co/litert-community/Qwen2.5-1.5B-Instruct/resolve/main/Qwen2.5-1.5B-Instruct_multi-prefill-seq_q8_ekv4096.litertlm",
+        approxSizeLabel = "~1.6 GB",
+        expectedMinBytes = 400_000_000L
+    ),
+    QWEN_3_06B_INT8(
+        title = "Qwen 3 0.6B (INT8)",
+        fileName = "Qwen3-0.6B.litertlm",
+        downloadUrl = "https://huggingface.co/litert-community/Qwen3-0.6B/resolve/main/Qwen3-0.6B.litertlm",
+        approxSizeLabel = "586 MB",
+        expectedMinBytes = 350_000_000L
+    ),
+    QWEN_3_06B_COMPACT(
+        title = "Qwen 3 0.6B Compact (INT4)",
+        fileName = "Qwen3-0.6B_dynamic_wi4b32_afp32.litertlm",
+        downloadUrl = "https://huggingface.co/litert-community/Qwen3-0.6B/resolve/main/Qwen3-0.6B_dynamic_wi4b32_afp32.litertlm",
+        approxSizeLabel = "328 MB",
+        expectedMinBytes = 200_000_000L
+    )
+}
+
+data class InstalledOnboardModel(
+    val fileName: String,
+    val path: String,
+    val sizeMb: Long
+)
+
+data class OnboardLlmState(
+    val ready: Boolean = false,
+    val loading: Boolean = false,
+    val busy: Boolean = false,
+    val downloading: Boolean = false,
+    val downloadProgress: Float = 0f,
+    val downloadDetail: String = "",
+    val loadedModelName: String = "",
+    val loadedModelPath: String = "",
+    val activeBackend: String = "CPU",
+    val preferGpu: Boolean = false,
+    val installedModels: List<InstalledOnboardModel> = emptyList(),
+    val statusMessage: String = "No onboard .litertlm model loaded. Download Qwen below or import a local .litertlm file.",
+    val errorMessage: String? = null
+)
+
+class OnboardLlmEngine(context: Context) {
+
+    private val appContext = context.applicationContext
+    private val modelsDir = File(appContext.filesDir, "onboard_models").apply { mkdirs() }
+    private val executor = Executors.newSingleThreadExecutor()
+    private val engineDispatcher = executor.asCoroutineDispatcher()
+    private val engineScope = CoroutineScope(SupervisorJob() + engineDispatcher)
+    private val mutex = Mutex()
+
+    private var engine: Engine? = null
+    private var conversation: Conversation? = null
+    private var loadedPath: String = ""
+
+    private val _state = MutableStateFlow(OnboardLlmState())
+    val state: StateFlow<OnboardLlmState> = _state.asStateFlow()
+
+    init {
+        refreshInstalledModels()
+    }
+
+    fun isReady(): Boolean = _state.value.ready
+
+    fun activeModelLabel(): String = _state.value.loadedModelName.ifBlank { "Onboard LiteRT-LM" }
+
+    fun refreshInstalledModels() {
+        val files = modelsDir.listFiles()
+            ?.filter { it.isFile && it.name.endsWith(".litertlm", ignoreCase = true) && it.length() > 1_000_000L }
+            ?.sortedByDescending { it.lastModified() }
+            ?.map {
+                InstalledOnboardModel(
+                    fileName = it.name,
+                    path = it.absolutePath,
+                    sizeMb = (it.length() / (1024L * 1024L)).coerceAtLeast(1L)
+                )
+            }
+            ?: emptyList()
+        _state.update { it.copy(installedModels = files) }
+    }
+
+    suspend fun loadModel(modelPath: String, preferGpu: Boolean): Boolean = withContext(engineDispatcher) {
+        mutex.withLock {
+            val file = File(modelPath)
+            if (!file.exists() || file.length() < 1_000_000L) {
+                _state.update {
+                    it.copy(
+                        loading = false,
+                        ready = false,
+                        errorMessage = "Model file missing or too small: ${file.name}"
+                    )
+                }
+                return@withLock false
+            }
+
+            if (engine != null && loadedPath == modelPath && _state.value.preferGpu == preferGpu) {
+                return@withLock true
+            }
+
+            releaseLocked()
+            _state.update {
+                it.copy(
+                    loading = true,
+                    preferGpu = preferGpu,
+                    errorMessage = null,
+                    statusMessage = "Initializing ${file.name} (${if (preferGpu) "GPU" else "CPU"})…"
+                )
+            }
+
+            var usedBackend = if (preferGpu) "GPU" else "CPU"
+            var initializedEngine: Engine? = null
+            var loadError: Throwable? = null
+
+            val requestedBackend = if (preferGpu) Backend.GPU() else Backend.CPU()
+            try {
+                val cfg = EngineConfig(
+                    modelPath = modelPath,
+                    backend = requestedBackend,
+                    cacheDir = appContext.cacheDir.path
+                )
+                initializedEngine = Engine(cfg).also { it.initialize() }
+            } catch (e: Throwable) {
+                Log.w(TAG, "Primary backend ($usedBackend) init failed: ${e.message}", e)
+                initializedEngine = null
+                loadError = e
+                if (preferGpu) {
+                    try {
+                        usedBackend = "CPU (GPU fallback)"
+                        val fallbackCfg = EngineConfig(
+                            modelPath = modelPath,
+                            backend = Backend.CPU(),
+                            cacheDir = appContext.cacheDir.path
+                        )
+                        initializedEngine = Engine(fallbackCfg).also { it.initialize() }
+                        loadError = null
+                    } catch (cpuErr: Throwable) {
+                        Log.e(TAG, "CPU fallback init also failed", cpuErr)
+                        initializedEngine = null
+                        loadError = cpuErr
+                    }
+                }
+            }
+
+            if (initializedEngine == null) {
+                _state.update {
+                    it.copy(
+                        ready = false,
+                        loading = false,
+                        errorMessage = loadError?.localizedMessage ?: "Failed to initialize LiteRT-LM engine.",
+                        statusMessage = "Onboard model failed to initialize."
+                    )
+                }
+                return@withLock false
+            }
+
+            try {
+                engine = initializedEngine
+                loadedPath = modelPath
+                _state.update {
+                    it.copy(
+                        ready = true,
+                        loading = false,
+                        loadedModelName = file.name,
+                        loadedModelPath = modelPath,
+                        activeBackend = usedBackend,
+                        errorMessage = null,
+                        statusMessage = "Onboard ready: ${file.name} [$usedBackend]"
+                    )
+                }
+                true
+            } catch (e: Throwable) {
+                releaseLocked()
+                _state.update {
+                    it.copy(
+                        ready = false,
+                        loading = false,
+                        errorMessage = e.localizedMessage ?: "Onboard engine setup error."
+                    )
+                }
+                false
+            }
+        }
+    }
+
+    suspend fun generate(
+        systemPrompt: String,
+        userPrompt: String,
+        expectJson: Boolean,
+        temperature: Float = 0.55f
+    ): String = withContext(engineDispatcher) {
+        mutex.withLock {
+            val activeEngine = engine
+                ?: throw IllegalStateException("No onboard .litertlm model is loaded.")
+            _state.update { it.copy(busy = true, errorMessage = null) }
+            try {
+                // Ensure no prior Conversation remains open
+                conversation?.close()
+                conversation = null
+
+                val convConfig = ConversationConfig(
+                    systemInstruction = Contents.of(systemPrompt),
+                    samplerConfig = SamplerConfig(
+                        topK = 24,
+                        topP = 0.95,
+                        temperature = temperature.toDouble().coerceIn(0.05, 1.5)
+                    )
+                )
+                val conv = activeEngine.createConversation(convConfig)
+                conversation = conv
+
+                val sb = StringBuilder()
+                conv.sendMessageAsync(userPrompt).collect { chunk ->
+                    sb.append(chunk.toString())
+                }
+                val raw = sb.toString().trim()
+                if (raw.isEmpty()) {
+                    throw IllegalStateException("Onboard LiteRT-LM returned an empty reply.")
+                }
+                if (expectJson) OllamaClient.extractJsonObject(raw) else raw
+            } catch (e: CancellationException) {
+                runCatching { conversation?.cancelProcess() }
+                throw e
+            } finally {
+                runCatching { conversation?.close() }
+                conversation = null
+                _state.update { it.copy(busy = false) }
+            }
+        }
+    }
+
+    suspend fun downloadPreset(preset: OnboardModelPreset, preferGpu: Boolean) = withContext(Dispatchers.IO) {
+        if (_state.value.downloading) return@withContext
+        val destFile = File(modelsDir, preset.fileName)
+        if (destFile.exists() && destFile.length() >= preset.expectedMinBytes) {
+            refreshInstalledModels()
+            loadModel(destFile.absolutePath, preferGpu)
+            return@withContext
+        }
+
+        val partFile = File(modelsDir, "${preset.fileName}.part")
+        _state.update {
+            it.copy(
+                downloading = true,
+                downloadProgress = 0f,
+                downloadDetail = "Downloading ${preset.title} (${preset.approxSizeLabel})…",
+                errorMessage = null
+            )
+        }
+
+        var conn: HttpURLConnection? = null
+        try {
+            conn = (URL(preset.downloadUrl).openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = true
+                connectTimeout = 15_000
+                readTimeout = 60_000
+                setRequestProperty("Accept", "application/octet-stream")
+            }
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                throw IllegalStateException("Download failed with HTTP $code from Hugging Face.")
+            }
+            val totalBytes = conn.contentLengthLong
+            var downloaded = 0L
+            val buf = ByteArray(64 * 1024)
+            conn.inputStream.use { input ->
+                FileOutputStream(partFile).use { output ->
+                    var lastUiAt = 0L
+                    while (true) {
+                        val read = input.read(buf)
+                        if (read == -1) break
+                        output.write(buf, 0, read)
+                        downloaded += read
+                        val now = System.currentTimeMillis()
+                        if (now - lastUiAt > 250L) {
+                            lastUiAt = now
+                            val pct = if (totalBytes > 0L) (downloaded.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else 0f
+                            val dlMb = downloaded / (1024L * 1024L)
+                            val totMb = if (totalBytes > 0L) totalBytes / (1024L * 1024L) else 0L
+                            val detail = if (totMb > 0L) {
+                                "Downloading ${preset.title}: $dlMb / $totMb MB (${(pct * 100).toInt()}%)"
+                            } else {
+                                "Downloading ${preset.title}: $dlMb MB"
+                            }
+                            _state.update { it.copy(downloadProgress = pct, downloadDetail = detail) }
+                        }
+                    }
+                    output.flush()
+                }
+            }
+            if (partFile.length() < preset.expectedMinBytes) {
+                val gotMb = partFile.length() / (1024L * 1024L)
+                partFile.delete()
+                throw IllegalStateException(
+                    "Downloaded file size ($gotMb MB) is smaller than expected for ${preset.fileName}."
+                )
+            }
+            if (destFile.exists()) destFile.delete()
+            if (!partFile.renameTo(destFile)) {
+                partFile.copyTo(destFile, overwrite = true)
+                partFile.delete()
+            }
+            _state.update {
+                it.copy(
+                    downloading = false,
+                    downloadProgress = 1f,
+                    downloadDetail = "Downloaded ${preset.fileName}. Loading onboard…"
+                )
+            }
+            refreshInstalledModels()
+            loadModel(destFile.absolutePath, preferGpu)
+        } catch (e: CancellationException) {
+            partFile.delete()
+            _state.update { it.copy(downloading = false, downloadDetail = "Download cancelled.") }
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Preset download failed", e)
+            partFile.delete()
+            _state.update {
+                it.copy(
+                    downloading = false,
+                    downloadProgress = 0f,
+                    downloadDetail = "",
+                    errorMessage = e.localizedMessage ?: "Download failed."
+                )
+            }
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    suspend fun importModelFromUri(uri: Uri, preferGpu: Boolean) = withContext(Dispatchers.IO) {
+        val rawName = resolveDisplayName(uri) ?: "imported_model.litertlm"
+        val safeName = if (rawName.endsWith(".litertlm", ignoreCase = true)) {
+            rawName.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        } else {
+            "${rawName.replace(Regex("[^A-Za-z0-9._-]"), "_")}.litertlm"
+        }
+        val destFile = File(modelsDir, safeName)
+        _state.update {
+            it.copy(
+                downloading = true,
+                downloadProgress = 0.2f,
+                downloadDetail = "Importing $safeName into app storage…",
+                errorMessage = null
+            )
+        }
+        try {
+            appContext.contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(destFile).use { output ->
+                    input.copyTo(output, bufferSize = 64 * 1024)
+                    output.flush()
+                }
+            } ?: throw IllegalStateException("Cannot open selected .litertlm file.")
+
+            if (destFile.length() < 1_000_000L) {
+                destFile.delete()
+                throw IllegalStateException("Selected file is too small to be a valid .litertlm model.")
+            }
+            _state.update {
+                it.copy(
+                    downloading = false,
+                    downloadProgress = 1f,
+                    downloadDetail = "Imported $safeName (${destFile.length() / (1024L * 1024L)} MB)."
+                )
+            }
+            refreshInstalledModels()
+            loadModel(destFile.absolutePath, preferGpu)
+        } catch (e: Exception) {
+            _state.update {
+                it.copy(
+                    downloading = false,
+                    downloadDetail = "",
+                    errorMessage = e.localizedMessage ?: "Import failed."
+                )
+            }
+        }
+    }
+
+    suspend fun deleteModel(path: String) = withContext(engineDispatcher) {
+        mutex.withLock {
+            if (loadedPath == path) {
+                releaseLocked()
+            }
+            File(path).delete()
+            refreshInstalledModels()
+        }
+    }
+
+    suspend fun unloadModel() = withContext(engineDispatcher) {
+        mutex.withLock {
+            releaseLocked()
+        }
+    }
+
+    private suspend fun releaseLocked() {
+        _state.update { it.copy(ready = false) }
+        while (_state.value.busy) {
+            runCatching { conversation?.cancelProcess() }
+            delay(100)
+        }
+        runCatching { conversation?.close() }
+        conversation = null
+        runCatching { engine?.close() }
+        engine = null
+        loadedPath = ""
+        _state.update {
+            it.copy(
+                ready = false,
+                loading = false,
+                loadedModelName = "",
+                loadedModelPath = "",
+                statusMessage = "Onboard model unloaded."
+            )
+        }
+    }
+
+    fun shutdown() {
+        engineScope.launch {
+            mutex.withLock {
+                releaseLocked()
+            }
+            executor.shutdown()
+        }.invokeOnCompletion {
+            engineScope.cancel()
+        }
+    }
+
+    private fun resolveDisplayName(uri: Uri): String? {
+        return appContext.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+            val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            if (idx >= 0 && cursor.moveToFirst()) cursor.getString(idx) else null
+        }
+    }
+}
