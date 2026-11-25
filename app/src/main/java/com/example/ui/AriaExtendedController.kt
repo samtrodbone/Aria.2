@@ -90,8 +90,7 @@ class AriaExtendedController(
             protocol = st.qwenProtocol,
             host = st.ollamaHost,
             model = st.ollamaModel,
-            onboardEngine = onboardLlm,
-            firebaseReady = st.firebaseReady
+            onboardEngine = onboardLlm
         )
     }
 

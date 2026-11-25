@@ -170,8 +170,7 @@ data class AriaUiState(
     val formalReceipts: List<FormalReceiptEntity> = emptyList(),
     val conscienceRecords: List<ConscienceRecordEntity> = emptyList(),
 
-    // Keyless Local Qwen 2.5 & Onboard LiteRT-LM Cognition
-    val firebaseReady: Boolean = false,
+    // Keyless Onboard LiteRT-LM & Local Qwen 2.5 Cognition
     val aiBackendMode: AiBackendMode = AiBackendMode.AUTO,
     val qwenProtocol: QwenProtocol = QwenProtocol.OLLAMA,
     val ollamaHost: String = OllamaClient.DEFAULT_HOST,

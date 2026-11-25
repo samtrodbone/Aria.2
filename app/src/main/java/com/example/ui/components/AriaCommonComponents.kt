@@ -364,12 +364,13 @@ fun InferenceStatusBanner(
 }
 
 fun shouldOfferAiSetupAction(errorMessage: String): Boolean {
-    return errorMessage.contains("Firebase", ignoreCase = true) ||
-        errorMessage.contains("App Check", ignoreCase = true) ||
-        errorMessage.contains("AppCheck", ignoreCase = true) ||
-        errorMessage.contains("Self & Config", ignoreCase = true) ||
+    return errorMessage.contains("Self & Config", ignoreCase = true) ||
         errorMessage.contains(".litertlm", ignoreCase = true) ||
-        errorMessage.contains("Onboard", ignoreCase = true)
+        errorMessage.contains("Onboard", ignoreCase = true) ||
+        errorMessage.contains("Local Qwen", ignoreCase = true) ||
+        errorMessage.contains("Ollama", ignoreCase = true) ||
+        errorMessage.contains("not loaded", ignoreCase = true) ||
+        errorMessage.contains("connection refused", ignoreCase = true)
 }
 
 @Composable

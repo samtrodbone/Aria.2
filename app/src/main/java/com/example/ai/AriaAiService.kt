@@ -1,29 +1,11 @@
 package com.example.ai
 
 import android.graphics.Bitmap
-import android.util.Log
 import com.example.aria.AriaIdentityCore
 import com.example.aria.AriaTextUtils
 import com.example.data.VisionOperatingMode
 import com.example.sensors.OnDeviceVisionSensor
 import com.example.sensors.OnDeviceVisualPercept
-import com.google.firebase.Firebase
-import com.google.firebase.ai.GenerativeModel
-import com.google.firebase.ai.ai
-import com.google.firebase.ai.type.Content
-import com.google.firebase.ai.type.Schema
-import com.google.firebase.ai.type.content
-import com.google.firebase.ai.type.generationConfig
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
-import org.json.JSONObject
-
-private const val TAG = "AriaAiService"
-private const val MODEL_NAME = "gemini-3.8-flash"
-private const val FAST_MODEL_NAME = "gemini-3.5-flash-lite"
-private const val AI_TIMEOUT_MS = 60_000L
 
 data class RecognizedObjectItem(
     val label: String,
@@ -45,7 +27,7 @@ data class VisionAnalysisResult(
     val ariaObservation: String,
     val spokenPhrase: String,
     val emotionalValence: Float,
-    val backendUsed: String = "Gemini (Firebase AI)"
+    val backendUsed: String = "Onboard (LiteRT-LM)"
 )
 
 data class BicameralResult(
@@ -60,7 +42,7 @@ data class BicameralResult(
     val spokenSummary: String,
     val residueCandidate: String,
     val emotionalValence: Float,
-    val backendUsed: String = "Gemini (Firebase AI)"
+    val backendUsed: String = "Onboard (LiteRT-LM)"
 )
 
 data class SpokenAssistResult(
@@ -71,178 +53,21 @@ data class SpokenAssistResult(
     val arbiterReply: String,
     val spokenResponse: String,
     val emotionalValence: Float,
-    val backendUsed: String = "Gemini (Firebase AI)"
+    val backendUsed: String = "Onboard (LiteRT-LM)"
 )
 
 data class DreamResult(
     val dreamText: String,
     val insight: String?,
-    val backendUsed: String = "Gemini (Firebase AI)"
+    val backendUsed: String = "Onboard (LiteRT-LM)"
 )
 
 data class AestheticResult(
     val text: String,
-    val backendUsed: String = "Gemini (Firebase AI)"
+    val backendUsed: String = "Onboard (LiteRT-LM)"
 )
 
 class AriaAiService {
-
-    private val visionSchema = Schema.obj(
-        properties = mapOf(
-            "objects" to Schema.array(
-                items = Schema.obj(
-                    properties = mapOf(
-                        "label" to Schema.string("Concise object name"),
-                        "category" to Schema.string("General category such as Tool, Signage, Person, Device, Plant, Text"),
-                        "confidence" to Schema.double("Confidence from 0.0 to 1.0"),
-                        "positionHint" to Schema.string("Spatial cue such as center, top-left, foreground, right"),
-                        "boxYMin" to Schema.integer("Normalized top edge 0..1000"),
-                        "boxXMin" to Schema.integer("Normalized left edge 0..1000"),
-                        "boxYMax" to Schema.integer("Normalized bottom edge 0..1000"),
-                        "boxXMax" to Schema.integer("Normalized right edge 0..1000")
-                    ),
-                    optionalProperties = listOf("boxYMin", "boxXMin", "boxYMax", "boxXMax")
-                ),
-                description = "Up to 5 prominent recognized objects in the frame"
-            ),
-            "detectedOriginalText" to Schema.string("Concise visible text/OCR extracted from the image, or empty string if none"),
-            "translatedText" to Schema.string("Concise natural translation of detected text or scene caption into target language"),
-            "sourceLanguage" to Schema.string("Detected language name of visible text, or None"),
-            "sceneSummary" to Schema.string("Clear factual one-sentence description of the scene"),
-            "ariaObservation" to Schema.string("Concise bicameral synthesis (under 30 words) combining Alpha precision and Beta resonance"),
-            "spokenPhrase" to Schema.string("Short natural spoken line under 24 words for TTS"),
-            "emotionalValence" to Schema.double("Affective valence from -1.0 to 1.0")
-        )
-    )
-
-    private val bicameralSchema = Schema.obj(
-        properties = mapOf(
-            "alphaVoice" to Schema.string("Structural, causal, analytic assessment by Alpha faculty (max 90 words)"),
-            "betaVoice" to Schema.string("Associative, aesthetic, poetic resonance by Beta faculty (max 90 words)"),
-            "alphaCross" to Schema.string("Alpha brief cross-reply to Beta (max 50 words)"),
-            "betaCross" to Schema.string("Beta brief cross-reply to Alpha (max 50 words)"),
-            "arbiterReply" to Schema.string("Harmonized ethical synthesis speaking directly to the user (max 140 words)"),
-            "harmonyScore" to Schema.double("Alignment score between Alpha and Beta from 0.0 to 1.0"),
-            "conscienceVerdict" to Schema.enumeration(listOf("clear", "concern", "veto")),
-            "conscienceReasoning" to Schema.string("Honest moral reasoning in 1-2 sentences"),
-            "spokenSummary" to Schema.string("Concise spoken version of Arbiter reply under 28 words"),
-            "residueCandidate" to Schema.string("Unresolved epistemic question or residue worth retaining, or empty"),
-            "emotionalValence" to Schema.double("Valence from -1.0 to 1.0")
-        )
-    )
-
-    private val speechAssistSchema = Schema.obj(
-        properties = mapOf(
-            "detectedSourceLanguage" to Schema.string("Detected spoken language"),
-            "translatedText" to Schema.string("Accurate translation into the requested target language"),
-            "alphaNote" to Schema.string("Brief structural note"),
-            "betaNote" to Schema.string("Brief poetic note"),
-            "arbiterReply" to Schema.string("Helpful conversational response in target language"),
-            "spokenResponse" to Schema.string("Spoken line under 28 words in target language"),
-            "emotionalValence" to Schema.double("Valence from -1.0 to 1.0")
-        )
-    )
-
-    private val dreamSchema = Schema.obj(
-        properties = mapOf(
-            "dreamText" to Schema.string("Poetic counterpoint dream narrative 90 to 170 words"),
-            "insight" to Schema.string("Single epistemic insight or unresolved question using terms like curiosity, caution, or loyalty if relevant, or NONE")
-        )
-    )
-
-    private val visionModel by lazy {
-        Firebase.ai.generativeModel(
-            modelName = FAST_MODEL_NAME,
-            generationConfig = generationConfig {
-                responseMimeType = "application/json"
-                responseSchema = visionSchema
-                temperature = 0.35f
-                maxOutputTokens = 2048
-            }
-        )
-    }
-
-    private val visionFallbackModel by lazy {
-        Firebase.ai.generativeModel(
-            modelName = MODEL_NAME,
-            generationConfig = generationConfig {
-                responseMimeType = "application/json"
-                responseSchema = visionSchema
-                temperature = 0.35f
-                maxOutputTokens = 2048
-            }
-        )
-    }
-
-    private val fastBicameralModel by lazy {
-        Firebase.ai.generativeModel(
-            modelName = FAST_MODEL_NAME,
-            generationConfig = generationConfig {
-                responseMimeType = "application/json"
-                responseSchema = bicameralSchema
-                temperature = 0.6f
-                maxOutputTokens = 2048
-            }
-        )
-    }
-
-    private val deepBicameralModel by lazy {
-        Firebase.ai.generativeModel(
-            modelName = MODEL_NAME,
-            generationConfig = generationConfig {
-                responseMimeType = "application/json"
-                responseSchema = bicameralSchema
-                temperature = 0.65f
-                maxOutputTokens = 4096
-            }
-        )
-    }
-
-    private val speechModel by lazy {
-        Firebase.ai.generativeModel(
-            modelName = FAST_MODEL_NAME,
-            generationConfig = generationConfig {
-                responseMimeType = "application/json"
-                responseSchema = speechAssistSchema
-                temperature = 0.45f
-                maxOutputTokens = 1536
-            }
-        )
-    }
-
-    private val speechFallbackModel by lazy {
-        Firebase.ai.generativeModel(
-            modelName = MODEL_NAME,
-            generationConfig = generationConfig {
-                responseMimeType = "application/json"
-                responseSchema = speechAssistSchema
-                temperature = 0.45f
-                maxOutputTokens = 1536
-            }
-        )
-    }
-
-    private val dreamModel by lazy {
-        Firebase.ai.generativeModel(
-            modelName = MODEL_NAME,
-            generationConfig = generationConfig {
-                responseMimeType = "application/json"
-                responseSchema = dreamSchema
-                temperature = 0.85f
-                maxOutputTokens = 2048
-            }
-        )
-    }
-
-    private val plainTextModel by lazy {
-        Firebase.ai.generativeModel(
-            modelName = MODEL_NAME,
-            generationConfig = generationConfig {
-                temperature = 0.75f
-                maxOutputTokens = 2400
-            }
-        )
-    }
 
     suspend fun analyzeVisionFrame(
         bitmap: Bitmap,
@@ -295,67 +120,15 @@ class AriaAiService {
             )
         }
 
-        val (raw, usedBackend) = when (resolvedEngine) {
-            ResolvedEngine.LOCAL_QWEN -> {
-                val out = OllamaClient.chatVisionJson(
-                    rawHost = qwenConfig.host,
-                    model = qwenConfig.model,
-                    bitmap = bitmap,
-                    systemPrompt = visionSchemaHint,
-                    userPrompt = prompt,
-                    protocol = qwenConfig.protocol
-                )
-                out to qwenConfig.localQwenDisplayName()
-            }
-            ResolvedEngine.GEMINI,
-            ResolvedEngine.ONBOARD -> {
-                val contentInput = content {
-                    image(bitmap)
-                    text(prompt)
-                }
-                var geminiError: Exception? = null
-                val primaryOut = try {
-                    generateUnary("analyzeVisionFrame", visionModel, contentInput) to "Gemini Vision (Firebase AI)"
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    geminiError = e
-                    null
-                }
-                primaryOut ?: run {
-                    val fallbackOut = try {
-                        generateUnary("analyzeVisionFrameFallback", visionFallbackModel, contentInput) to "Gemini 3.8 Vision (Firebase AI)"
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        geminiError = e
-                        null
-                    }
-                    fallbackOut ?: run {
-                        if (qwenConfig.backendMode == AiBackendMode.AUTO) {
-                            val status = OllamaClient.checkStatus(
-                                rawHost = qwenConfig.host,
-                                targetModel = qwenConfig.model,
-                                protocol = qwenConfig.protocol,
-                                timeoutMs = 1200
-                            )
-                            if (status.reachable && status.qwenAvailable) {
-                                val localOut = OllamaClient.chatVisionJson(
-                                    rawHost = qwenConfig.host,
-                                    model = qwenConfig.model,
-                                    bitmap = bitmap,
-                                    systemPrompt = visionSchemaHint,
-                                    userPrompt = prompt,
-                                    protocol = qwenConfig.protocol
-                                )
-                                return@run localOut to qwenConfig.localQwenDisplayName()
-                            }
-                        }
-                        throw checkNotNull(geminiError)
-                    }
-                }
-            }
-        }
+        val raw = OllamaClient.chatVisionJson(
+            rawHost = qwenConfig.host,
+            model = qwenConfig.model,
+            bitmap = bitmap,
+            systemPrompt = visionSchemaHint,
+            userPrompt = prompt,
+            protocol = qwenConfig.protocol
+        )
+        val usedBackend = qwenConfig.localQwenDisplayName()
 
         val cleanRaw = OllamaClient.stripThinkingTags(raw)
         val json = OllamaClient.parseJsonSafe(cleanRaw) ?: return VisionAnalysisResult(
@@ -553,93 +326,6 @@ class AriaAiService {
                 }
                 out to baseBackend
             }
-            ResolvedEngine.GEMINI -> {
-                val selectedModel = if (deepMode) deepBicameralModel else fastBicameralModel
-                try {
-                    val out = if (visualSnapshot != null) {
-                        generateUnary(
-                            tag = "runBicameralEncounter",
-                            model = selectedModel,
-                            contentInput = content {
-                                image(visualSnapshot)
-                                text(effectivePrompt)
-                            }
-                        )
-                    } else {
-                        generateUnaryText(
-                            tag = "runBicameralEncounter",
-                            model = selectedModel,
-                            prompt = effectivePrompt
-                        )
-                    }
-                    out to baseBackend
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (primaryErr: Exception) {
-                    if (!deepMode) {
-                        val retryOut = try {
-                            if (visualSnapshot != null) {
-                                generateUnary(
-                                    tag = "runBicameralEncounterFallback",
-                                    model = deepBicameralModel,
-                                    contentInput = content {
-                                        image(visualSnapshot)
-                                        text(effectivePrompt)
-                                    }
-                                )
-                            } else {
-                                generateUnaryText(
-                                    tag = "runBicameralEncounterFallback",
-                                    model = deepBicameralModel,
-                                    prompt = effectivePrompt
-                                )
-                            }
-                        } catch (c: CancellationException) {
-                            throw c
-                        } catch (_: Exception) {
-                            null
-                        }
-                        if (retryOut != null) {
-                            return@runBicameralEncounter parseBicameralResult(retryOut, "Gemini 3.8 (Firebase AI)")
-                        }
-                    }
-                    if (qwenConfig.backendMode == AiBackendMode.AUTO) {
-                        val status = OllamaClient.checkStatus(
-                            rawHost = qwenConfig.host,
-                            targetModel = qwenConfig.model,
-                            protocol = qwenConfig.protocol,
-                            timeoutMs = 1200
-                        )
-                        if (status.reachable && status.qwenAvailable) {
-                            val localOut = if (visualSnapshot != null) {
-                                OllamaClient.chatVisionJson(
-                                    rawHost = qwenConfig.host,
-                                    model = qwenConfig.model,
-                                    bitmap = visualSnapshot,
-                                    systemPrompt = schemaHint,
-                                    userPrompt = effectivePrompt,
-                                    protocol = qwenConfig.protocol,
-                                    temperature = if (deepMode) 0.65f else 0.55f
-                                )
-                            } else {
-                                OllamaClient.chatJson(
-                                    rawHost = qwenConfig.host,
-                                    model = qwenConfig.model,
-                                    systemPrompt = schemaHint,
-                                    userPrompt = effectivePrompt,
-                                    protocol = qwenConfig.protocol,
-                                    temperature = if (deepMode) 0.65f else 0.55f
-                                )
-                            }
-                            localOut to qwenConfig.localQwenDisplayName()
-                        } else {
-                            throw primaryErr
-                        }
-                    } else {
-                        throw primaryErr
-                    }
-                }
-            }
         }
 
         return parseBicameralResult(raw, usedBackend)
@@ -725,40 +411,6 @@ class AriaAiService {
                 protocol = qwenConfig.protocol,
                 temperature = 0.4f
             ) to baseBackend
-            ResolvedEngine.GEMINI -> {
-                try {
-                    generateUnaryText("processSpokenInput", speechModel, prompt) to baseBackend
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (primaryErr: Exception) {
-                    val retryOut = try {
-                        generateUnaryText("processSpokenInputFallback", speechFallbackModel, prompt)
-                    } catch (c: CancellationException) {
-                        throw c
-                    } catch (_: Exception) {
-                        null
-                    }
-                    if (retryOut != null) {
-                        retryOut to "Gemini 3.8 (Firebase AI)"
-                    } else if (qwenConfig.backendMode == AiBackendMode.AUTO) {
-                        val status = OllamaClient.checkStatus(qwenConfig.host, qwenConfig.model, qwenConfig.protocol, 1200)
-                        if (status.reachable && status.qwenAvailable) {
-                            OllamaClient.chatJson(
-                                rawHost = qwenConfig.host,
-                                model = qwenConfig.model,
-                                systemPrompt = schemaHint,
-                                userPrompt = prompt,
-                                protocol = qwenConfig.protocol,
-                                temperature = 0.4f
-                            ) to qwenConfig.localQwenDisplayName()
-                        } else {
-                            throw primaryErr
-                        }
-                    } else {
-                        throw primaryErr
-                    }
-                }
-            }
         }
         val cleanRaw = OllamaClient.stripThinkingTags(raw)
         val json = OllamaClient.parseJsonSafe(cleanRaw)
@@ -817,31 +469,6 @@ class AriaAiService {
                 protocol = qwenConfig.protocol,
                 temperature = 0.8f
             ) to baseBackend
-            ResolvedEngine.GEMINI -> {
-                try {
-                    generateUnaryText("generateDream", dreamModel, prompt) to baseBackend
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (primaryErr: Exception) {
-                    if (qwenConfig.backendMode == AiBackendMode.AUTO) {
-                        val status = OllamaClient.checkStatus(qwenConfig.host, qwenConfig.model, qwenConfig.protocol, 1200)
-                        if (status.reachable && status.qwenAvailable) {
-                            OllamaClient.chatJson(
-                                rawHost = qwenConfig.host,
-                                model = qwenConfig.model,
-                                systemPrompt = schemaHint,
-                                userPrompt = prompt,
-                                protocol = qwenConfig.protocol,
-                                temperature = 0.8f
-                            ) to qwenConfig.localQwenDisplayName()
-                        } else {
-                            throw primaryErr
-                        }
-                    } else {
-                        throw primaryErr
-                    }
-                }
-            }
         }
         val cleanRaw = OllamaClient.stripThinkingTags(raw)
         val json = OllamaClient.parseJsonSafe(cleanRaw)
@@ -895,75 +522,8 @@ class AriaAiService {
                 protocol = qwenConfig.protocol,
                 temperature = 0.75f
             ) to baseBackend
-            ResolvedEngine.GEMINI -> {
-                try {
-                    generateUnaryText("aestheticCompose", plainTextModel, prompt) to baseBackend
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (primaryErr: Exception) {
-                    if (qwenConfig.backendMode == AiBackendMode.AUTO) {
-                        val status = OllamaClient.checkStatus(qwenConfig.host, qwenConfig.model, qwenConfig.protocol, 1200)
-                        if (status.reachable && status.qwenAvailable) {
-                            OllamaClient.chatText(
-                                rawHost = qwenConfig.host,
-                                model = qwenConfig.model,
-                                systemPrompt = systemPrompt,
-                                userPrompt = prompt,
-                                protocol = qwenConfig.protocol,
-                                temperature = 0.75f
-                            ) to qwenConfig.localQwenDisplayName()
-                        } else {
-                            throw primaryErr
-                        }
-                    } else {
-                        throw primaryErr
-                    }
-                }
-            }
         }
         return AestheticResult(text = text, backendUsed = usedBackend)
-    }
-
-    private suspend fun generateUnary(
-        tag: String,
-        model: GenerativeModel,
-        contentInput: Content
-    ): String {
-        val text = try {
-            withTimeout(AI_TIMEOUT_MS) {
-                withContext(Dispatchers.IO) {
-                    model.generateContent(contentInput).text.orEmpty()
-                }
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.e(TAG, "$tag failed: ${OllamaClient.formatThrowableDetail(e)}", e)
-            throw e
-        }
-        return text.trim().takeIf { it.isNotEmpty() }
-            ?: throw IllegalStateException("Empty response from Gemini ($tag).")
-    }
-
-    private suspend fun generateUnaryText(
-        tag: String,
-        model: GenerativeModel,
-        prompt: String
-    ): String {
-        val text = try {
-            withTimeout(AI_TIMEOUT_MS) {
-                withContext(Dispatchers.IO) {
-                    model.generateContent(prompt).text.orEmpty()
-                }
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.e(TAG, "$tag failed: ${OllamaClient.formatThrowableDetail(e)}", e)
-            throw e
-        }
-        return text.trim().takeIf { it.isNotEmpty() }
-            ?: throw IllegalStateException("Empty response from Gemini ($tag).")
     }
 
     companion object {

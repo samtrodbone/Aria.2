@@ -135,7 +135,7 @@ fun SelfConfigTab(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    if (!uiState.firebaseReady && !onboard.ready) {
+                    if (!onboard.ready && !(uiState.ollamaStatus.reachable && uiState.ollamaStatus.qwenAvailable)) {
                         Surface(
                             shape = RoundedCornerShape(10.dp),
                             color = BetaAmber.copy(alpha = 0.14f),
@@ -143,7 +143,7 @@ fun SelfConfigTab(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
-                                text = "Firebase is offline/unavailable in this build. Tap 'Qwen 3 0.6B Compact (INT4)' below (or import any .litertlm file) to power all ARIA features completely locally.",
+                                text = "No local model is loaded yet. Tap 'Qwen 3 0.6B Compact (INT4)' below (or import any .litertlm file) to power all ARIA features completely on-device.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = BetaAmber,
                                 modifier = Modifier.padding(10.dp)

@@ -17,10 +17,9 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 enum class AiBackendMode(val label: String, val shortLabel: String) {
-    AUTO("Auto (Onboard -> Local Qwen -> Gemini)", "Auto"),
+    AUTO("Auto (Onboard -> Local Qwen)", "Auto"),
     ONBOARD_LITERT("Onboard LLM (LiteRT-LM)", "Onboard"),
-    OLLAMA_QWEN("Local Qwen 2.5 (Ollama/LAN)", "Local Qwen"),
-    GEMINI_FIREBASE("Gemini (Firebase AI)", "Gemini")
+    OLLAMA_QWEN("Local Qwen 2.5 (Ollama/LAN)", "Local Qwen")
 }
 
 enum class QwenProtocol(val label: String, val shortLabel: String) {
@@ -62,8 +61,7 @@ enum class QwenProviderPreset(
 
 enum class ResolvedEngine {
     ONBOARD,
-    LOCAL_QWEN,
-    GEMINI
+    LOCAL_QWEN
 }
 
 data class QwenEndpointConfig(
@@ -71,8 +69,7 @@ data class QwenEndpointConfig(
     val protocol: QwenProtocol = QwenProtocol.OLLAMA,
     val host: String = OllamaClient.DEFAULT_HOST,
     val model: String = OllamaClient.DEFAULT_MODEL,
-    val onboardEngine: OnboardLlmEngine? = null,
-    val firebaseReady: Boolean = true
+    val onboardEngine: OnboardLlmEngine? = null
 ) {
     fun localQwenDisplayName(): String = when (protocol) {
         QwenProtocol.OLLAMA -> "Local Qwen 2.5 via Ollama ($model)"
@@ -95,17 +92,13 @@ object OllamaClient {
     const val DEFAULT_HOST = "http://10.0.2.2:11434"
     const val DEFAULT_MODEL = "qwen2.5"
 
-    fun uninitializedFirebaseMessage(forVision: Boolean = false): String = if (forVision) {
-        "Firebase is not initialized in this APK and no offline model or Local Vision Qwen server is active. " +
-            "Open Studio → Self & Config and download 'Qwen 3 0.6B Compact (INT4)' (328 MB) to run ARIA's cognition + on-device ML Kit vision completely offline."
+    fun noLocalEngineMessage(forVision: Boolean = false): String = if (forVision) {
+        "No onboard model is loaded and no Local Vision Qwen server is connected. " +
+            "Open Studio → Self & Config and download 'Qwen 3 0.6B Compact (INT4)' (328 MB) to run ARIA's cognition + on-device ML Kit vision completely locally."
     } else {
-        "Firebase is not initialized in this APK and no offline AI model is loaded. " +
-            "Tap Open AI Config (Studio → Self & Config) and download 'Qwen 3 0.6B Compact (INT4)' (328 MB) to run ARIA free & offline on your phone."
+        "No onboard model is loaded and no Local Qwen server is connected. " +
+            "Tap Open AI Config (Studio → Self & Config) and download 'Qwen 3 0.6B Compact (INT4)' (328 MB) to run ARIA 100% locally on your phone."
     }
-
-    fun appCheckRejectedMessage(): String =
-        "Firebase App Check rejected this sideloaded debug APK (HTTP 403). " +
-            "For free offline AI on your phone, open Studio → Self & Config and load 'Qwen 3 0.6B Compact (INT4)', use a Release APK with Recaptcha, or connect Local Qwen."
 
     fun normalizeHost(raw: String): String {
         val trimmed = raw.trim().trimEnd('/')
@@ -149,20 +142,10 @@ object OllamaClient {
         val base = error.localizedMessage?.takeIf { it.isNotBlank() } ?: error.javaClass.simpleName
         val cause = error.cause
         val causeMsg = cause?.localizedMessage?.takeIf { it.isNotBlank() } ?: cause?.javaClass?.simpleName
-        val combined = if (!causeMsg.isNullOrBlank() && !base.contains(causeMsg, ignoreCase = true)) {
+        return if (!causeMsg.isNullOrBlank() && !base.contains(causeMsg, ignoreCase = true)) {
             "$base ($causeMsg)"
         } else {
             base
-        }
-        return when {
-            combined.contains("Default FirebaseApp is not initialized", ignoreCase = true) ||
-                combined.contains("FirebaseApp.initializeApp", ignoreCase = true) ->
-                uninitializedFirebaseMessage()
-            combined.contains("App Check", ignoreCase = true) ||
-                combined.contains("AppCheck", ignoreCase = true) ||
-                (combined.contains("403") && combined.contains("firebase", ignoreCase = true)) ->
-                appCheckRejectedMessage()
-            else -> combined
         }
     }
 
@@ -211,12 +194,6 @@ object OllamaClient {
             AiBackendMode.OLLAMA_QWEN -> {
                 ResolvedEngine.LOCAL_QWEN to config.localQwenDisplayName()
             }
-            AiBackendMode.GEMINI_FIREBASE -> {
-                if (!config.firebaseReady) {
-                    throw IllegalStateException(uninitializedFirebaseMessage())
-                }
-                ResolvedEngine.GEMINI to "Gemini (Firebase AI)"
-            }
             AiBackendMode.AUTO -> {
                 val onboard = config.onboardEngine
                 if (onboard != null && onboard.isReady()) {
@@ -230,10 +207,8 @@ object OllamaClient {
                     )
                     if (status.reachable && status.qwenAvailable) {
                         ResolvedEngine.LOCAL_QWEN to config.localQwenDisplayName()
-                    } else if (config.firebaseReady) {
-                        ResolvedEngine.GEMINI to "Gemini (Firebase AI)"
                     } else {
-                        throw IllegalStateException(uninitializedFirebaseMessage())
+                        throw IllegalStateException(noLocalEngineMessage())
                     }
                 }
             }

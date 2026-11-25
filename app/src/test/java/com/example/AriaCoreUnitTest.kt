@@ -250,11 +250,6 @@ class AriaCoreUnitTest {
         )
         assertEquals(ResolvedEngine.LOCAL_QWEN, localResolved.first)
 
-        val geminiResolved = OllamaClient.resolveEngine(
-            QwenEndpointConfig(backendMode = AiBackendMode.GEMINI_FIREBASE)
-        )
-        assertEquals(ResolvedEngine.GEMINI, geminiResolved.first)
-
         var threwWithoutModel = false
         try {
             OllamaClient.resolveEngine(
@@ -300,31 +295,24 @@ class AriaCoreUnitTest {
     }
 
     @Test
-    fun uninitializedFirebaseProducesActionableOfflineGuidance() = runBlocking {
-        val rawErr = IllegalStateException(
-            "Default FirebaseApp is not initialized in this process com.aistudio.ariavision.k7m2xp. Make sure to call FirebaseApp.initializeApp(Context) first."
-        )
-        val formatted = OllamaClient.formatThrowableDetail(rawErr)
-        assertTrue(formatted.contains("Studio"))
-        assertTrue(formatted.contains("Qwen 3 0.6B Compact"))
+    fun noLocalEngineProducesActionableOfflineGuidance() = runBlocking {
+        val msg = OllamaClient.noLocalEngineMessage(forVision = false)
+        assertTrue(msg.contains("Studio"))
+        assertTrue(msg.contains("Qwen 3 0.6B Compact"))
 
-        val appCheckErr = IllegalStateException("Firebase App Check token failed with HTTP 403")
-        val formattedAppCheck = OllamaClient.formatThrowableDetail(appCheckErr)
-        assertTrue(formattedAppCheck.contains("App Check"))
-        assertTrue(formattedAppCheck.contains("Studio"))
-
-        var threwOnGemini = false
+        var threwOnAuto = false
         try {
             OllamaClient.resolveEngine(
                 QwenEndpointConfig(
-                    backendMode = AiBackendMode.GEMINI_FIREBASE,
-                    firebaseReady = false
+                    backendMode = AiBackendMode.AUTO,
+                    host = "http://127.0.0.1:1",
+                    onboardEngine = null
                 )
             )
         } catch (e: IllegalStateException) {
-            threwOnGemini = e.message?.contains("Studio") == true
+            threwOnAuto = e.message?.contains("Studio") == true
         }
-        assertTrue("GEMINI_FIREBASE with firebaseReady=false should throw actionable guidance", threwOnGemini)
+        assertTrue("AUTO with no loaded model or LAN Qwen should throw actionable guidance", threwOnAuto)
     }
 
     @Test

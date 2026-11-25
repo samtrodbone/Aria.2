@@ -146,7 +146,6 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
     )
 
     init {
-        _uiState.update { it.copy(firebaseReady = com.example.ai.isFirebaseInitialized(application)) }
         speechManager = ContinuousSpeechManager(application) { utterance ->
             onSpokenUtterance(utterance)
         }
@@ -450,8 +449,7 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
             protocol = st.qwenProtocol,
             host = st.ollamaHost,
             model = st.ollamaModel,
-            onboardEngine = onboardLlm,
-            firebaseReady = st.firebaseReady
+            onboardEngine = onboardLlm
         )
     }
 

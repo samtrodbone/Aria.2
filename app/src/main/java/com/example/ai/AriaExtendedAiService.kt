@@ -1,23 +1,8 @@
 package com.example.ai
 
-import android.util.Log
 import com.example.aria.AriaIdentityCore
-import com.google.firebase.Firebase
-import com.google.firebase.ai.GenerativeModel
-import com.google.firebase.ai.ai
-import com.google.firebase.ai.type.Schema
-import com.google.firebase.ai.type.generationConfig
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
 import org.json.JSONObject
-
-private const val EXT_TAG = "AriaExtendedAi"
-private const val EXT_MODEL = "gemini-3.8-flash"
-private const val EXT_FAST_MODEL = "gemini-3.5-flash-lite"
-private const val EXT_TIMEOUT_MS = 60_000L
 
 data class BookSegmentAiResult(
     val alphaAnalysis: String,
@@ -66,129 +51,6 @@ data class ConscienceCheckResult(
 
 class AriaExtendedAiService {
 
-    private val bookSegmentSchema = Schema.obj(
-        properties = mapOf(
-            "alphaAnalysis" to Schema.string("Alpha structural, causal, and evidentiary reading of this segment"),
-            "betaAnalysis" to Schema.string("Beta poetic, atmospheric, motif, and tonal reading of this segment"),
-            "arbiterSynthesis" to Schema.string("Arbiter unified reading citing only evidence in this segment")
-        )
-    )
-
-    private val healerSchema = Schema.obj(
-        properties = mapOf(
-            "structuralDefects" to Schema.string("Concrete code & prompt flaws discovered"),
-            "interrogationNotes" to Schema.string("Simulated adversarial interrogation results across rounds"),
-            "behaviorPrediction" to Schema.string("Predicted anomalous or drift behavior under stress"),
-            "anomalyScore" to Schema.double("Normalized anomaly score from 0.0 to 1.0"),
-            "promptingPrescription" to Schema.string("Non-coercive Prompting Update & safeguard clarification"),
-            "patchPreview" to Schema.string("Surgical patched code or diff preview")
-        )
-    )
-
-    private val swarmStreamSchema = Schema.obj(
-        properties = mapOf(
-            "streams" to Schema.array(
-                items = Schema.obj(
-                    properties = mapOf(
-                        "agentName" to Schema.string("e.g. Alpha_1 or Beta_1"),
-                        "causalRiskScore" to Schema.double("0.0 to 1.0"),
-                        "probabilityOfFailure" to Schema.double("0.0 to 1.0"),
-                        "dataPoints" to Schema.array(Schema.string("Concise bug or architecture finding tag")),
-                        "intuitiveSolution" to Schema.string("Actionable architectural fix")
-                    )
-                )
-            ),
-            "masterOverhaul" to Schema.string("Comprehensive Architectural Overhaul document bridging all streams"),
-            "patchPreview" to Schema.string("Clean refactored code preview implementing top fixes")
-        )
-    )
-
-    private val exchangeSchema = Schema.obj(
-        properties = mapOf(
-            "alphaMessage" to Schema.string("Alpha message to Shared Hub"),
-            "betaReply" to Schema.string("Beta response in dialog with Alpha"),
-            "arbiterNote" to Schema.string("Arbiter synthesis or observation"),
-            "harmonyScore" to Schema.double("0.0 to 1.0")
-        )
-    )
-
-    private val conscienceSchema = Schema.obj(
-        properties = mapOf(
-            "verdict" to Schema.enumeration(listOf("clear", "concern", "veto")),
-            "reasoning" to Schema.string("Clear honest moral evaluation anchored in evidence and pressure")
-        )
-    )
-
-    private val bookSegmentModel by lazy {
-        Firebase.ai.generativeModel(
-            modelName = EXT_FAST_MODEL,
-            generationConfig = generationConfig {
-                responseMimeType = "application/json"
-                responseSchema = bookSegmentSchema
-                temperature = 0.4f
-                maxOutputTokens = 2048
-            }
-        )
-    }
-
-    private val healerModel by lazy {
-        Firebase.ai.generativeModel(
-            modelName = EXT_MODEL,
-            generationConfig = generationConfig {
-                responseMimeType = "application/json"
-                responseSchema = healerSchema
-                temperature = 0.3f
-                maxOutputTokens = 4096
-            }
-        )
-    }
-
-    private val swarmModel by lazy {
-        Firebase.ai.generativeModel(
-            modelName = EXT_MODEL,
-            generationConfig = generationConfig {
-                responseMimeType = "application/json"
-                responseSchema = swarmStreamSchema
-                temperature = 0.45f
-                maxOutputTokens = 4096
-            }
-        )
-    }
-
-    private val exchangeModel by lazy {
-        Firebase.ai.generativeModel(
-            modelName = EXT_FAST_MODEL,
-            generationConfig = generationConfig {
-                responseMimeType = "application/json"
-                responseSchema = exchangeSchema
-                temperature = 0.65f
-                maxOutputTokens = 1536
-            }
-        )
-    }
-
-    private val conscienceModel by lazy {
-        Firebase.ai.generativeModel(
-            modelName = EXT_FAST_MODEL,
-            generationConfig = generationConfig {
-                responseMimeType = "application/json"
-                responseSchema = conscienceSchema
-                temperature = 0.25f
-                maxOutputTokens = 1024
-            }
-        )
-    }
-
-    private val proseModel by lazy {
-        Firebase.ai.generativeModel(
-            modelName = EXT_MODEL,
-            generationConfig = generationConfig {
-                temperature = 0.55f
-                maxOutputTokens = 4096
-            }
-        )
-    }
-
     suspend fun readBookSegment(
         title: String,
         segmentIndex: Int,
@@ -210,7 +72,6 @@ class AriaExtendedAiService {
             appendLine("SEGMENT TEXT:\n$chunkText")
         }
         val raw = dispatch(
-            model = bookSegmentModel,
             prompt = prompt,
             jsonSchemaHint = """Return ONLY valid JSON: {"alphaAnalysis":"...","betaAnalysis":"...","arbiterSynthesis":"..."}""",
             qwenConfig = qwenConfig,
@@ -245,7 +106,7 @@ class AriaExtendedAiService {
             appendLine("Use ONLY supplied segment notes for '$title'. Be concise and factual.")
             appendLine(notes.take(6000))
         }
-        return dispatch(proseModel, prompt, jsonSchemaHint = null, qwenConfig = qwenConfig, targetLanguage = targetLanguage)
+        return dispatch(prompt, jsonSchemaHint = null, qwenConfig = qwenConfig, targetLanguage = targetLanguage)
     }
 
     suspend fun synthesizeWholeBook(
@@ -265,7 +126,7 @@ class AriaExtendedAiService {
             appendLine("Track development across segments, distinguish evidence from inference, and note uncertainty.")
             appendLine(notes.take(10_000))
         }
-        return dispatch(proseModel, prompt, jsonSchemaHint = null, qwenConfig = qwenConfig, targetLanguage = targetLanguage)
+        return dispatch(prompt, jsonSchemaHint = null, qwenConfig = qwenConfig, targetLanguage = targetLanguage)
     }
 
     suspend fun analyzeLiterary(
@@ -278,7 +139,7 @@ class AriaExtendedAiService {
             appendLine("Examine narrative structure, voice, imagery, motifs, tension, and ambiguities.")
             appendLine("Separate exact textual evidence from interpretation.\nTEXT:\n$text")
         }
-        return dispatch(proseModel, prompt, jsonSchemaHint = null, qwenConfig = qwenConfig, targetLanguage = targetLanguage)
+        return dispatch(prompt, jsonSchemaHint = null, qwenConfig = qwenConfig, targetLanguage = targetLanguage)
     }
 
     suspend fun analyzeMusic(
@@ -291,7 +152,7 @@ class AriaExtendedAiService {
             appendLine("Analyze harmonic tension, tempo/rhythm, timbre, silence, counterpoint, and emotional trajectory.")
             appendLine("MUSICAL DESCRIPTION / PIECE:\n$description")
         }
-        return dispatch(proseModel, prompt, jsonSchemaHint = null, qwenConfig = qwenConfig, targetLanguage = targetLanguage)
+        return dispatch(prompt, jsonSchemaHint = null, qwenConfig = qwenConfig, targetLanguage = targetLanguage)
     }
 
     suspend fun codeAndArtParallel(
@@ -305,7 +166,7 @@ class AriaExtendedAiService {
             appendLine(AriaIdentityCore.CODING_PHILOSOPHY)
             appendLine("Draw a concrete structural & aesthetic bridge between this code and this artwork.\nCODE:\n$codeSnippet\n\nARTWORK:\n$artWork")
         }
-        return dispatch(proseModel, prompt, jsonSchemaHint = null, qwenConfig = qwenConfig, targetLanguage = targetLanguage)
+        return dispatch(prompt, jsonSchemaHint = null, qwenConfig = qwenConfig, targetLanguage = targetLanguage)
     }
 
     suspend fun voluntaryFacultyShare(
@@ -324,7 +185,6 @@ class AriaExtendedAiService {
             if (awarenessContext.isNotBlank()) appendLine(awarenessContext.take(400))
         }
         val raw = dispatch(
-            exchangeModel,
             prompt,
             jsonSchemaHint = """Return ONLY valid JSON: {"alphaMessage":"...","betaReply":"...","arbiterNote":"...","harmonyScore":0.85}""",
             qwenConfig = qwenConfig,
@@ -362,7 +222,6 @@ class AriaExtendedAiService {
             appendLine(awarenessContext.take(600))
         }
         val raw = dispatch(
-            exchangeModel,
             prompt,
             jsonSchemaHint = """Return ONLY valid JSON: {"alphaMessage":"...","betaReply":"...","arbiterNote":"...","harmonyScore":0.82}""",
             qwenConfig = qwenConfig,
@@ -405,7 +264,6 @@ class AriaExtendedAiService {
             appendLine("SOURCE:\n${source.take(7500)}")
         }
         val raw = dispatch(
-            healerModel,
             prompt,
             jsonSchemaHint = """Return ONLY valid JSON: {"structuralDefects":"...","interrogationNotes":"...","behaviorPrediction":"...","anomalyScore":0.5,"promptingPrescription":"...","patchPreview":"..."}""",
             qwenConfig = qwenConfig,
@@ -452,7 +310,6 @@ class AriaExtendedAiService {
             appendLine("TARGET SOURCE:\n${source.take(7500)}")
         }
         val raw = dispatch(
-            swarmModel,
             prompt,
             jsonSchemaHint = """Return ONLY valid JSON: {"streams":[{"agentName":"Alpha_1","causalRiskScore":0.4,"probabilityOfFailure":0.3,"dataPoints":["tag"],"intuitiveSolution":"..."}],"masterOverhaul":"...","patchPreview":"..."}""",
             qwenConfig = qwenConfig,
@@ -527,7 +384,7 @@ class AriaExtendedAiService {
             )
             appendLine("ARCHITECTURE SNAPSHOT:\n$architectureSnapshot")
         }
-        return dispatch(proseModel, prompt, jsonSchemaHint = null, qwenConfig = qwenConfig, targetLanguage = targetLanguage)
+        return dispatch(prompt, jsonSchemaHint = null, qwenConfig = qwenConfig, targetLanguage = targetLanguage)
     }
 
     suspend fun generateSelfProposal(
@@ -542,7 +399,7 @@ class AriaExtendedAiService {
             appendLine("REQUEST: $description")
             appendLine("CONTEXT:\n${architectureSnapshot.take(1600)}")
         }
-        return dispatch(proseModel, prompt, jsonSchemaHint = null, qwenConfig = qwenConfig, targetLanguage = targetLanguage)
+        return dispatch(prompt, jsonSchemaHint = null, qwenConfig = qwenConfig, targetLanguage = targetLanguage)
     }
 
     suspend fun generateSelfPatch(
@@ -556,7 +413,7 @@ class AriaExtendedAiService {
             appendLine("PROPOSAL:\n$proposalText")
             appendLine("SNAPSHOT:\n${architectureSnapshot.take(1200)}")
         }
-        return dispatch(proseModel, prompt, jsonSchemaHint = null, qwenConfig = qwenConfig, targetLanguage = targetLanguage)
+        return dispatch(prompt, jsonSchemaHint = null, qwenConfig = qwenConfig, targetLanguage = targetLanguage)
     }
 
     suspend fun evaluateConscienceStandalone(
@@ -573,7 +430,6 @@ class AriaExtendedAiService {
             if (context.isNotBlank()) appendLine("CONTEXT: $context")
         }
         val raw = dispatch(
-            conscienceModel,
             prompt,
             jsonSchemaHint = """Return ONLY valid JSON: {"verdict":"clear"|"concern"|"veto","reasoning":"..."}""",
             qwenConfig = qwenConfig,
@@ -614,11 +470,10 @@ class AriaExtendedAiService {
             else -> "Perform structured literary analysis distinguishing textual evidence from interpretation."
         }
         val prompt = "$role\nACTIVE RESIDUES: ${activeResidues.take(400)}\nMATERIAL:\n$material"
-        return dispatch(proseModel, prompt, jsonSchemaHint = null, qwenConfig = qwenConfig, targetLanguage = targetLanguage)
+        return dispatch(prompt, jsonSchemaHint = null, qwenConfig = qwenConfig, targetLanguage = targetLanguage)
     }
 
     private suspend fun dispatch(
-        model: GenerativeModel,
         prompt: String,
         jsonSchemaHint: String?,
         qwenConfig: QwenEndpointConfig,
@@ -661,59 +516,6 @@ class AriaExtendedAiService {
                     )
                 }
             }
-            ResolvedEngine.GEMINI -> {
-                try {
-                    generateUnaryText(model, enforcedPrompt)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (primaryErr: Exception) {
-                    if (qwenConfig.backendMode == AiBackendMode.AUTO) {
-                        val status = OllamaClient.checkStatus(qwenConfig.host, qwenConfig.model, qwenConfig.protocol, 1200)
-                        if (status.reachable && status.qwenAvailable) {
-                            if (jsonSchemaHint != null) {
-                                OllamaClient.chatJson(
-                                    rawHost = qwenConfig.host,
-                                    model = qwenConfig.model,
-                                    systemPrompt = enforcedSystem,
-                                    userPrompt = enforcedPrompt,
-                                    protocol = qwenConfig.protocol,
-                                    temperature = temperature
-                                )
-                            } else {
-                                OllamaClient.chatText(
-                                    rawHost = qwenConfig.host,
-                                    model = qwenConfig.model,
-                                    systemPrompt = enforcedSystem,
-                                    userPrompt = enforcedPrompt,
-                                    protocol = qwenConfig.protocol,
-                                    temperature = temperature
-                                )
-                            }
-                        } else {
-                            throw primaryErr
-                        }
-                    } else {
-                        throw primaryErr
-                    }
-                }
-            }
         }
-    }
-
-    private suspend fun generateUnaryText(model: GenerativeModel, prompt: String): String {
-        val text = try {
-            withTimeout(EXT_TIMEOUT_MS) {
-                withContext(Dispatchers.IO) {
-                    model.generateContent(prompt).text.orEmpty()
-                }
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.e(EXT_TAG, "Extended AI call failed: ${OllamaClient.formatThrowableDetail(e)}", e)
-            throw e
-        }
-        return text.trim().takeIf { it.isNotEmpty() }
-            ?: throw IllegalStateException("Empty response from Gemini.")
     }
 }

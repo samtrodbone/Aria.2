@@ -62,7 +62,6 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
-import com.example.ai.configureAppCheck
 import com.example.ui.AriaViewModel
 import com.example.ui.components.SensorPermissionUiState
 import com.example.ui.components.SensorPermissionsDialog
@@ -97,9 +96,6 @@ private val DESTINATIONS = listOf(
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-
-        // Configure Firebase App Check before setContent, ViewModels, or Firebase AI calls
-        configureAppCheck(this, intent)
 
         enableEdgeToEdge()
         setContent {

@@ -146,7 +146,7 @@ fun MindScreen(
             val onboardReady = uiState.onboardLlm.ready
             val qwenReady = uiState.ollamaStatus.reachable && uiState.ollamaStatus.qwenAvailable
             val bannerActive = onboardReady || qwenReady
-            val needsOfflineAi = !bannerActive && !uiState.firebaseReady
+            val needsOfflineAi = !bannerActive
             Surface(
                 shape = RoundedCornerShape(10.dp),
                 color = if (needsOfflineAi) BetaAmber.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
@@ -172,7 +172,7 @@ fun MindScreen(
                             qwenReady ->
                                 "Local Qwen 2.5 Connected (${uiState.ollamaModel})"
                             needsOfflineAi ->
-                                "Firebase unavailable in APK · Load free Onboard Qwen"
+                                "No model loaded · Tap Setup AI for Onboard Qwen"
                             else ->
                                 "Routing: ${uiState.aiBackendMode.shortLabel} · Last: ${uiState.lastInferenceBackend}"
                         },
