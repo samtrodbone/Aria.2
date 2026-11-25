@@ -115,6 +115,7 @@ fun LiveScreen(
     onRequestCameraPermission: () -> Unit,
     onRequestMicPermission: () -> Unit,
     onOpenPermissionsDialog: () -> Unit,
+    onOpenAiSetup: () -> Unit = {},
     onDismissError: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -362,7 +363,9 @@ fun LiveScreen(
 
                 InferenceStatusBanner(
                     inferenceState = uiState.inferenceState,
-                    onDismissError = onDismissError
+                    onDismissError = onDismissError,
+                    errorActionLabel = "Open AI Config",
+                    onErrorAction = onOpenAiSetup
                 )
             }
 

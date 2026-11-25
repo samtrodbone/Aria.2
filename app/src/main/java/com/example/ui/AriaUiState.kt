@@ -171,6 +171,7 @@ data class AriaUiState(
     val conscienceRecords: List<ConscienceRecordEntity> = emptyList(),
 
     // Keyless Local Qwen 2.5 & Onboard LiteRT-LM Cognition
+    val firebaseReady: Boolean = false,
     val aiBackendMode: AiBackendMode = AiBackendMode.AUTO,
     val qwenProtocol: QwenProtocol = QwenProtocol.OLLAMA,
     val ollamaHost: String = OllamaClient.DEFAULT_HOST,
@@ -178,5 +179,5 @@ data class AriaUiState(
     val ollamaStatus: OllamaStatus = OllamaStatus(),
     val isCheckingOllama: Boolean = false,
     val onboardLlm: OnboardLlmState = OnboardLlmState(),
-    val lastInferenceBackend: String = "Gemini (Firebase AI)"
+    val lastInferenceBackend: String = "Standby"
 )

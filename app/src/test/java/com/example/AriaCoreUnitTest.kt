@@ -17,6 +17,7 @@ import com.example.aria.CreativeObserver
 import com.example.aria.FormalKernel
 import com.example.aria.GoalStore
 import com.example.aria.InteractiveBookReader
+import com.example.aria.LegacyStateMigration
 import com.example.aria.LivePatchEngine
 import com.example.aria.MigrationOfficerEngine
 import com.example.aria.RogueStaticScanner
@@ -296,5 +297,47 @@ class AriaCoreUnitTest {
         assertEquals(Locale.US, AriaVoiceManager.languageToLocale("English"))
         assertEquals(Locale.US, AriaVoiceManager.languageToLocale("  english "))
         assertEquals(Locale("es", "ES"), AriaVoiceManager.languageToLocale("Spanish"))
+    }
+
+    @Test
+    fun uninitializedFirebaseProducesActionableOfflineGuidance() = runBlocking {
+        val rawErr = IllegalStateException(
+            "Default FirebaseApp is not initialized in this process com.aistudio.ariavision.k7m2xp. Make sure to call FirebaseApp.initializeApp(Context) first."
+        )
+        val formatted = OllamaClient.formatThrowableDetail(rawErr)
+        assertTrue(formatted.contains("Studio"))
+        assertTrue(formatted.contains("Qwen 3 0.6B Compact"))
+
+        val appCheckErr = IllegalStateException("Firebase App Check token failed with HTTP 403")
+        val formattedAppCheck = OllamaClient.formatThrowableDetail(appCheckErr)
+        assertTrue(formattedAppCheck.contains("App Check"))
+        assertTrue(formattedAppCheck.contains("Studio"))
+
+        var threwOnGemini = false
+        try {
+            OllamaClient.resolveEngine(
+                QwenEndpointConfig(
+                    backendMode = AiBackendMode.GEMINI_FIREBASE,
+                    firebaseReady = false
+                )
+            )
+        } catch (e: IllegalStateException) {
+            threwOnGemini = e.message?.contains("Studio") == true
+        }
+        assertTrue("GEMINI_FIREBASE with firebaseReady=false should throw actionable guidance", threwOnGemini)
+    }
+
+    @Test
+    fun qwenThinkingTagsAreStrippedCleanly() {
+        val raw = "<think>\nLet me reason step by step...\n</think>\n{\"arbiterReply\":\"Hello friend\",\"harmonyScore\":0.91}"
+        val cleaned = OllamaClient.stripThinkingTags(raw)
+        assertTrue(cleaned.startsWith("{"))
+        assertFalse(cleaned.contains("<think>"))
+
+        val proseOnly = "<think>hmm</think>\nJust a plain text reflection without JSON braces."
+        assertEquals("Just a plain text reflection without JSON braces.", OllamaClient.stripThinkingTags(proseOnly))
+
+        val danglingThink = "<think>internal monologue truncated"
+        assertEquals("", OllamaClient.stripThinkingTags(danglingThink))
     }
 }

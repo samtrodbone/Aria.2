@@ -3,6 +3,7 @@ package com.example.ui.screens.studio
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -21,6 +22,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Search
@@ -58,20 +60,24 @@ fun MigrateSkillsTab(
     uiState: AriaUiState,
     onEvaluateMigration: () -> Unit,
     onExportMigrationUri: (Uri) -> Unit,
-    onImportMigrationUri: (Uri) -> Unit,
+    onImportMigrationUris: (List<Uri>) -> Unit,
+    onImportMigrationRawJson: (String, String) -> Unit,
     onToggleSkill: (String, Boolean) -> Unit,
     onScoutSourceUri: (Uri) -> Unit,
     onRunCapability: (String, String) -> Unit
 ) {
     var capabilityMaterial by remember { mutableStateOf("") }
+    var showPasteStateBox by remember { mutableStateOf(false) }
+    var pasteVersionLabel by remember { mutableStateOf("") }
+    var pasteJsonText by remember { mutableStateOf("") }
 
     val exportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json")
     ) { uri -> if (uri != null) onExportMigrationUri(uri) }
 
     val importLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri -> if (uri != null) onImportMigrationUri(uri) }
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris -> if (uris.isNotEmpty()) onImportMigrationUris(uris) }
 
     val scoutLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -91,7 +97,16 @@ fun MigrateSkillsTab(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Migration Officer (`migrate` / `import` / `import-lazarus`)", style = MaterialTheme.typography.titleMedium, color = ArbiterEmerald)
+                    Text(
+                        "Migration Officer (Prior Bicameral state.json Lineage)",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = ArbiterEmerald
+                    )
+                    Text(
+                        "Import one or multiple prior state.json / Lazarus / v3.2 signed packages at once, or paste JSON directly. Memories, beliefs, residues, traits, interests, goals, dreams, shared hub, and formal kernel history merge with deduplication.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                     MetricBarRow(
                         title = if (mig.shouldMigrate) "Migration Recommended" else "Migration Readiness",
                         value = mig.score,
@@ -112,19 +127,82 @@ fun MigrateSkillsTab(
                         ) {
                             Icon(Icons.Rounded.Download, contentDescription = null)
                             Spacer(Modifier.width(6.dp))
-                            Text("Export Package")
+                            Text("Export Full State")
                         }
                         OutlinedButton(
-                            onClick = { importLauncher.launch(arrayOf("application/json", "*/*")) },
+                            onClick = { importLauncher.launch(arrayOf("application/json", "text/*", "*/*")) },
                             modifier = Modifier.heightIn(min = 48.dp).testTag("import_migration_button")
                         ) {
                             Icon(Icons.Rounded.UploadFile, contentDescription = null)
                             Spacer(Modifier.width(6.dp))
-                            Text("Import / Lazarus")
+                            Text("Import state.json (1+)")
+                        }
+                        OutlinedButton(
+                            onClick = { showPasteStateBox = !showPasteStateBox },
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("toggle_paste_state_button")
+                        ) {
+                            Icon(Icons.Rounded.ContentPaste, contentDescription = null)
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (showPasteStateBox) "Hide Paste" else "Paste JSON")
                         }
                     }
-                    uiState.migrationStatusMessage?.let {
-                        Text(it, style = MaterialTheme.typography.labelMedium, color = AlphaCyan)
+
+                    AnimatedVisibility(visible = showPasteStateBox) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                            border = BorderStroke(1.dp, AlphaCyan.copy(alpha = 0.35f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedTextField(
+                                    value = pasteVersionLabel,
+                                    onValueChange = { pasteVersionLabel = it },
+                                    label = { Text("Version Label (optional, e.g. BCDE-v2.1)") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth().testTag("paste_state_version_input")
+                                )
+                                OutlinedTextField(
+                                    value = pasteJsonText,
+                                    onValueChange = { pasteJsonText = it },
+                                    label = { Text("Paste prior state.json or combined array [{...}, {...}]") },
+                                    minLines = 4,
+                                    maxLines = 10,
+                                    modifier = Modifier.fillMaxWidth().testTag("paste_state_json_input")
+                                )
+                                Button(
+                                    onClick = {
+                                        onImportMigrationRawJson(pasteJsonText, pasteVersionLabel)
+                                    },
+                                    enabled = pasteJsonText.isNotBlank(),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("merge_pasted_state_button")
+                                ) {
+                                    Text("Merge Pasted state.json")
+                                }
+                            }
+                        }
+                    }
+
+                    uiState.migrationStatusMessage?.let { msg ->
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = AlphaCyan.copy(alpha = 0.1f),
+                            border = BorderStroke(1.dp, AlphaCyan.copy(alpha = 0.4f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = msg,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = AlphaCyan,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
                     }
                 }
             }

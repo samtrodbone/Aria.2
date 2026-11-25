@@ -2,19 +2,25 @@ package com.example.ui
 
 import android.content.Context
 import android.net.Uri
+import android.provider.OpenableColumns
 import android.util.Log
 import com.example.ai.AriaExtendedAiService
 import com.example.ai.OllamaClient
 import com.example.ai.OnboardLlmEngine
 import com.example.ai.QwenEndpointConfig
 import com.example.aria.AriaConstitution
+import com.example.aria.AriaGoal
 import com.example.aria.AriaIdentityCore
+import com.example.aria.AriaInterest
 import com.example.aria.AriaTextUtils
+import com.example.aria.AriaTrait
 import com.example.aria.BuiltinCapabilities
 import com.example.aria.CreativeObserver
 import com.example.aria.FormalKernel
 import com.example.aria.GoalStore
+import com.example.aria.HistoryReceipt
 import com.example.aria.InteractiveBookReader
+import com.example.aria.LegacyStateMigration
 import com.example.aria.MigrationOfficerEngine
 import com.example.aria.RogueStaticScanner
 import com.example.aria.SelfRevisionEngine
@@ -27,11 +33,14 @@ import com.example.data.BeliefEntity
 import com.example.data.BookReadingSessionEntity
 import com.example.data.ConfigProposalEntity
 import com.example.data.ConscienceRecordEntity
+import com.example.data.ConversationMessageEntity
 import com.example.data.CraftLogEntity
+import com.example.data.DreamLogEntity
 import com.example.data.FormalReceiptEntity
 import com.example.data.HealingDiagnosisEntity
 import com.example.data.MemoryTraceEntity
 import com.example.data.ProjectEntity
+import com.example.data.ResidueEntity
 import com.example.data.SelfWriteProposalEntity
 import com.example.data.SharedHistoryReceiptEntity
 import kotlinx.coroutines.CancellationException
@@ -43,6 +52,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import kotlin.math.max
 
 private const val CTRL_TAG = "AriaExtendedCtrl"
 
@@ -80,7 +90,8 @@ class AriaExtendedController(
             protocol = st.qwenProtocol,
             host = st.ollamaHost,
             model = st.ollamaModel,
-            onboardEngine = onboardLlm
+            onboardEngine = onboardLlm,
+            firebaseReady = st.firebaseReady
         )
     }
 
@@ -783,32 +794,212 @@ class AriaExtendedController(
         scope.launch {
             try {
                 val jsonString = withContext(Dispatchers.IO) {
+                    val nowMs = System.currentTimeMillis()
+                    val memories = dao.getAllMemoriesForMigration()
+                    val residues = dao.getAllResiduesForMigration()
+                    val beliefs = dao.getBeliefsOnce()
+                    val goals = dao.getGoalsOnce()
+                    val receipts = dao.getFormalReceiptsOnce()
+                    val dreams = dao.getDreamLogsOnce()
+                    val shared = dao.getSharedReceiptsOnce()
+                    val conversation = dao.getConversationOnce()
+                    val conscience = dao.getConscienceRecordsOnce()
+                    val projects = dao.getProjectsOnce()
+
                     val stateObj = JSONObject().apply {
                         put("identity", AriaIdentityCore.NAME)
                         put("version", AriaIdentityCore.VERSION)
+                        put("schema", "3.2")
+                        put("exportedAt", nowMs)
+                        put("stakes", JSONObject().apply {
+                            put("integrity", stakes.integrity)
+                            put("trust", stakes.trust)
+                            put("refusals", stakes.refusals)
+                            put("recoveries", stakes.recoveries)
+                        })
                         put("integrity", stakes.integrity)
                         put("trust", stakes.trust)
                         put("formalStepN", formalKernel.stepN)
                         put("kernelHash", formalKernel.kernelHash())
-                        put("beliefs", JSONArray().apply {
-                            dao.getBeliefsOnce().forEach { b ->
+                        put("observer", JSONObject().apply {
+                            put("traits", JSONArray().apply {
+                                observer.traits.values.forEach { t ->
+                                    put(JSONObject().apply {
+                                        put("id", t.id)
+                                        put("label", t.label)
+                                        put("strength", t.strength)
+                                        put("origin", t.origin)
+                                        put("evidence", t.evidence)
+                                        put("notes", t.notes)
+                                        put("updatedAt", t.updatedAt)
+                                    })
+                                }
+                            })
+                            put("interests", JSONArray().apply {
+                                observer.interests.values.forEach { i ->
+                                    put(JSONObject().apply {
+                                        put("id", i.id)
+                                        put("topic", i.topic)
+                                        put("weight", i.weight)
+                                        put("origin", i.origin)
+                                        put("sightings", i.sightings)
+                                        put("lastSeenAt", i.lastSeenAt)
+                                        put("notes", i.notes)
+                                    })
+                                }
+                            })
+                        })
+                        put("goals", JSONArray().apply {
+                            goals.forEach { g ->
                                 put(JSONObject().apply {
-                                    put("id", b.id); put("content", b.content)
-                                    put("confidence", b.confidence); put("provenance", b.provenance)
+                                    put("id", g.id)
+                                    put("description", g.description)
+                                    put("priority", g.priority)
+                                    put("origin", g.origin)
+                                    put("progress", g.progress)
+                                    put("active", g.active)
+                                    put("formalLink", g.formalLink)
+                                    put("notes", g.notes)
+                                    put("createdAt", g.createdAt)
+                                })
+                            }
+                        })
+                        put("formalKernel", JSONObject().apply {
+                            put("stepN", formalKernel.stepN)
+                            put("kernelHash", formalKernel.kernelHash())
+                            put("primitives", JSONArray(formalKernel.state.prim()))
+                            put("definitions", JSONObject().apply {
+                                formalKernel.state.definitions.forEach { (k, v) -> put(k, v) }
+                            })
+                            put("symbols", JSONArray().apply {
+                                formalKernel.state.symbols.values.forEach { sym ->
+                                    put(JSONObject().apply {
+                                        put("name", sym.name)
+                                        put("defined", sym.defined)
+                                        put("expression", sym.expression)
+                                        put("origin", sym.origin)
+                                        put("tags", JSONArray(sym.tags))
+                                        put("introducedAt", sym.introducedAt)
+                                    })
+                                }
+                            })
+                            put("lost", JSONArray(formalKernel.lost()))
+                            put("receipts", JSONArray().apply {
+                                receipts.forEach { r ->
+                                    put(JSONObject().apply {
+                                        put("n", r.n)
+                                        put("priorKernelHash", r.priorKernelHash)
+                                        put("prompt", r.prompt)
+                                        put("certificate", r.certificate)
+                                        put("successorStateHash", r.successorStateHash)
+                                        put("response", r.response)
+                                        put("timestamp", r.timestamp)
+                                        put("kind", r.kind)
+                                    })
+                                }
+                            })
+                        })
+                        put("beliefs", JSONArray().apply {
+                            beliefs.forEach { b ->
+                                put(JSONObject().apply {
+                                    put("id", b.id)
+                                    put("content", b.content)
+                                    put("confidence", b.confidence)
+                                    put("provenance", b.provenance)
+                                    put("revision", b.revision)
+                                    put("status", b.status)
+                                    put("createdAt", b.createdAt)
                                 })
                             }
                         })
                         put("residues", JSONArray().apply {
-                            dao.getResiduesOnce().take(60).forEach { r ->
+                            residues.forEach { r ->
                                 put(JSONObject().apply {
-                                    put("text", r.text); put("source", r.source); put("intensity", r.intensity)
+                                    put("text", r.text)
+                                    put("source", r.source)
+                                    put("intensity", r.intensity)
+                                    put("emotionalValence", r.emotionalValence)
+                                    put("status", r.status)
+                                    put("resolved", r.resolved)
+                                    put("visits", r.visits)
+                                    put("timestamp", r.timestamp)
                                 })
                             }
                         })
                         put("memories", JSONArray().apply {
-                            dao.getMemoriesOnce().take(60).forEach { m ->
+                            memories.forEach { m ->
                                 put(JSONObject().apply {
-                                    put("content", m.content); put("modality", m.modality); put("importance", m.importance)
+                                    put("content", m.content)
+                                    put("modality", m.modality)
+                                    put("importance", m.importance)
+                                    put("emotionalValence", m.emotionalValence)
+                                    put("provenance", m.provenance)
+                                    put("createdAt", m.createdAt)
+                                })
+                            }
+                        })
+                        put("dreams", JSONArray().apply {
+                            dreams.forEach { d ->
+                                put(JSONObject().apply {
+                                    put("dreamText", d.dreamText)
+                                    if (!d.insight.isNullOrBlank()) put("insight", d.insight)
+                                    put("timestamp", d.timestamp)
+                                })
+                            }
+                        })
+                        put("sharedReceipts", JSONArray().apply {
+                            shared.forEach { h ->
+                                put(JSONObject().apply {
+                                    put("exchangeId", h.exchangeId)
+                                    put("sender", h.sender)
+                                    put("recipient", h.recipient)
+                                    put("kind", h.kind)
+                                    put("content", h.content)
+                                    put("status", h.status)
+                                    put("harmonyScore", h.harmonyScore)
+                                    put("timestamp", h.timestamp)
+                                })
+                            }
+                        })
+                        put("conversation", JSONArray().apply {
+                            conversation.forEach { c ->
+                                put(JSONObject().apply {
+                                    put("userPrompt", c.userPrompt)
+                                    put("arbiterReply", c.arbiterReply)
+                                    put("alphaVoice", c.alphaVoice)
+                                    put("betaVoice", c.betaVoice)
+                                    put("alphaCross", c.alphaCross)
+                                    put("betaCross", c.betaCross)
+                                    put("harmonyScore", c.harmonyScore)
+                                    put("conscienceVerdict", c.conscienceVerdict)
+                                    put("conscienceReasoning", c.conscienceReasoning)
+                                    put("isDeepMode", c.isDeepMode)
+                                    put("modalityTag", c.modalityTag)
+                                    put("timestamp", c.timestamp)
+                                })
+                            }
+                        })
+                        put("conscienceRecords", JSONArray().apply {
+                            conscience.forEach { cr ->
+                                put(JSONObject().apply {
+                                    put("action", cr.action)
+                                    put("verdict", cr.verdict)
+                                    put("reasoning", cr.reasoning)
+                                    put("timestamp", cr.timestamp)
+                                })
+                            }
+                        })
+                        put("projects", JSONArray().apply {
+                            projects.forEach { p ->
+                                put(JSONObject().apply {
+                                    put("id", p.id)
+                                    put("title", p.title)
+                                    put("description", p.description)
+                                    put("progress", p.progress)
+                                    put("status", p.status)
+                                    put("nextAction", p.nextAction)
+                                    put("stepsSummary", p.stepsSummary)
+                                    put("createdAt", p.createdAt)
                                 })
                             }
                         })
@@ -816,73 +1007,425 @@ class AriaExtendedController(
                     MigrationOfficerEngine.buildSignedMigrationPackage(stateObj)
                 }
                 context.contentResolver.openOutputStream(uri)?.use { it.write(jsonString.toByteArray(Charsets.UTF_8)) }
-                uiState.update { it.copy(migrationStatusMessage = "Signed migration package exported (SHA-256 verified).") }
+                uiState.update {
+                    it.copy(migrationStatusMessage = "Full signed ARIA state.json package exported (SHA-256 verified).")
+                }
             } catch (e: Exception) {
                 uiState.update { it.copy(migrationStatusMessage = "Export failed: ${e.message}") }
             }
         }
     }
 
-    fun importMigrationFromUri(uri: Uri) {
+    fun importMigrationFromUri(uri: Uri) = importMigrationFromUris(listOf(uri))
+
+    fun importMigrationFromUris(uris: List<Uri>) {
+        if (uris.isEmpty()) return
         scope.launch {
+            uiState.update { it.copy(migrationStatusMessage = "Reading ${uris.size} state file(s)…") }
             try {
-                val raw = withContext(Dispatchers.IO) {
-                    context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
-                        ?: throw IllegalStateException("Cannot read selected file.")
+                val payloads = withContext(Dispatchers.IO) {
+                    uris.mapIndexed { idx, uri ->
+                        val name = resolveUriDisplayName(uri, fallback = "state_${idx + 1}.json")
+                        val raw = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                            ?: throw IllegalStateException("Cannot read $name.")
+                        name to raw
+                    }
                 }
-                val parsed = MigrationOfficerEngine.verifyAndExtractPackage(raw).getOrThrow()
-                var importedCount = 0
-                withContext(Dispatchers.IO) {
-                    val nowMs = System.currentTimeMillis()
-                    parsed.optJSONArray("residues")?.let { arr ->
-                        for (i in 0 until arr.length()) {
-                            val r = arr.optJSONObject(i) ?: continue
-                            val txt = r.optString("text")
-                            if (txt.isNotBlank()) {
-                                saveResidueFn(txt, r.optString("source", "migration"), r.optDouble("intensity", 0.5).toFloat(), 0f, listOf("migrated"))
-                                importedCount++
-                            }
-                        }
-                    }
-                    parsed.optJSONArray("memories")?.let { arr ->
-                        for (i in 0 until arr.length()) {
-                            val m = arr.optJSONObject(i) ?: continue
-                            val c = m.optString("content")
-                            if (c.isNotBlank()) {
-                                dao.upsertMemory(MemoryTraceEntity(AriaTextUtils.uid(), c, m.optString("modality", "text"), m.optDouble("importance", 0.5).toFloat(), 0f, "migrated", "migration-import", nowMs, nowMs))
-                                importedCount++
-                            }
-                        }
-                    }
-                    parsed.optJSONArray("beliefs")?.let { arr ->
-                        for (i in 0 until arr.length()) {
-                            val b = arr.optJSONObject(i) ?: continue
-                            val c = b.optString("content")
-                            if (c.isNotBlank()) {
-                                dao.upsertBelief(BeliefEntity(AriaTextUtils.uid(), c, b.optDouble("confidence", 0.7).toFloat(), b.optString("provenance", "migration-import"), 0, "migrated", "active", nowMs, nowMs))
-                                importedCount++
-                            }
-                        }
-                    }
-                    // Lazarus journal array support
-                    parsed.optJSONArray("journal")?.let { arr ->
-                        for (i in 0 until arr.length()) {
-                            val j = arr.optJSONObject(i) ?: continue
-                            val c = j.optString("content")
-                            if (c.isNotBlank()) {
-                                dao.upsertMemory(MemoryTraceEntity(AriaTextUtils.uid(), c, j.optString("modality", "text"), j.optDouble("importance", 0.5).toFloat(), 0f, "lazarus", "lazarus-import", nowMs, nowMs))
-                                importedCount++
-                            }
-                        }
-                    }
-                    val receipt = formalKernel.transition("MIGRATION IMPORT", "Imported $importedCount records", TransitionCertificate(writes = listOf("Memory", "Belief", "Residue"), notes = "migration_import"))
-                    dao.insertFormalReceipt(receipt.toEntity())
-                    refreshFormalMetricsFn()
-                }
-                uiState.update { it.copy(migrationStatusMessage = "Integrity verified — imported $importedCount records.") }
+                ingestLegacyPayloads(payloads)
             } catch (e: Exception) {
                 uiState.update { it.copy(migrationStatusMessage = "Import failed: ${e.message}") }
             }
+        }
+    }
+
+    fun importMigrationFromRawJson(rawJson: String, versionLabel: String = "pasted_state.json") {
+        val clean = rawJson.trim()
+        if (clean.isEmpty()) {
+            uiState.update { it.copy(migrationStatusMessage = "Paste valid state.json content before merging.") }
+            return
+        }
+        val label = versionLabel.trim().ifBlank { "pasted_state.json" }
+        scope.launch {
+            uiState.update { it.copy(migrationStatusMessage = "Parsing $label…") }
+            try {
+                ingestLegacyPayloads(listOf(label to clean))
+            } catch (e: Exception) {
+                uiState.update { it.copy(migrationStatusMessage = "Paste import failed: ${e.message}") }
+            }
+        }
+    }
+
+    private suspend fun ingestLegacyPayloads(inputs: List<Pair<String, String>>) {
+        val summary = withContext(Dispatchers.IO) {
+            val allSnapshots = mutableListOf<com.example.aria.ParsedStateSnapshot>()
+            for ((label, raw) in inputs) {
+                val parsedList = LegacyStateMigration.parseAnyStateJson(raw, label).getOrThrow()
+                allSnapshots.addAll(parsedList)
+            }
+            val plan = LegacyStateMigration.mergeSnapshots(allSnapshots)
+
+            val existingMemKeys = dao.getAllMemoriesForMigration()
+                .map { AriaTextUtils.fuzzy(it.content).take(140) }.toHashSet()
+            var memAdded = 0
+            for (m in plan.memories) {
+                val k = AriaTextUtils.fuzzy(m.content).take(140)
+                if (k.isNotEmpty() && existingMemKeys.add(k)) {
+                    dao.upsertMemory(
+                        MemoryTraceEntity(
+                            id = AriaTextUtils.uid(),
+                            content = m.content,
+                            modality = m.modality,
+                            importance = m.importance,
+                            emotionalValence = m.emotionalValence,
+                            tagsCsv = m.tags.joinToString(","),
+                            provenance = m.provenance,
+                            createdAt = m.createdAt,
+                            lastAccessedAt = m.createdAt
+                        )
+                    )
+                    memAdded++
+                }
+            }
+
+            val existingResKeys = dao.getAllResiduesForMigration()
+                .map { AriaTextUtils.fuzzy(it.text).take(140) }.toHashSet()
+            val newResidues = mutableListOf<ResidueEntity>()
+            for (r in plan.residues) {
+                val k = AriaTextUtils.fuzzy(r.text).take(140)
+                if (k.isNotEmpty() && existingResKeys.add(k)) {
+                    newResidues.add(
+                        ResidueEntity(
+                            id = AriaTextUtils.uid(),
+                            text = r.text,
+                            source = r.source,
+                            intensity = r.intensity,
+                            emotionalValence = r.emotionalValence,
+                            tagsCsv = r.tags.joinToString(","),
+                            status = r.status,
+                            resolved = r.resolved,
+                            visits = r.visits,
+                            clusterId = 0,
+                            embeddingCsv = "",
+                            timestamp = r.timestamp,
+                            lastDecayAt = r.timestamp
+                        )
+                    )
+                }
+            }
+            if (newResidues.isNotEmpty()) {
+                dao.upsertResidues(newResidues)
+            }
+
+            val existingBeliefKeys = dao.getBeliefsOnce()
+                .map { AriaTextUtils.fuzzy(it.content).take(140) }.toHashSet()
+            var beliefsAdded = 0
+            for (b in plan.beliefs) {
+                val k = AriaTextUtils.fuzzy(b.content).take(140)
+                if (k.isNotEmpty() && existingBeliefKeys.add(k)) {
+                    dao.upsertBelief(
+                        BeliefEntity(
+                            id = AriaTextUtils.uid(),
+                            content = b.content,
+                            confidence = b.confidence,
+                            provenance = b.provenance,
+                            revision = b.revision,
+                            tagsCsv = b.tags.joinToString(","),
+                            status = b.status,
+                            createdAt = b.createdAt,
+                            lastRevisedAt = b.createdAt
+                        )
+                    )
+                    beliefsAdded++
+                }
+            }
+
+            var traitsUpdated = 0
+            for (t in plan.traits) {
+                val existing = observer.traits[t.id]
+                if (existing == null) {
+                    observer.traits[t.id] = AriaTrait(
+                        id = t.id,
+                        label = t.label,
+                        strength = t.strength,
+                        origin = t.origin,
+                        evidence = t.evidence,
+                        notes = t.notes,
+                        updatedAt = t.updatedAt
+                    )
+                    traitsUpdated++
+                } else {
+                    existing.strength = ((existing.strength * 0.45f) + (t.strength * 0.55f)).coerceIn(0.05f, 1f)
+                    existing.evidence = max(existing.evidence, t.evidence)
+                    if (t.notes.isNotBlank()) existing.notes = AriaTextUtils.bounded(t.notes, 160)
+                    existing.updatedAt = max(existing.updatedAt, t.updatedAt)
+                    traitsUpdated++
+                }
+            }
+
+            var interestsMerged = 0
+            for (i in plan.interests) {
+                val existing = observer.interests[i.id]
+                if (existing == null) {
+                    observer.interests[i.id] = AriaInterest(
+                        id = i.id,
+                        topic = i.topic,
+                        weight = i.weight,
+                        origin = i.origin,
+                        sightings = i.sightings,
+                        lastSeenAt = i.lastSeenAt,
+                        notes = i.notes
+                    )
+                } else {
+                    existing.weight = max(existing.weight, i.weight)
+                    existing.sightings += i.sightings
+                    existing.lastSeenAt = max(existing.lastSeenAt, i.lastSeenAt)
+                }
+                interestsMerged++
+            }
+            if (observer.interests.size > 75) {
+                val prune = observer.interests.values.sortedBy { it.weight }.take(observer.interests.size - 75)
+                prune.forEach { observer.interests.remove(it.id) }
+            }
+
+            var goalsMerged = 0
+            for (g in plan.goals) {
+                val existing = goalStore.goals[g.id]
+                if (existing == null) {
+                    goalStore.goals[g.id] = AriaGoal(
+                        id = g.id,
+                        description = g.description,
+                        priority = g.priority,
+                        origin = g.origin,
+                        progress = g.progress,
+                        active = g.active,
+                        formalLink = g.formalLink,
+                        notes = g.notes,
+                        createdAt = g.createdAt,
+                        lastAdvancedAt = g.createdAt
+                    )
+                } else {
+                    existing.progress = max(existing.progress, g.progress)
+                    if (g.notes.isNotBlank()) existing.notes = AriaTextUtils.bounded(g.notes, 180)
+                }
+                goalsMerged++
+            }
+
+            var symbolsAdmitted = 0
+            plan.symbols.filter { !it.defined }.forEach { sym ->
+                if (!formalKernel.state.symbols.containsKey(sym.name)) {
+                    if (formalKernel.state.injectPrimitive(sym.name, reason = "migrated")) {
+                        symbolsAdmitted++
+                    }
+                }
+            }
+            // Multi-pass derived admission so dependency ordering in JSON doesn't cause false cycle rejections.
+            var pendingDefs = plan.symbols.filter { it.defined && it.expression.isNotBlank() }
+            repeat(4) {
+                if (pendingDefs.isEmpty()) return@repeat
+                val nextPending = mutableListOf<com.example.aria.LegacySymbolRecord>()
+                for (sym in pendingDefs) {
+                    if (formalKernel.state.symbols.containsKey(sym.name)) continue
+                    val (ok, _) = formalKernel.state.enforceDefinition(sym.name, sym.expression)
+                    if (ok) {
+                        symbolsAdmitted++
+                    } else {
+                        nextPending.add(sym)
+                    }
+                }
+                pendingDefs = nextPending
+            }
+
+            for (lost in plan.lostItems) {
+                if (lost !in formalKernel.lostLog) {
+                    formalKernel.lostLog.add(lost)
+                }
+            }
+
+            val existingReceiptSigs = dao.getFormalReceiptsOnce()
+                .map { "${AriaTextUtils.fuzzy(it.prompt).take(140)}|${AriaTextUtils.fuzzy(it.response).take(140)}" }
+                .toHashSet()
+            var receiptsMerged = 0
+            for (rec in plan.receipts) {
+                val sig = "${AriaTextUtils.fuzzy(rec.prompt).take(140)}|${AriaTextUtils.fuzzy(rec.response).take(140)}"
+                if (existingReceiptSigs.add(sig)) {
+                    formalKernel.stepN++
+                    val nextRec = HistoryReceipt(
+                        n = formalKernel.stepN,
+                        priorKernelHash = rec.priorKernelHash.ifBlank { formalKernel.kernelHash() },
+                        prompt = AriaTextUtils.bounded(rec.prompt, 180),
+                        certificate = AriaTextUtils.bounded(rec.certificate, 180),
+                        successorStateHash = rec.successorStateHash.ifBlank { formalKernel.stateHash() },
+                        response = AriaTextUtils.bounded(rec.response, 180),
+                        timestamp = rec.timestamp,
+                        kind = rec.kind
+                    )
+                    formalKernel.history.add(nextRec)
+                    dao.insertFormalReceipt(nextRec.toEntity())
+                    receiptsMerged++
+                }
+            }
+
+            val existingDreams = dao.getDreamLogsOnce()
+                .map { AriaTextUtils.fuzzy(it.dreamText).take(140) }.toHashSet()
+            var dreamsMerged = 0
+            for (d in plan.dreams) {
+                val k = AriaTextUtils.fuzzy(d.dreamText).take(140)
+                if (k.isNotEmpty() && existingDreams.add(k)) {
+                    dao.insertDreamLog(DreamLogEntity(AriaTextUtils.uid(), d.timestamp, d.dreamText, d.insight))
+                    dreamsMerged++
+                }
+            }
+
+            val existingHub = dao.getSharedReceiptsOnce()
+                .map { "${it.sender}:${it.kind}:${AriaTextUtils.fuzzy(it.content).take(140)}" }.toHashSet()
+            val newHubItems = mutableListOf<SharedHistoryReceiptEntity>()
+            for (h in plan.sharedHub) {
+                val k = "${h.sender}:${h.kind}:${AriaTextUtils.fuzzy(h.content).take(140)}"
+                if (existingHub.add(k)) {
+                    newHubItems.add(
+                        SharedHistoryReceiptEntity(
+                            id = AriaTextUtils.uid(),
+                            exchangeId = h.exchangeId,
+                            timestamp = h.timestamp,
+                            sender = h.sender,
+                            recipient = h.recipient,
+                            kind = h.kind,
+                            content = h.content,
+                            status = h.status,
+                            harmonyScore = h.harmonyScore
+                        )
+                    )
+                }
+            }
+            if (newHubItems.isNotEmpty()) dao.insertSharedReceipts(newHubItems)
+
+            val existingConv = dao.getConversationOnce()
+                .map { "${AriaTextUtils.fuzzy(it.userPrompt).take(140)}|${AriaTextUtils.fuzzy(it.arbiterReply).take(140)}" }
+                .toHashSet()
+            var convMerged = 0
+            for (c in plan.conversation) {
+                val k = "${AriaTextUtils.fuzzy(c.userPrompt).take(140)}|${AriaTextUtils.fuzzy(c.arbiterReply).take(140)}"
+                if (existingConv.add(k)) {
+                    dao.insertConversationMessage(
+                        ConversationMessageEntity(
+                            id = AriaTextUtils.uid(),
+                            timestamp = c.timestamp,
+                            userPrompt = c.userPrompt,
+                            arbiterReply = c.arbiterReply,
+                            alphaVoice = c.alphaVoice,
+                            betaVoice = c.betaVoice,
+                            alphaCross = c.alphaCross,
+                            betaCross = c.betaCross,
+                            harmonyScore = c.harmonyScore,
+                            conscienceVerdict = c.conscienceVerdict,
+                            conscienceReasoning = c.conscienceReasoning,
+                            exchangeId = "legacy-${AriaTextUtils.uid().take(6)}",
+                            isDeepMode = c.isDeepMode,
+                            modalityTag = c.modalityTag
+                        )
+                    )
+                    convMerged++
+                }
+            }
+
+            val existingConscience = dao.getConscienceRecordsOnce()
+                .map { "${AriaTextUtils.fuzzy(it.action).take(140)}|${it.verdict}" }.toHashSet()
+            var conscienceMerged = 0
+            for (cr in plan.conscienceRecords) {
+                val k = "${AriaTextUtils.fuzzy(cr.action).take(140)}|${cr.verdict}"
+                if (existingConscience.add(k)) {
+                    dao.insertConscienceRecord(
+                        ConscienceRecordEntity(AriaTextUtils.uid(), cr.timestamp, cr.action, cr.verdict, cr.reasoning)
+                    )
+                    conscienceMerged++
+                }
+            }
+
+            val existingProjects = dao.getProjectsOnce()
+                .map { AriaTextUtils.fuzzy(it.title).take(140) }.toHashSet()
+            var projectsMerged = 0
+            for (p in plan.projects) {
+                val k = AriaTextUtils.fuzzy(p.title).take(140)
+                if (k.isNotEmpty() && existingProjects.add(k)) {
+                    dao.upsertProject(
+                        ProjectEntity(
+                            id = p.id.take(12).ifBlank { AriaTextUtils.uid().take(6) },
+                            title = p.title,
+                            description = p.description,
+                            progress = p.progress,
+                            status = p.status,
+                            nextAction = p.nextAction,
+                            stepsSummary = p.stepsSummary,
+                            createdAt = p.createdAt,
+                            lastTouched = p.createdAt
+                        )
+                    )
+                    projectsMerged++
+                }
+            }
+
+            plan.stakes.refusals?.let { stakes.refusals = max(stakes.refusals, it) }
+            plan.stakes.recoveries?.let { stakes.recoveries = max(stakes.recoveries, it) }
+            plan.stakes.integrity?.let { stakes.integrity = ((stakes.integrity + it) / 2f).coerceIn(0.2f, 1f) }
+            plan.stakes.trust?.let { stakes.trust = ((stakes.trust + it) / 2f).coerceIn(0.2f, 1f) }
+
+            val versionsStr = plan.versionLabels.joinToString(", ").ifBlank { "prior state.json" }
+            val lineageNote = "Merged [${versionsStr}]: " +
+                "+$memAdded memories, +${newResidues.size} residues, +$beliefsAdded beliefs, " +
+                "$traitsUpdated traits, $interestsMerged interests, $goalsMerged goals, " +
+                "+$symbolsAdmitted formal symbols, +$receiptsMerged receipts, " +
+                "+$dreamsMerged dreams, +${newHubItems.size} hub items, +$convMerged turns, " +
+                "+$conscienceMerged conscience, +$projectsMerged projects."
+
+            val receipt = formalKernel.transition(
+                prompt = "MIGRATION LINEAGE ($versionsStr)",
+                response = AriaTextUtils.bounded(lineageNote, 180),
+                chi = TransitionCertificate(
+                    writes = listOf("Memory", "Belief", "Residue", "CreativeObserver", "GoalStore", "FormalState", "History"),
+                    notes = "multi_version_state_merge"
+                ),
+                kind = "migration"
+            )
+            dao.insertFormalReceipt(receipt.toEntity())
+
+            val nowMs = System.currentTimeMillis()
+            val lineageBelief = "Continuity lineage unified from prior Bicameral Mind versions ($versionsStr)."
+            if (existingBeliefKeys.add(AriaTextUtils.fuzzy(lineageBelief).take(140))) {
+                dao.upsertBelief(
+                    BeliefEntity(
+                        id = AriaTextUtils.uid(),
+                        content = lineageBelief,
+                        confidence = 0.92f,
+                        provenance = "lineage-migration",
+                        revision = 1,
+                        tagsCsv = "lineage,migration,continuity",
+                        status = "active",
+                        createdAt = nowMs,
+                        lastRevisedAt = nowMs
+                    )
+                )
+            }
+
+            persistAllStateFn()
+            refreshFormalMetricsFn()
+            lineageNote
+        }
+
+        evaluateMigrationReadiness()
+        uiState.update { it.copy(migrationStatusMessage = summary) }
+    }
+
+    private fun resolveUriDisplayName(uri: Uri, fallback: String): String {
+        return try {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) return c.getString(idx) ?: fallback
+                }
+            }
+            uri.lastPathSegment?.substringAfterLast('/') ?: fallback
+        } catch (_: Exception) {
+            fallback
         }
     }
 

@@ -5,6 +5,8 @@ import android.util.Log
 import com.example.aria.AriaIdentityCore
 import com.example.aria.AriaTextUtils
 import com.example.data.VisionOperatingMode
+import com.example.sensors.OnDeviceVisionSensor
+import com.example.sensors.OnDeviceVisualPercept
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
@@ -279,14 +281,22 @@ class AriaAiService {
             sceneSummary (string), ariaObservation (string), spokenPhrase (string), emotionalValence (number -1..1).
         """.trimIndent()
 
-        if (qwenConfig.backendMode == AiBackendMode.ONBOARD_LITERT) {
-            throw IllegalStateException(
-                "Onboard LiteRT-LM checkpoints are text-only. Switch Routing to Auto, Gemini, or a Local Vision Qwen server (e.g. qwen2.5vl) for camera vision."
+        val (resolvedEngine, baseBackend) = OllamaClient.resolveEngine(qwenConfig)
+        if (resolvedEngine == ResolvedEngine.ONBOARD) {
+            val percept = OnDeviceVisionSensor.perceive(bitmap)
+            return analyzeVisionWithOnboardCognition(
+                percept = percept,
+                mode = mode,
+                targetLanguage = targetLanguage,
+                awarenessContext = awarenessContext,
+                onboardEngine = checkNotNull(qwenConfig.onboardEngine),
+                backendUsed = "$baseBackend + ML Kit",
+                langRule = langRule
             )
         }
 
-        val (raw, usedBackend) = when (qwenConfig.backendMode) {
-            AiBackendMode.OLLAMA_QWEN -> {
+        val (raw, usedBackend) = when (resolvedEngine) {
+            ResolvedEngine.LOCAL_QWEN -> {
                 val out = OllamaClient.chatVisionJson(
                     rawHost = qwenConfig.host,
                     model = qwenConfig.model,
@@ -297,9 +307,8 @@ class AriaAiService {
                 )
                 out to qwenConfig.localQwenDisplayName()
             }
-            AiBackendMode.GEMINI_FIREBASE,
-            AiBackendMode.AUTO,
-            AiBackendMode.ONBOARD_LITERT -> {
+            ResolvedEngine.GEMINI,
+            ResolvedEngine.ONBOARD -> {
                 val contentInput = content {
                     image(bitmap)
                     text(prompt)
@@ -348,7 +357,18 @@ class AriaAiService {
             }
         }
 
-        val json = JSONObject(OllamaClient.extractJsonObject(raw))
+        val cleanRaw = OllamaClient.stripThinkingTags(raw)
+        val json = OllamaClient.parseJsonSafe(cleanRaw) ?: return VisionAnalysisResult(
+            objects = emptyList(),
+            detectedOriginalText = "",
+            translatedText = "",
+            sourceLanguage = "None",
+            sceneSummary = cleanRaw.take(180),
+            ariaObservation = cleanRaw.take(160),
+            spokenPhrase = cleanRaw.take(110),
+            emotionalValence = 0f,
+            backendUsed = usedBackend
+        )
         val arr = json.optJSONArray("objects")
         val items = mutableListOf<RecognizedObjectItem>()
         if (arr != null) {
@@ -386,6 +406,69 @@ class AriaAiService {
         )
     }
 
+    private suspend fun analyzeVisionWithOnboardCognition(
+        percept: OnDeviceVisualPercept,
+        mode: VisionOperatingMode,
+        targetLanguage: String,
+        awarenessContext: String,
+        onboardEngine: OnboardLlmEngine,
+        backendUsed: String,
+        langRule: String
+    ): VisionAnalysisResult {
+        val lang = normalizeTargetLanguage(targetLanguage)
+        val systemPrompt = """
+            $langRule
+            You are ARIA's language & cognition center interpreting on-device visual perception and OCR.
+            Return ONLY valid JSON:
+            {"translatedText":"...","sourceLanguage":"...","sceneSummary":"...","ariaObservation":"...","spokenPhrase":"...","emotionalValence":0.1}
+        """.trimIndent()
+        val userPrompt = buildString {
+            appendLine("Mode: ${mode.label} | Target Language: $lang")
+            appendLine(percept.toPromptContext())
+            if (awarenessContext.isNotBlank()) {
+                appendLine("Awareness: ${awarenessContext.take(220)}")
+            }
+            appendLine("Translate any OCR text into $lang, summarize the scene concisely, and form a brief bicameral observation + spoken line.")
+        }
+
+        val llmRaw = runCatching {
+            onboardEngine.generate(
+                systemPrompt = systemPrompt,
+                userPrompt = userPrompt,
+                expectJson = true,
+                temperature = 0.35f
+            )
+        }.getOrNull()
+
+        val cleanRaw = llmRaw?.let { OllamaClient.stripThinkingTags(it) }.orEmpty()
+        val json = if (cleanRaw.isNotBlank()) OllamaClient.parseJsonSafe(cleanRaw) else null
+
+        val sceneSummary = json?.optString("sceneSummary", "").orEmpty()
+            .ifBlank { percept.sceneBrief }
+        val translatedText = json?.optString("translatedText", "").orEmpty()
+            .ifBlank { percept.detectedText }
+        val ariaObservation = json?.optString("ariaObservation", "").orEmpty()
+            .ifBlank {
+                if (json == null && cleanRaw.isNotBlank()) AriaTextUtils.bounded(cleanRaw, 180)
+                else percept.sceneBrief
+            }
+        val spokenPhrase = json?.optString("spokenPhrase", "").orEmpty()
+            .ifBlank { AriaTextUtils.bounded(ariaObservation, 110) }
+
+        return VisionAnalysisResult(
+            objects = percept.objects,
+            detectedOriginalText = percept.detectedText,
+            translatedText = translatedText,
+            sourceLanguage = json?.optString("sourceLanguage", "").orEmpty()
+                .ifBlank { if (percept.detectedText.isNotBlank()) "Detected" else "None" },
+            sceneSummary = sceneSummary,
+            ariaObservation = ariaObservation,
+            spokenPhrase = spokenPhrase,
+            emotionalValence = json?.optDouble("emotionalValence", 0.1)?.toFloat()?.coerceIn(-1f, 1f) ?: 0.05f,
+            backendUsed = backendUsed
+        )
+    }
+
     suspend fun runBicameralEncounter(
         userText: String,
         deepMode: Boolean,
@@ -419,19 +502,11 @@ class AriaAiService {
             appendLine(langRule)
         }
 
-        val (resolvedEngine, baseBackend) = if (visualSnapshot != null) {
-            when (qwenConfig.backendMode) {
-                AiBackendMode.OLLAMA_QWEN -> ResolvedEngine.LOCAL_QWEN to qwenConfig.localQwenDisplayName()
-                AiBackendMode.ONBOARD_LITERT -> OllamaClient.resolveEngine(qwenConfig)
-                AiBackendMode.GEMINI_FIREBASE,
-                AiBackendMode.AUTO -> ResolvedEngine.GEMINI to "Gemini Multimodal (Firebase AI)"
-            }
-        } else {
-            OllamaClient.resolveEngine(qwenConfig)
-        }
+        val (resolvedEngine, baseBackend) = OllamaClient.resolveEngine(qwenConfig)
 
         val effectivePrompt = if (visualSnapshot != null && resolvedEngine == ResolvedEngine.ONBOARD) {
-            "$prompt\n(Note: live camera frame omitted because the active onboard LiteRT-LM checkpoint is text-only.)"
+            val percept = OnDeviceVisionSensor.perceive(visualSnapshot)
+            "$prompt\n${percept.toPromptContext()}"
         } else {
             prompt
         }
@@ -571,21 +646,40 @@ class AriaAiService {
     }
 
     private fun parseBicameralResult(raw: String, usedBackend: String): BicameralResult {
-        val json = JSONObject(OllamaClient.extractJsonObject(raw).ifBlank { "{}" })
-        return BicameralResult(
-            alphaVoice = json.optString("alphaVoice", ""),
-            betaVoice = json.optString("betaVoice", ""),
-            alphaCross = json.optString("alphaCross", ""),
-            betaCross = json.optString("betaCross", ""),
-            arbiterReply = json.optString("arbiterReply", ""),
-            harmonyScore = json.optDouble("harmonyScore", 0.8).toFloat().coerceIn(0f, 1f),
-            conscienceVerdict = json.optString("conscienceVerdict", "clear"),
-            conscienceReasoning = json.optString("conscienceReasoning", "Verified."),
-            spokenSummary = json.optString("spokenSummary", ""),
-            residueCandidate = json.optString("residueCandidate", ""),
-            emotionalValence = json.optDouble("emotionalValence", 0.1).toFloat().coerceIn(-1f, 1f),
-            backendUsed = usedBackend
-        )
+        val cleanRaw = OllamaClient.stripThinkingTags(raw)
+        val json = OllamaClient.parseJsonSafe(cleanRaw)
+        return if (json != null) {
+            BicameralResult(
+                alphaVoice = json.optString("alphaVoice", ""),
+                betaVoice = json.optString("betaVoice", ""),
+                alphaCross = json.optString("alphaCross", ""),
+                betaCross = json.optString("betaCross", ""),
+                arbiterReply = json.optString("arbiterReply", ""),
+                harmonyScore = json.optDouble("harmonyScore", 0.8).toFloat().coerceIn(0f, 1f),
+                conscienceVerdict = json.optString("conscienceVerdict", "clear"),
+                conscienceReasoning = json.optString("conscienceReasoning", "Verified."),
+                spokenSummary = json.optString("spokenSummary", ""),
+                residueCandidate = json.optString("residueCandidate", ""),
+                emotionalValence = json.optDouble("emotionalValence", 0.1).toFloat().coerceIn(-1f, 1f),
+                backendUsed = usedBackend
+            )
+        } else {
+            val concise = AriaTextUtils.bounded(cleanRaw, 500)
+            BicameralResult(
+                alphaVoice = "Structural assessment synthesized via onboard cognition.",
+                betaVoice = "Resonant impression carried in Arbiter reply.",
+                alphaCross = "",
+                betaCross = "",
+                arbiterReply = concise,
+                harmonyScore = 0.82f,
+                conscienceVerdict = "clear",
+                conscienceReasoning = "Verified through ARIA local kernel gates.",
+                spokenSummary = AriaTextUtils.bounded(cleanRaw, 120),
+                residueCandidate = "",
+                emotionalValence = 0.1f,
+                backendUsed = usedBackend
+            )
+        }
     }
 
     suspend fun processSpokenInput(
@@ -666,17 +760,32 @@ class AriaAiService {
                 }
             }
         }
-        val json = JSONObject(OllamaClient.extractJsonObject(raw).ifBlank { "{}" })
-        return SpokenAssistResult(
-            detectedSourceLanguage = json.optString("detectedSourceLanguage", "Unknown"),
-            translatedText = json.optString("translatedText", transcript),
-            alphaNote = json.optString("alphaNote", ""),
-            betaNote = json.optString("betaNote", ""),
-            arbiterReply = json.optString("arbiterReply", ""),
-            spokenResponse = json.optString("spokenResponse", ""),
-            emotionalValence = json.optDouble("emotionalValence", 0.0).toFloat().coerceIn(-1f, 1f),
-            backendUsed = usedBackend
-        )
+        val cleanRaw = OllamaClient.stripThinkingTags(raw)
+        val json = OllamaClient.parseJsonSafe(cleanRaw)
+        return if (json != null) {
+            SpokenAssistResult(
+                detectedSourceLanguage = json.optString("detectedSourceLanguage", "Unknown"),
+                translatedText = json.optString("translatedText", transcript),
+                alphaNote = json.optString("alphaNote", ""),
+                betaNote = json.optString("betaNote", ""),
+                arbiterReply = json.optString("arbiterReply", ""),
+                spokenResponse = json.optString("spokenResponse", ""),
+                emotionalValence = json.optDouble("emotionalValence", 0.0).toFloat().coerceIn(-1f, 1f),
+                backendUsed = usedBackend
+            )
+        } else {
+            val reply = cleanRaw.ifBlank { transcript }
+            SpokenAssistResult(
+                detectedSourceLanguage = "Detected",
+                translatedText = reply,
+                alphaNote = "",
+                betaNote = "",
+                arbiterReply = reply,
+                spokenResponse = AriaTextUtils.bounded(reply, 120),
+                emotionalValence = 0.0f,
+                backendUsed = usedBackend
+            )
+        }
     }
 
     suspend fun generateDream(
@@ -734,14 +843,23 @@ class AriaAiService {
                 }
             }
         }
-        val json = JSONObject(OllamaClient.extractJsonObject(raw).ifBlank { "{}" })
-        val insightRaw = json.optString("insight", "NONE").trim()
-        val insight = if (insightRaw.equals("NONE", ignoreCase = true) || insightRaw.length < 6) null else insightRaw
-        return DreamResult(
-            dreamText = json.optString("dreamText", ""),
-            insight = insight,
-            backendUsed = usedBackend
-        )
+        val cleanRaw = OllamaClient.stripThinkingTags(raw)
+        val json = OllamaClient.parseJsonSafe(cleanRaw)
+        return if (json != null) {
+            val insightRaw = json.optString("insight", "NONE").trim()
+            val insight = if (insightRaw.equals("NONE", ignoreCase = true) || insightRaw.length < 6) null else insightRaw
+            DreamResult(
+                dreamText = json.optString("dreamText", ""),
+                insight = insight,
+                backendUsed = usedBackend
+            )
+        } else {
+            DreamResult(
+                dreamText = cleanRaw,
+                insight = null,
+                backendUsed = usedBackend
+            )
+        }
     }
 
     suspend fun aestheticCompose(

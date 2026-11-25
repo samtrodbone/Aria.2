@@ -88,6 +88,7 @@ fun MindScreen(
     onAnalyzeCodeArt: (String, String) -> Unit,
     onVoluntaryShare: (String, String) -> Unit,
     onEmergencyEscalate: (String) -> Unit,
+    onOpenAiSetup: () -> Unit = {},
     onDismissError: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -145,12 +146,17 @@ fun MindScreen(
             val onboardReady = uiState.onboardLlm.ready
             val qwenReady = uiState.ollamaStatus.reachable && uiState.ollamaStatus.qwenAvailable
             val bannerActive = onboardReady || qwenReady
+            val needsOfflineAi = !bannerActive && !uiState.firebaseReady
             Surface(
                 shape = RoundedCornerShape(10.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                color = if (needsOfflineAi) BetaAmber.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
                 border = BorderStroke(
                     1.dp,
-                    if (bannerActive) ArbiterEmerald.copy(alpha = 0.45f) else GlassBorder
+                    when {
+                        bannerActive -> ArbiterEmerald.copy(alpha = 0.45f)
+                        needsOfflineAi -> BetaAmber.copy(alpha = 0.65f)
+                        else -> GlassBorder
+                    }
                 ),
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -165,13 +171,28 @@ fun MindScreen(
                                 "Onboard Ready: ${uiState.onboardLlm.loadedModelName} [${uiState.onboardLlm.activeBackend}]"
                             qwenReady ->
                                 "Local Qwen 2.5 Connected (${uiState.ollamaModel})"
+                            needsOfflineAi ->
+                                "Firebase unavailable in APK · Load free Onboard Qwen"
                             else ->
                                 "Routing: ${uiState.aiBackendMode.shortLabel} · Last: ${uiState.lastInferenceBackend}"
                         },
                         style = MaterialTheme.typography.labelMedium,
-                        color = if (bannerActive) ArbiterEmerald else MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = when {
+                            bannerActive -> ArbiterEmerald
+                            needsOfflineAi -> BetaAmber
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        },
                         modifier = Modifier.weight(1f)
                     )
+                    if (needsOfflineAi) {
+                        OutlinedButton(
+                            onClick = onOpenAiSetup,
+                            contentPadding = PaddingValues(horizontal = 10.dp),
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("mind_setup_ai_button")
+                        ) {
+                            Text("Setup AI")
+                        }
+                    }
                     LanguageSelectorPill(
                         selectedLanguage = uiState.targetLanguage,
                         onSelectLanguage = onSelectLanguage
@@ -209,7 +230,9 @@ fun MindScreen(
 
             InferenceStatusBanner(
                 inferenceState = uiState.inferenceState,
-                onDismissError = onDismissError
+                onDismissError = onDismissError,
+                errorActionLabel = "Open AI Config",
+                onErrorAction = onOpenAiSetup
             )
 
             TabRow(selectedTabIndex = selectedTab) {

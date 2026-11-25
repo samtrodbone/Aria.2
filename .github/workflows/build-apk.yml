@@ -23,7 +23,7 @@ jobs:
         with:
           gradle-version: '9.3.1'
 
-      - name: Prepare debug keystore, env, and Android SDK licenses
+      - name: Prepare keystores, env, and Android SDK licenses
         run: |
           if [ -f debug.keystore.base64 ] && [ ! -f debug.keystore ]; then
             base64 -d debug.keystore.base64 > debug.keystore
@@ -31,17 +31,56 @@ jobs:
             keytool -genkeypair -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
           fi
           [ -f .env ] || cp .env.example .env
+          if [ ! -f app/google-services.json ]; then
+            echo "::warning::app/google-services.json is missing. Gemini (Firebase AI) will not initialize; use Onboard LiteRT-LM or commit app/google-services.json."
+          fi
           SDK_TOOLS="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
           if [ -x "$SDK_TOOLS" ]; then
             yes | "$SDK_TOOLS" --licenses > /dev/null || true
           fi
 
+      - name: Run Unit Tests
+        run: gradle :app:testDebugUnitTest --no-daemon
+
       - name: Build Debug APK
         run: gradle :app:assembleDebug --no-daemon
 
-      - name: Upload APK Artifact
+      - name: Build Signed Release APK (Zero Play Console Cost)
+        env:
+          CFG_KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          CFG_STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          CFG_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          PASS="${CFG_STORE_PASSWORD:-aria-sideload-key}"
+          KEYPASS="${CFG_KEY_PASSWORD:-$PASS}"
+          if [ -n "$CFG_KEYSTORE_BASE64" ]; then
+            echo "$CFG_KEYSTORE_BASE64" | base64 -d > /tmp/aria-release.jks
+          else
+            keytool -genkeypair -v \
+              -keystore /tmp/aria-release.jks \
+              -storepass "$PASS" \
+              -alias upload \
+              -keypass "$KEYPASS" \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Aria User,O=Aria,C=US"
+          fi
+          export KEYSTORE_PATH=/tmp/aria-release.jks
+          export STORE_PASSWORD="$PASS"
+          export KEY_PASSWORD="$KEYPASS"
+          gradle :app:assembleRelease --no-daemon
+
+      - name: Upload Debug APK
         uses: actions/upload-artifact@v4
         with:
           name: Aria-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+
+      - name: Upload Release APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Aria-release-apk
+          path: app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error

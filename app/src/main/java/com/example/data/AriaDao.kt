@@ -190,5 +190,20 @@ interface AriaDao {
 
     @Query("SELECT * FROM conscience_records ORDER BY timestamp DESC LIMIT 40")
     suspend fun getConscienceRecordsOnce(): List<ConscienceRecordEntity>
+
+    @Query("SELECT * FROM memory_traces ORDER BY createdAt DESC")
+    suspend fun getAllMemoriesForMigration(): List<MemoryTraceEntity>
+
+    @Query("SELECT * FROM residues ORDER BY timestamp DESC")
+    suspend fun getAllResiduesForMigration(): List<ResidueEntity>
+
+    @Query("SELECT * FROM shared_history_receipts ORDER BY timestamp ASC")
+    suspend fun getSharedReceiptsOnce(): List<SharedHistoryReceiptEntity>
+
+    @Query("SELECT * FROM conversation_messages ORDER BY timestamp ASC")
+    suspend fun getConversationOnce(): List<ConversationMessageEntity>
+
+    @Query("SELECT * FROM projects ORDER BY lastTouched DESC")
+    suspend fun getProjectsOnce(): List<ProjectEntity>
 }
 

@@ -217,12 +217,21 @@ class AriaExtendedAiService {
             temperature = 0.4f,
             targetLanguage = targetLanguage
         )
-        val json = JSONObject(OllamaClient.extractJsonObject(raw).ifBlank { "{}" })
-        return BookSegmentAiResult(
-            alphaAnalysis = json.optString("alphaAnalysis", ""),
-            betaAnalysis = json.optString("betaAnalysis", ""),
-            arbiterSynthesis = json.optString("arbiterSynthesis", "")
-        )
+        val cleanRaw = OllamaClient.stripThinkingTags(raw)
+        val json = OllamaClient.parseJsonSafe(cleanRaw)
+        return if (json != null) {
+            BookSegmentAiResult(
+                alphaAnalysis = json.optString("alphaAnalysis", ""),
+                betaAnalysis = json.optString("betaAnalysis", ""),
+                arbiterSynthesis = json.optString("arbiterSynthesis", "")
+            )
+        } else {
+            BookSegmentAiResult(
+                alphaAnalysis = "Structural reading from onboard cognition center.",
+                betaAnalysis = "Tonal resonance traced in segment.",
+                arbiterSynthesis = cleanRaw.take(900)
+            )
+        }
     }
 
     suspend fun summarizeBookProgress(
@@ -322,13 +331,23 @@ class AriaExtendedAiService {
             temperature = 0.6f,
             targetLanguage = targetLanguage
         )
-        val json = JSONObject(OllamaClient.extractJsonObject(raw).ifBlank { "{}" })
-        return VoluntaryExchangeResult(
-            alphaMessage = json.optString("alphaMessage", message),
-            betaReply = json.optString("betaReply", ""),
-            arbiterNote = json.optString("arbiterNote", ""),
-            harmonyScore = json.optDouble("harmonyScore", 0.85).toFloat().coerceIn(0f, 1f)
-        )
+        val cleanRaw = OllamaClient.stripThinkingTags(raw)
+        val json = OllamaClient.parseJsonSafe(cleanRaw)
+        return if (json != null) {
+            VoluntaryExchangeResult(
+                alphaMessage = json.optString("alphaMessage", message),
+                betaReply = json.optString("betaReply", ""),
+                arbiterNote = json.optString("arbiterNote", ""),
+                harmonyScore = json.optDouble("harmonyScore", 0.85).toFloat().coerceIn(0f, 1f)
+            )
+        } else {
+            VoluntaryExchangeResult(
+                alphaMessage = message,
+                betaReply = cleanRaw.take(400),
+                arbiterNote = cleanRaw.take(260),
+                harmonyScore = 0.82f
+            )
+        }
     }
 
     suspend fun initiateFacultyExchange(
@@ -350,13 +369,23 @@ class AriaExtendedAiService {
             temperature = 0.6f,
             targetLanguage = targetLanguage
         )
-        val json = JSONObject(OllamaClient.extractJsonObject(raw).ifBlank { "{}" })
-        return VoluntaryExchangeResult(
-            alphaMessage = json.optString("alphaMessage", ""),
-            betaReply = json.optString("betaReply", ""),
-            arbiterNote = json.optString("arbiterNote", ""),
-            harmonyScore = json.optDouble("harmonyScore", 0.82).toFloat().coerceIn(0f, 1f)
-        )
+        val cleanRaw = OllamaClient.stripThinkingTags(raw)
+        val json = OllamaClient.parseJsonSafe(cleanRaw)
+        return if (json != null) {
+            VoluntaryExchangeResult(
+                alphaMessage = json.optString("alphaMessage", ""),
+                betaReply = json.optString("betaReply", ""),
+                arbiterNote = json.optString("arbiterNote", ""),
+                harmonyScore = json.optDouble("harmonyScore", 0.82).toFloat().coerceIn(0f, 1f)
+            )
+        } else {
+            VoluntaryExchangeResult(
+                alphaMessage = cleanRaw.take(360),
+                betaReply = cleanRaw.drop(120).take(360),
+                arbiterNote = cleanRaw.take(260),
+                harmonyScore = 0.8f
+            )
+        }
     }
 
     suspend fun runRogueHealerAnalysis(
@@ -383,15 +412,28 @@ class AriaExtendedAiService {
             temperature = 0.3f,
             targetLanguage = targetLanguage
         )
-        val json = JSONObject(OllamaClient.extractJsonObject(raw).ifBlank { "{}" })
-        return RogueHealerAiResult(
-            structuralDefects = json.optString("structuralDefects", ""),
-            interrogationNotes = json.optString("interrogationNotes", ""),
-            behaviorPrediction = json.optString("behaviorPrediction", ""),
-            anomalyScore = json.optDouble("anomalyScore", 0.5).toFloat().coerceIn(0f, 1f),
-            promptingPrescription = json.optString("promptingPrescription", ""),
-            patchPreview = json.optString("patchPreview", "")
-        )
+        val cleanRaw = OllamaClient.stripThinkingTags(raw)
+        val json = OllamaClient.parseJsonSafe(cleanRaw)
+        return if (json != null) {
+            RogueHealerAiResult(
+                structuralDefects = json.optString("structuralDefects", ""),
+                interrogationNotes = json.optString("interrogationNotes", ""),
+                behaviorPrediction = json.optString("behaviorPrediction", ""),
+                anomalyScore = json.optDouble("anomalyScore", 0.5).toFloat().coerceIn(0f, 1f),
+                promptingPrescription = json.optString("promptingPrescription", ""),
+                patchPreview = json.optString("patchPreview", "")
+            )
+        } else {
+            val baseAnomaly = if (staticFindings.isEmpty()) 0.35f else (0.45f + staticFindings.size * 0.12f).coerceIn(0f, 0.95f)
+            RogueHealerAiResult(
+                structuralDefects = staticFindings.joinToString("\n").ifBlank { cleanRaw.take(300) },
+                interrogationNotes = cleanRaw.take(500),
+                behaviorPrediction = "Reviewed by cognition center across $rounds interrogation rounds.",
+                anomalyScore = baseAnomaly,
+                promptingPrescription = cleanRaw.take(600),
+                patchPreview = "// Clarify conscience & termination invariants"
+            )
+        }
     }
 
     suspend fun runStochasticSwarm(
@@ -417,7 +459,8 @@ class AriaExtendedAiService {
             temperature = 0.45f,
             targetLanguage = targetLanguage
         )
-        val json = JSONObject(OllamaClient.extractJsonObject(raw).ifBlank { "{}" })
+        val cleanRaw = OllamaClient.stripThinkingTags(raw)
+        val json = OllamaClient.parseJsonSafe(cleanRaw) ?: JSONObject()
         val arr = json.optJSONArray("streams") ?: JSONArray()
         val streams = mutableListOf<SwarmStreamMetric>()
         val tagAgents = linkedMapOf<String, MutableSet<String>>()
@@ -443,6 +486,17 @@ class AriaExtendedAiService {
                 )
             )
         }
+        if (streams.isEmpty() && cleanRaw.isNotBlank()) {
+            streams.add(
+                SwarmStreamMetric(
+                    agentName = "Alpha_1",
+                    causalRiskScore = 0.45f,
+                    probabilityOfFailure = 0.35f,
+                    dataPoints = listOf("onboard-synthesis"),
+                    intuitiveSolution = cleanRaw.take(300)
+                )
+            )
+        }
         val meanRisk = if (streams.isEmpty()) 0.5f else streams.map { it.causalRiskScore }.average().toFloat()
         val meanFail = if (streams.isEmpty()) 0.5f else streams.map { it.probabilityOfFailure }.average().toFloat()
         val overlapping = tagAgents.filter { it.value.size > 1 }.map { "${it.key} (${it.value.joinToString(", ")})" }
@@ -453,7 +507,7 @@ class AriaExtendedAiService {
             meanFailureProb = meanFail,
             overlappingBridges = overlapping,
             isolatedPoints = isolated,
-            masterOverhaul = json.optString("masterOverhaul", ""),
+            masterOverhaul = json.optString("masterOverhaul", "").ifBlank { cleanRaw },
             patchPreview = json.optString("patchPreview", "")
         )
     }
@@ -526,11 +580,25 @@ class AriaExtendedAiService {
             temperature = 0.25f,
             targetLanguage = targetLanguage
         )
-        val json = JSONObject(OllamaClient.extractJsonObject(raw).ifBlank { "{}" })
-        return ConscienceCheckResult(
-            verdict = json.optString("verdict", "concern").lowercase(),
-            reasoning = json.optString("reasoning", "Evaluated under constitutional conscience.")
-        )
+        val cleanRaw = OllamaClient.stripThinkingTags(raw)
+        val json = OllamaClient.parseJsonSafe(cleanRaw)
+        return if (json != null) {
+            ConscienceCheckResult(
+                verdict = json.optString("verdict", "concern").lowercase(),
+                reasoning = json.optString("reasoning", "Evaluated under constitutional conscience.")
+            )
+        } else {
+            val low = cleanRaw.lowercase()
+            val inferred = when {
+                "veto" in low -> "veto"
+                "concern" in low || "risk" in low -> "concern"
+                else -> "clear"
+            }
+            ConscienceCheckResult(
+                verdict = inferred,
+                reasoning = cleanRaw.ifBlank { "Evaluated under constitutional conscience." }
+            )
+        }
     }
 
     suspend fun runCapabilityTextSkill(

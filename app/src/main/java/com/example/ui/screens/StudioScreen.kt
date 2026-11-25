@@ -18,6 +18,7 @@ import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -42,6 +43,8 @@ import com.example.ui.screens.studio.SelfConfigTab
 @Composable
 fun StudioScreen(
     uiState: AriaUiState,
+    requestedTab: Int? = null,
+    onConsumeRequestedTab: () -> Unit = {},
     onDismissError: () -> Unit,
     onLoadBookUri: (Uri) -> Unit,
     onLoadBookText: (String, String) -> Unit,
@@ -59,7 +62,8 @@ fun StudioScreen(
     onApplySelfWrite: (SelfWriteProposalEntity, Boolean) -> Unit,
     onEvaluateMigration: () -> Unit,
     onExportMigrationUri: (Uri) -> Unit,
-    onImportMigrationUri: (Uri) -> Unit,
+    onImportMigrationUris: (List<Uri>) -> Unit,
+    onImportMigrationRawJson: (String, String) -> Unit,
     onToggleSkill: (String, Boolean) -> Unit,
     onScoutSourceUri: (Uri) -> Unit,
     onRunCapability: (String, String) -> Unit,
@@ -74,6 +78,12 @@ fun StudioScreen(
     modifier: Modifier = Modifier
 ) {
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+    LaunchedEffect(requestedTab) {
+        if (requestedTab != null) {
+            selectedTab = requestedTab.coerceIn(0, 3)
+            onConsumeRequestedTab()
+        }
+    }
 
     Box(modifier = modifier.fillMaxSize()) {
         Column(
@@ -99,7 +109,9 @@ fun StudioScreen(
 
             InferenceStatusBanner(
                 inferenceState = uiState.inferenceState,
-                onDismissError = onDismissError
+                onDismissError = onDismissError,
+                errorActionLabel = if (selectedTab != 2) "Open Self & Config" else null,
+                onErrorAction = { selectedTab = 2 }
             )
 
             ScrollableTabRow(
@@ -173,7 +185,8 @@ fun StudioScreen(
                         uiState = uiState,
                         onEvaluateMigration = onEvaluateMigration,
                         onExportMigrationUri = onExportMigrationUri,
-                        onImportMigrationUri = onImportMigrationUri,
+                        onImportMigrationUris = onImportMigrationUris,
+                        onImportMigrationRawJson = onImportMigrationRawJson,
                         onToggleSkill = onToggleSkill,
                         onScoutSourceUri = onScoutSourceUri,
                         onRunCapability = onRunCapability

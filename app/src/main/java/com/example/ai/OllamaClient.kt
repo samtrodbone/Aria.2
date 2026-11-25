@@ -71,7 +71,8 @@ data class QwenEndpointConfig(
     val protocol: QwenProtocol = QwenProtocol.OLLAMA,
     val host: String = OllamaClient.DEFAULT_HOST,
     val model: String = OllamaClient.DEFAULT_MODEL,
-    val onboardEngine: OnboardLlmEngine? = null
+    val onboardEngine: OnboardLlmEngine? = null,
+    val firebaseReady: Boolean = true
 ) {
     fun localQwenDisplayName(): String = when (protocol) {
         QwenProtocol.OLLAMA -> "Local Qwen 2.5 via Ollama ($model)"
@@ -93,6 +94,18 @@ data class OllamaStatus(
 object OllamaClient {
     const val DEFAULT_HOST = "http://10.0.2.2:11434"
     const val DEFAULT_MODEL = "qwen2.5"
+
+    fun uninitializedFirebaseMessage(forVision: Boolean = false): String = if (forVision) {
+        "Firebase is not initialized in this APK and no offline model or Local Vision Qwen server is active. " +
+            "Open Studio → Self & Config and download 'Qwen 3 0.6B Compact (INT4)' (328 MB) to run ARIA's cognition + on-device ML Kit vision completely offline."
+    } else {
+        "Firebase is not initialized in this APK and no offline AI model is loaded. " +
+            "Tap Open AI Config (Studio → Self & Config) and download 'Qwen 3 0.6B Compact (INT4)' (328 MB) to run ARIA free & offline on your phone."
+    }
+
+    fun appCheckRejectedMessage(): String =
+        "Firebase App Check rejected this sideloaded debug APK (HTTP 403). " +
+            "For free offline AI on your phone, open Studio → Self & Config and load 'Qwen 3 0.6B Compact (INT4)', use a Release APK with Recaptcha, or connect Local Qwen."
 
     fun normalizeHost(raw: String): String {
         val trimmed = raw.trim().trimEnd('/')
@@ -136,15 +149,31 @@ object OllamaClient {
         val base = error.localizedMessage?.takeIf { it.isNotBlank() } ?: error.javaClass.simpleName
         val cause = error.cause
         val causeMsg = cause?.localizedMessage?.takeIf { it.isNotBlank() } ?: cause?.javaClass?.simpleName
-        return if (!causeMsg.isNullOrBlank() && !base.contains(causeMsg, ignoreCase = true)) {
+        val combined = if (!causeMsg.isNullOrBlank() && !base.contains(causeMsg, ignoreCase = true)) {
             "$base ($causeMsg)"
         } else {
             base
         }
+        return when {
+            combined.contains("Default FirebaseApp is not initialized", ignoreCase = true) ||
+                combined.contains("FirebaseApp.initializeApp", ignoreCase = true) ->
+                uninitializedFirebaseMessage()
+            combined.contains("App Check", ignoreCase = true) ||
+                combined.contains("AppCheck", ignoreCase = true) ||
+                (combined.contains("403") && combined.contains("firebase", ignoreCase = true)) ->
+                appCheckRejectedMessage()
+            else -> combined
+        }
+    }
+
+    fun stripThinkingTags(rawText: String): String {
+        val noClosedThink = rawText.replace(Regex("(?is)<think>[\\s\\S]*?</think>"), "")
+        val noDanglingThink = noClosedThink.replace(Regex("(?is)<think>[\\s\\S]*$"), "")
+        return noDanglingThink.trim()
     }
 
     fun extractJsonObject(rawText: String): String {
-        val trimmed = rawText.trim()
+        val trimmed = stripThinkingTags(rawText)
         if (trimmed.startsWith("{") && trimmed.endsWith("}")) return trimmed
         val fenceRegex = Regex("```(?:json)?\\s*([\\s\\S]*?)```", RegexOption.IGNORE_CASE)
         val fenced = fenceRegex.find(trimmed)?.groupValues?.getOrNull(1)?.trim()
@@ -155,6 +184,16 @@ object OllamaClient {
             candidate.substring(start, end + 1)
         } else {
             candidate
+        }
+    }
+
+    fun parseJsonSafe(rawText: String): JSONObject? {
+        val candidate = extractJsonObject(rawText).trim()
+        if (!candidate.startsWith("{")) return null
+        return try {
+            JSONObject(candidate)
+        } catch (_: Exception) {
+            null
         }
     }
 
@@ -173,6 +212,9 @@ object OllamaClient {
                 ResolvedEngine.LOCAL_QWEN to config.localQwenDisplayName()
             }
             AiBackendMode.GEMINI_FIREBASE -> {
+                if (!config.firebaseReady) {
+                    throw IllegalStateException(uninitializedFirebaseMessage())
+                }
                 ResolvedEngine.GEMINI to "Gemini (Firebase AI)"
             }
             AiBackendMode.AUTO -> {
@@ -188,8 +230,10 @@ object OllamaClient {
                     )
                     if (status.reachable && status.qwenAvailable) {
                         ResolvedEngine.LOCAL_QWEN to config.localQwenDisplayName()
-                    } else {
+                    } else if (config.firebaseReady) {
                         ResolvedEngine.GEMINI to "Gemini (Firebase AI)"
+                    } else {
+                        throw IllegalStateException(uninitializedFirebaseMessage())
                     }
                 }
             }

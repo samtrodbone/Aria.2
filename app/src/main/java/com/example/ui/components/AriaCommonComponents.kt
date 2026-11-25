@@ -273,7 +273,9 @@ fun LanguageSelectorPill(
 fun InferenceStatusBanner(
     inferenceState: InferenceState,
     onDismissError: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    errorActionLabel: String? = null,
+    onErrorAction: (() -> Unit)? = null
 ) {
     AnimatedVisibility(visible = inferenceState !is InferenceState.Idle, modifier = modifier) {
         when (inferenceState) {
@@ -301,38 +303,56 @@ fun InferenceStatusBanner(
             }
 
             is InferenceState.Error -> {
+                val showAction = !errorActionLabel.isNullOrBlank() &&
+                    onErrorAction != null &&
+                    shouldOfferAiSetupAction(inferenceState.message)
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = ConscienceCoral.copy(alpha = 0.18f),
                     border = BorderStroke(1.dp, ConscienceCoral),
                     modifier = Modifier.fillMaxWidth().testTag("error_banner")
                 ) {
-                    Row(
+                    Column(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.ErrorOutline,
-                            contentDescription = "Error",
-                            tint = ConscienceCoral,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = inferenceState.message,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.weight(1f)
-                        )
-                        IconButton(
-                            onClick = onDismissError,
-                            modifier = Modifier.size(48.dp)
-                        ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(
-                                imageVector = Icons.Rounded.Close,
-                                contentDescription = "Dismiss error",
-                                tint = ConscienceCoral
+                                imageVector = Icons.Rounded.ErrorOutline,
+                                contentDescription = "Error",
+                                tint = ConscienceCoral,
+                                modifier = Modifier.size(20.dp)
                             )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = inferenceState.message,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.weight(1f)
+                            )
+                            IconButton(
+                                onClick = onDismissError,
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Dismiss error",
+                                    tint = ConscienceCoral
+                                )
+                            }
+                        }
+                        if (showAction) {
+                            androidx.compose.material3.OutlinedButton(
+                                onClick = {
+                                    onDismissError()
+                                    onErrorAction.invoke()
+                                },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("error_banner_action_button")
+                            ) {
+                                Text(errorActionLabel!!)
+                            }
                         }
                     }
                 }
@@ -341,6 +361,15 @@ fun InferenceStatusBanner(
             InferenceState.Idle -> Unit
         }
     }
+}
+
+fun shouldOfferAiSetupAction(errorMessage: String): Boolean {
+    return errorMessage.contains("Firebase", ignoreCase = true) ||
+        errorMessage.contains("App Check", ignoreCase = true) ||
+        errorMessage.contains("AppCheck", ignoreCase = true) ||
+        errorMessage.contains("Self & Config", ignoreCase = true) ||
+        errorMessage.contains(".litertlm", ignoreCase = true) ||
+        errorMessage.contains("Onboard", ignoreCase = true)
 }
 
 @Composable

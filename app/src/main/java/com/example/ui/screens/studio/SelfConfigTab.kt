@@ -128,13 +128,28 @@ fun SelfConfigTab(
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Icon(Icons.Rounded.Memory, contentDescription = null, tint = ArbiterEmerald)
-                        Text("Onboard LLM (LiteRT-LM · Offline)", style = MaterialTheme.typography.titleMedium, color = ArbiterEmerald)
+                        Text("Onboard Cognition & Language Center (LiteRT-LM)", style = MaterialTheme.typography.titleMedium, color = ArbiterEmerald)
                     }
                     Text(
-                        text = "Run Qwen directly on this device with zero API keys or external servers. Download a `.litertlm` model or import one from device storage.",
+                        text = "Runs every ARIA feature offline with zero API keys: on-device ML Kit vision + OCR, speech, translation, encounters, books, dreams, healer, and swarm feed the native kernel while the local model serves strictly as cognition & language.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    if (!uiState.firebaseReady && !onboard.ready) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = BetaAmber.copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, BetaAmber.copy(alpha = 0.6f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "Firebase is offline/unavailable in this build. Tap 'Qwen 3 0.6B Compact (INT4)' below (or import any .litertlm file) to power all ARIA features completely locally.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = BetaAmber,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,

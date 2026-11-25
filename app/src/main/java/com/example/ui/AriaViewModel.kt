@@ -146,6 +146,7 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
     )
 
     init {
+        _uiState.update { it.copy(firebaseReady = com.example.ai.isFirebaseInitialized(application)) }
         speechManager = ContinuousSpeechManager(application) { utterance ->
             onSpokenUtterance(utterance)
         }
@@ -449,7 +450,8 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
             protocol = st.qwenProtocol,
             host = st.ollamaHost,
             model = st.ollamaModel,
-            onboardEngine = onboardLlm
+            onboardEngine = onboardLlm,
+            firebaseReady = st.firebaseReady
         )
     }
 
@@ -608,18 +610,6 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             try {
-                if (state.aiBackendMode == AiBackendMode.ONBOARD_LITERT && !isManualSnap) {
-                    visionBackoffUntilMs = System.currentTimeMillis() + 20_000L
-                    _uiState.update {
-                        it.copy(
-                            liveVision = it.liveVision.copy(
-                                isVisionAnalyzing = false,
-                                ariaObservation = "Onboard LiteRT-LM is text-only; camera frame inference paused."
-                            )
-                        )
-                    }
-                    return@launch
-                }
                 val contextSummary = buildAwarenessContext()
                 val result = aiService.analyzeVisionFrame(
                     bitmap = frame,

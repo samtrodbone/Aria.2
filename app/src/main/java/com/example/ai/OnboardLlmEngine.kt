@@ -258,7 +258,7 @@ class OnboardLlmEngine(context: Context) {
                 conv.sendMessageAsync(userPrompt).collect { chunk ->
                     sb.append(chunk.toString())
                 }
-                val raw = sb.toString().trim()
+                val raw = OllamaClient.stripThinkingTags(sb.toString())
                 if (raw.isEmpty()) {
                     throw IllegalStateException("Onboard LiteRT-LM returned an empty reply.")
                 }

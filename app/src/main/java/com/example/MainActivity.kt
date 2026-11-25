@@ -41,6 +41,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -272,12 +273,19 @@ fun AriaRootApp(
         }
     }
 
+    var studioTabRequest by rememberSaveable { mutableStateOf<Int?>(null) }
+
     fun navigateTo(route: String) {
         navController.navigate(route) {
             popUpTo(navController.graph.findStartDestination().id) { saveState = true }
             launchSingleTop = true
             restoreState = true
         }
+    }
+
+    fun openAiConfigScreen() {
+        studioTabRequest = 2
+        navigateTo(ROUTE_STUDIO)
     }
 
     if (showPermissionDialog && (!uiState.hasCameraPermission || !uiState.hasMicPermission)) {
@@ -367,6 +375,7 @@ fun AriaRootApp(
                             onRequestCameraPermission = { requestCameraOrOpenDialog() },
                             onRequestMicPermission = { requestMicOrOpenDialog() },
                             onOpenPermissionsDialog = { showPermissionDialog = true },
+                            onOpenAiSetup = { openAiConfigScreen() },
                             onDismissError = { viewModel.clearError() }
                         )
                     }
@@ -391,12 +400,15 @@ fun AriaRootApp(
                             onAnalyzeCodeArt = { code, art -> viewModel.extended.analyzeCodeAndArt(code, art) },
                             onVoluntaryShare = { who, msg -> viewModel.extended.triggerVoluntaryFacultyShare(who, msg) },
                             onEmergencyEscalate = { viewModel.extended.triggerEmergencyEscalation(it) },
+                            onOpenAiSetup = { openAiConfigScreen() },
                             onDismissError = { viewModel.clearError() }
                         )
                     }
                     composable(ROUTE_STUDIO) {
                         StudioScreen(
                             uiState = uiState,
+                            requestedTab = studioTabRequest,
+                            onConsumeRequestedTab = { studioTabRequest = null },
                             onDismissError = { viewModel.clearError() },
                             onLoadBookUri = { viewModel.extended.loadBookFromUri(it) },
                             onLoadBookText = { title, text -> viewModel.extended.loadBookFromText(title, text) },
@@ -414,7 +426,8 @@ fun AriaRootApp(
                             onApplySelfWrite = { p, auto -> viewModel.extended.applySelfWriteProposal(p, auto) },
                             onEvaluateMigration = { viewModel.extended.evaluateMigrationReadiness() },
                             onExportMigrationUri = { viewModel.extended.exportMigrationToUri(it) },
-                            onImportMigrationUri = { viewModel.extended.importMigrationFromUri(it) },
+                            onImportMigrationUris = { viewModel.extended.importMigrationFromUris(it) },
+                            onImportMigrationRawJson = { raw, label -> viewModel.extended.importMigrationFromRawJson(raw, label) },
                             onToggleSkill = { id, en -> viewModel.extended.toggleCapability(id, en) },
                             onScoutSourceUri = { viewModel.extended.scoutAndAcquireFromUri(it) },
                             onRunCapability = { id, mat -> viewModel.extended.runCapabilitySkill(id, mat) },
