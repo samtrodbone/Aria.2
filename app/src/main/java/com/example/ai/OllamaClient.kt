@@ -1,6 +1,7 @@
 package com.example.ai
 
 import android.graphics.Bitmap
+import android.os.Build
 import android.util.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -17,9 +18,9 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 enum class AiBackendMode(val label: String, val shortLabel: String) {
-    AUTO("Auto (Onboard -> Local Qwen)", "Auto"),
+    AUTO("Auto (Onboard -> LAN Qwen)", "Auto"),
     ONBOARD_LITERT("Onboard LLM (LiteRT-LM)", "Onboard"),
-    OLLAMA_QWEN("Local Qwen 2.5 (Ollama/LAN)", "Local Qwen")
+    OLLAMA_QWEN("LAN / Ollama Qwen Server", "LAN Qwen")
 }
 
 enum class QwenProtocol(val label: String, val shortLabel: String) {
@@ -33,27 +34,27 @@ enum class QwenProviderPreset(
     val defaultModel: String,
     val protocol: QwenProtocol
 ) {
-    EMULATOR_OLLAMA(
-        label = "Emulator Ollama",
-        host = "http://10.0.2.2:11434",
-        defaultModel = "qwen2.5",
-        protocol = QwenProtocol.OLLAMA
-    ),
     LOCALHOST_OLLAMA(
         label = "Device 127.0.0.1",
         host = "http://127.0.0.1:11434",
         defaultModel = "qwen2.5",
         protocol = QwenProtocol.OLLAMA
     ),
+    EMULATOR_OLLAMA(
+        label = "Emulator 10.0.2.2",
+        host = "http://10.0.2.2:11434",
+        defaultModel = "qwen2.5",
+        protocol = QwenProtocol.OLLAMA
+    ),
     LM_STUDIO_LOCAL(
         label = "LM Studio :1234",
-        host = "http://10.0.2.2:1234",
+        host = "http://127.0.0.1:1234",
         defaultModel = "qwen2.5-7b-instruct",
         protocol = QwenProtocol.OPENAI_COMPATIBLE
     ),
     LLAMA_CPP_LOCAL(
         label = "llama.cpp / vLLM",
-        host = "http://10.0.2.2:8000",
+        host = "http://127.0.0.1:8000",
         defaultModel = "qwen2.5",
         protocol = QwenProtocol.OPENAI_COMPATIBLE
     )
@@ -72,8 +73,8 @@ data class QwenEndpointConfig(
     val onboardEngine: OnboardLlmEngine? = null
 ) {
     fun localQwenDisplayName(): String = when (protocol) {
-        QwenProtocol.OLLAMA -> "Local Qwen 2.5 via Ollama ($model)"
-        QwenProtocol.OPENAI_COMPATIBLE -> "Local Qwen 2.5 ($model)"
+        QwenProtocol.OLLAMA -> "LAN Qwen via Ollama ($model)"
+        QwenProtocol.OPENAI_COMPATIBLE -> "LAN Qwen ($model)"
     }
 }
 
@@ -84,19 +85,56 @@ data class OllamaStatus(
     val protocol: QwenProtocol = QwenProtocol.OLLAMA,
     val qwenAvailable: Boolean = false,
     val installedModels: List<String> = emptyList(),
-    val message: String = "No API keys used. Connect to local/LAN Ollama (qwen2.5) or load an onboard .litertlm model.",
+    val message: String = "No API keys used. Load an onboard .litertlm model in Studio → Self & Config or connect LAN Ollama.",
     val checkedAt: Long = 0L
 )
 
 object OllamaClient {
-    const val DEFAULT_HOST = "http://10.0.2.2:11434"
+    const val DEFAULT_HOST = "http://127.0.0.1:11434"
     const val DEFAULT_MODEL = "qwen2.5"
 
+    fun isEmulatorLoopbackHost(rawHost: String): Boolean {
+        val h = rawHost.trim().lowercase()
+        return h.contains("10.0.2.2")
+    }
+
+    fun isEmulatorEnvironment(): Boolean {
+        val fingerprint = Build.FINGERPRINT ?: return false
+        val model = Build.MODEL.orEmpty()
+        val manufacturer = Build.MANUFACTURER.orEmpty()
+        val brand = Build.BRAND.orEmpty()
+        val device = Build.DEVICE.orEmpty()
+        val product = Build.PRODUCT.orEmpty()
+        val hardware = Build.HARDWARE.orEmpty()
+        return fingerprint.startsWith("generic") ||
+            fingerprint.startsWith("unknown") ||
+            model.contains("google_sdk") ||
+            model.contains("Emulator") ||
+            model.contains("Android SDK built for x86") ||
+            manufacturer.contains("Genymotion") ||
+            (brand.startsWith("generic") && device.startsWith("generic")) ||
+            product == "google_sdk" ||
+            hardware.contains("goldfish") ||
+            hardware.contains("ranchu")
+    }
+
+    fun isPhysicalAndroidDevice(): Boolean =
+        Build.FINGERPRINT != null && !isEmulatorEnvironment()
+
+    fun sanitizeHostForDevice(rawHost: String): String {
+        val normalized = normalizeHost(rawHost)
+        return if (isPhysicalAndroidDevice() && isEmulatorLoopbackHost(normalized)) {
+            DEFAULT_HOST
+        } else {
+            normalized
+        }
+    }
+
     fun noLocalEngineMessage(forVision: Boolean = false): String = if (forVision) {
-        "No onboard model is loaded and no Local Vision Qwen server is connected. " +
-            "Open Studio → Self & Config and download 'Qwen 3 0.6B Compact (INT4)' (328 MB) to run ARIA's cognition + on-device ML Kit vision completely locally."
+        "No onboard model is loaded and no LAN Qwen server is connected. " +
+            "Tap Open AI Config (Studio → Self & Config) and download 'Qwen 3 0.6B Compact (INT4)' (328 MB) to run ARIA's cognition + on-device ML Kit vision completely offline."
     } else {
-        "No onboard model is loaded and no Local Qwen server is connected. " +
+        "No onboard model is loaded and no LAN Qwen server is connected. " +
             "Tap Open AI Config (Studio → Self & Config) and download 'Qwen 3 0.6B Compact (INT4)' (328 MB) to run ARIA 100% locally on your phone."
     }
 
@@ -142,10 +180,23 @@ object OllamaClient {
         val base = error.localizedMessage?.takeIf { it.isNotBlank() } ?: error.javaClass.simpleName
         val cause = error.cause
         val causeMsg = cause?.localizedMessage?.takeIf { it.isNotBlank() } ?: cause?.javaClass?.simpleName
-        return if (!causeMsg.isNullOrBlank() && !base.contains(causeMsg, ignoreCase = true)) {
+        val combined = if (!causeMsg.isNullOrBlank() && !base.contains(causeMsg, ignoreCase = true)) {
             "$base ($causeMsg)"
         } else {
             base
+        }
+        val low = combined.lowercase()
+        val looksLikeConnectionError = "failed to connect" in low ||
+            "connection refused" in low ||
+            "econnrefused" in low ||
+            "10.0.2.2" in low ||
+            ":11434" in low ||
+            "sockettimeoutexception" in low ||
+            "connectexception" in low
+        return if (looksLikeConnectionError) {
+            "LAN Qwen server unreachable ($combined). Open AI Config (Studio → Self & Config), switch Routing to Auto or Onboard, and load an onboard .litertlm model—or enter your computer's LAN IP."
+        } else {
+            combined
         }
     }
 
@@ -192,18 +243,32 @@ object OllamaClient {
                 ResolvedEngine.ONBOARD to "Onboard (${onboard.activeModelLabel()})"
             }
             AiBackendMode.OLLAMA_QWEN -> {
-                ResolvedEngine.LOCAL_QWEN to config.localQwenDisplayName()
+                val onboard = config.onboardEngine
+                if (isPhysicalAndroidDevice() && isEmulatorLoopbackHost(config.host)) {
+                    if (onboard != null && onboard.isReady()) {
+                        ResolvedEngine.ONBOARD to "Onboard (${onboard.activeModelLabel()})"
+                    } else {
+                        throw IllegalStateException(
+                            "10.0.2.2 only works on an Android Emulator, not on a physical phone. " +
+                                noLocalEngineMessage()
+                        )
+                    }
+                } else {
+                    ResolvedEngine.LOCAL_QWEN to config.localQwenDisplayName()
+                }
             }
             AiBackendMode.AUTO -> {
                 val onboard = config.onboardEngine
                 if (onboard != null && onboard.isReady()) {
                     ResolvedEngine.ONBOARD to "Onboard (${onboard.activeModelLabel()})"
+                } else if (isPhysicalAndroidDevice() && isEmulatorLoopbackHost(config.host)) {
+                    throw IllegalStateException(noLocalEngineMessage())
                 } else {
                     val status = checkStatus(
                         rawHost = config.host,
                         targetModel = config.model,
                         protocol = config.protocol,
-                        timeoutMs = 1500
+                        timeoutMs = 1200
                     )
                     if (status.reachable && status.qwenAvailable) {
                         ResolvedEngine.LOCAL_QWEN to config.localQwenDisplayName()
@@ -215,15 +280,17 @@ object OllamaClient {
         }
 
     suspend fun autoDiscoverLocal(preferredModel: String = DEFAULT_MODEL): OllamaStatus = coroutineScope {
-        val candidates = listOf(
-            "http://127.0.0.1:11434" to QwenProtocol.OLLAMA,
-            "http://10.0.2.2:11434" to QwenProtocol.OLLAMA,
-            "http://127.0.0.1:1234" to QwenProtocol.OPENAI_COMPATIBLE,
-            "http://10.0.2.2:1234" to QwenProtocol.OPENAI_COMPATIBLE,
-            "http://127.0.0.1:8080" to QwenProtocol.OPENAI_COMPATIBLE,
-            "http://10.0.2.2:8080" to QwenProtocol.OPENAI_COMPATIBLE,
-            "http://10.0.2.2:8000" to QwenProtocol.OPENAI_COMPATIBLE
-        )
+        val candidates = buildList {
+            add("http://127.0.0.1:11434" to QwenProtocol.OLLAMA)
+            add("http://127.0.0.1:1234" to QwenProtocol.OPENAI_COMPATIBLE)
+            add("http://127.0.0.1:8080" to QwenProtocol.OPENAI_COMPATIBLE)
+            if (!isPhysicalAndroidDevice()) {
+                add("http://10.0.2.2:11434" to QwenProtocol.OLLAMA)
+                add("http://10.0.2.2:1234" to QwenProtocol.OPENAI_COMPATIBLE)
+                add("http://10.0.2.2:8080" to QwenProtocol.OPENAI_COMPATIBLE)
+                add("http://10.0.2.2:8000" to QwenProtocol.OPENAI_COMPATIBLE)
+            }
+        }
         val results = candidates.map { (host, proto) ->
             async(Dispatchers.IO) {
                 checkStatus(host, preferredModel, proto, timeoutMs = 1100)
@@ -236,7 +303,7 @@ object OllamaClient {
                 reachable = false,
                 host = DEFAULT_HOST,
                 targetModel = preferredModel,
-                message = "No local Ollama / LM Studio / llama.cpp server found on localhost or 10.0.2.2. Enter your LAN IP or load an onboard .litertlm model.",
+                message = "No Ollama / LM Studio server found on device localhost. Enter your PC's LAN IP or download an onboard .litertlm model above.",
                 checkedAt = System.currentTimeMillis()
             )
     }
@@ -250,6 +317,16 @@ object OllamaClient {
         val host = normalizeHost(rawHost)
         val model = targetModel.trim().ifBlank { DEFAULT_MODEL }
         val now = System.currentTimeMillis()
+        if (isPhysicalAndroidDevice() && isEmulatorLoopbackHost(host)) {
+            return@withContext OllamaStatus(
+                reachable = false,
+                host = host,
+                targetModel = model,
+                protocol = protocol,
+                message = "10.0.2.2 is only for Android Emulators. Enter your PC's LAN IP or use an Onboard .litertlm model.",
+                checkedAt = now
+            )
+        }
         var conn: HttpURLConnection? = null
         try {
             val probeUrl = when (protocol) {

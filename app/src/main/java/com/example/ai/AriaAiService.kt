@@ -74,7 +74,8 @@ class AriaAiService {
         mode: VisionOperatingMode,
         targetLanguage: String,
         awarenessContext: String,
-        qwenConfig: QwenEndpointConfig = QwenEndpointConfig()
+        qwenConfig: QwenEndpointConfig = QwenEndpointConfig(),
+        allowSensorOnlyFallback: Boolean = false
     ): VisionAnalysisResult {
         val modePrompt = when (mode) {
             VisionOperatingMode.AWARENESS ->
@@ -106,7 +107,26 @@ class AriaAiService {
             sceneSummary (string), ariaObservation (string), spokenPhrase (string), emotionalValence (number -1..1).
         """.trimIndent()
 
-        val (resolvedEngine, baseBackend) = OllamaClient.resolveEngine(qwenConfig)
+        val engineResult = runCatching { OllamaClient.resolveEngine(qwenConfig) }
+        if (engineResult.isFailure) {
+            if (allowSensorOnlyFallback) {
+                val percept = OnDeviceVisionSensor.perceive(bitmap)
+                return VisionAnalysisResult(
+                    objects = percept.objects,
+                    detectedOriginalText = percept.detectedText,
+                    translatedText = percept.detectedText,
+                    sourceLanguage = if (percept.detectedText.isNotBlank()) "Detected (OCR)" else "None",
+                    sceneSummary = percept.sceneBrief,
+                    ariaObservation = "ML Kit On-Device active · Tap Setup AI in Studio for Qwen cognition.",
+                    spokenPhrase = "",
+                    emotionalValence = 0.05f,
+                    backendUsed = "ML Kit On-Device (Cognition Standby)"
+                )
+            }
+            throw engineResult.exceptionOrNull()!!
+        }
+
+        val (resolvedEngine, baseBackend) = engineResult.getOrThrow()
         if (resolvedEngine == ResolvedEngine.ONBOARD) {
             val percept = OnDeviceVisionSensor.perceive(bitmap)
             return analyzeVisionWithOnboardCognition(
@@ -257,6 +277,9 @@ class AriaAiService {
             "Execute fast harmonic bicameral synthesis (Alpha, Beta, Arbiter, with brief cross-notes)."
         }
 
+        val (resolvedEngine, baseBackend) = OllamaClient.resolveEngine(qwenConfig)
+        val contextLimit = if (resolvedEngine == ResolvedEngine.ONBOARD) 680 else 1200
+
         val lang = normalizeTargetLanguage(targetLanguage)
         val langRule = buildStrictLanguageRule(lang)
         val prompt = buildString {
@@ -269,13 +292,11 @@ class AriaAiService {
             appendLine(langRule)
             appendLine("FormalKernel pressure: ${"%.2f".format(formalPressure)}")
             if (contextSummary.isNotBlank()) {
-                appendLine("Persistent Awareness & Shared History:\n${contextSummary.take(1200)}")
+                appendLine("Persistent Awareness & Shared History:\n${contextSummary.take(contextLimit)}")
             }
             appendLine("USER INPUT:\n$userText")
             appendLine(langRule)
         }
-
-        val (resolvedEngine, baseBackend) = OllamaClient.resolveEngine(qwenConfig)
 
         val effectivePrompt = if (visualSnapshot != null && resolvedEngine == ResolvedEngine.ONBOARD) {
             val percept = OnDeviceVisionSensor.perceive(visualSnapshot)

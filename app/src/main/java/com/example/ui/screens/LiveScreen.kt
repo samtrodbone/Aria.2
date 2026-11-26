@@ -361,6 +361,47 @@ fun LiveScreen(
                     onOpenPermissions = onOpenPermissionsDialog
                 )
 
+                val hasCognitionReady = uiState.onboardLlm.ready ||
+                    (uiState.ollamaStatus.reachable && uiState.ollamaStatus.qwenAvailable)
+                if (!hasCognitionReady) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = BetaAmber.copy(alpha = 0.16f),
+                        border = BorderStroke(1.dp, BetaAmber.copy(alpha = 0.65f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clickable(onClick = onOpenAiSetup)
+                            .testTag("live_setup_ai_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = when {
+                                    uiState.onboardLlm.downloading ->
+                                        uiState.onboardLlm.downloadDetail.ifBlank { "Downloading Onboard Qwen…" }
+                                    uiState.onboardLlm.loading ->
+                                        "Loading Onboard Qwen…"
+                                    else ->
+                                        "Onboard Cognition Standby · Tap to load Qwen 3 0.6B"
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = BetaAmber,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "Setup AI",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = AlphaCyan
+                            )
+                        }
+                    }
+                }
+
                 InferenceStatusBanner(
                     inferenceState = uiState.inferenceState,
                     onDismissError = onDismissError,

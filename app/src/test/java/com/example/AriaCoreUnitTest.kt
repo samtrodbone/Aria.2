@@ -328,4 +328,21 @@ class AriaCoreUnitTest {
         val danglingThink = "<think>internal monologue truncated"
         assertEquals("", OllamaClient.stripThinkingTags(danglingThink))
     }
+
+    @Test
+    fun connectionErrorsWrapWithActionableSetupAndPromptBoundingPreservesTail() {
+        val connectErr = java.net.ConnectException(
+            "failed to connect to /10.0.2.2 (port 11434) from /192.168.4.129 (port 36126) after 5000ms"
+        )
+        val formatted = OllamaClient.formatThrowableDetail(connectErr)
+        assertTrue(formatted.contains("Open AI Config"))
+        assertTrue(com.example.ui.components.shouldOfferAiSetupAction(formatted))
+        assertTrue(com.example.ui.components.shouldOfferAiSetupAction(connectErr.message!!))
+
+        val hugePrompt = "HEADER_RULE\n" + "a".repeat(3800) + "\nUSER_INPUT: translate hello"
+        val bounded = com.example.ai.OnboardLlmEngine.boundPromptHeadTail(hugePrompt, 1200)
+        assertTrue(bounded.length <= 1200)
+        assertTrue(bounded.startsWith("HEADER_RULE"))
+        assertTrue(bounded.endsWith("USER_INPUT: translate hello"))
+    }
 }

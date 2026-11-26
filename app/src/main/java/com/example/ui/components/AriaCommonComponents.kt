@@ -365,12 +365,20 @@ fun InferenceStatusBanner(
 
 fun shouldOfferAiSetupAction(errorMessage: String): Boolean {
     return errorMessage.contains("Self & Config", ignoreCase = true) ||
+        errorMessage.contains("Open AI Config", ignoreCase = true) ||
         errorMessage.contains(".litertlm", ignoreCase = true) ||
         errorMessage.contains("Onboard", ignoreCase = true) ||
         errorMessage.contains("Local Qwen", ignoreCase = true) ||
+        errorMessage.contains("LAN Qwen", ignoreCase = true) ||
         errorMessage.contains("Ollama", ignoreCase = true) ||
         errorMessage.contains("not loaded", ignoreCase = true) ||
-        errorMessage.contains("connection refused", ignoreCase = true)
+        errorMessage.contains("connection refused", ignoreCase = true) ||
+        errorMessage.contains("failed to connect", ignoreCase = true) ||
+        errorMessage.contains("unreachable", ignoreCase = true) ||
+        errorMessage.contains("timed out", ignoreCase = true) ||
+        errorMessage.contains("10.0.2.2", ignoreCase = true) ||
+        errorMessage.contains("11434", ignoreCase = true) ||
+        errorMessage.contains("empty reply", ignoreCase = true)
 }
 
 @Composable

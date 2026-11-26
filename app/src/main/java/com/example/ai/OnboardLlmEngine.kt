@@ -243,8 +243,22 @@ class OnboardLlmEngine(context: Context) {
                 conversation?.close()
                 conversation = null
 
+                val boundedSystem = boundPromptHeadTail(
+                    text = systemPrompt.trim(),
+                    maxChars = MAX_ONBOARD_SYSTEM_CHARS
+                )
+                val boundedUser = boundPromptHeadTail(
+                    text = userPrompt.trim(),
+                    maxChars = MAX_ONBOARD_USER_CHARS
+                )
+                val effectiveUserPrompt = if ("qwen3" in _state.value.loadedModelName.lowercase()) {
+                    "$boundedUser\n/no_think"
+                } else {
+                    boundedUser
+                }
+
                 val convConfig = ConversationConfig(
-                    systemInstruction = Contents.of(systemPrompt),
+                    systemInstruction = Contents.of(boundedSystem),
                     samplerConfig = SamplerConfig(
                         topK = 24,
                         topP = 0.95,
@@ -255,10 +269,17 @@ class OnboardLlmEngine(context: Context) {
                 conversation = conv
 
                 val sb = StringBuilder()
-                conv.sendMessageAsync(userPrompt).collect { chunk ->
+                conv.sendMessageAsync(effectiveUserPrompt).collect { chunk ->
                     sb.append(chunk.toString())
                 }
-                val raw = OllamaClient.stripThinkingTags(sb.toString())
+                val streamRaw = sb.toString()
+                val stripped = OllamaClient.stripThinkingTags(streamRaw)
+                val raw = if (stripped.isNotBlank()) {
+                    stripped
+                } else {
+                    // Qwen3 may hit max tokens inside an unclosed <think> block; recover cleanly
+                    streamRaw.replace(Regex("(?is)</?think>"), "").trim()
+                }
                 if (raw.isEmpty()) {
                     throw IllegalStateException("Onboard LiteRT-LM returned an empty reply.")
                 }
@@ -475,6 +496,19 @@ class OnboardLlmEngine(context: Context) {
         return appContext.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
             val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
             if (idx >= 0 && cursor.moveToFirst()) cursor.getString(idx) else null
+        }
+    }
+
+    companion object {
+        const val MAX_ONBOARD_SYSTEM_CHARS = 1400
+        const val MAX_ONBOARD_USER_CHARS = 3200
+
+        fun boundPromptHeadTail(text: String, maxChars: Int): String {
+            if (text.length <= maxChars || maxChars < 64) return text
+            val headLen = (maxChars * 0.55).toInt()
+            val marker = "\n...[trimmed for onboard context]...\n"
+            val tailLen = (maxChars - headLen - marker.length).coerceAtLeast(32)
+            return text.take(headLen) + marker + text.takeLast(tailLen)
         }
     }
 }

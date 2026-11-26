@@ -136,7 +136,7 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.value.hasCameraPermission &&
                 System.currentTimeMillis() >= visionBackoffUntilMs
         },
-        isBusy = { visionBusy.get() },
+        isBusy = { visionBusy.get() || onboardLlm.state.value.busy },
         onLatestFrameAvailable = { bmp ->
             latestFrameRef.set(bmp)
         },
@@ -170,6 +170,21 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                 if (snap.formalStepN > formalKernel.stepN) {
                     formalKernel.stepN = snap.formalStepN
                 }
+                val healedHost = OllamaClient.sanitizeHostForDevice(snap.ollamaHost)
+                val healedMode = if (
+                    OllamaClient.isPhysicalAndroidDevice() &&
+                    OllamaClient.isEmulatorLoopbackHost(snap.ollamaHost) &&
+                    snap.aiBackendMode == AiBackendMode.OLLAMA_QWEN
+                ) {
+                    AiBackendMode.AUTO
+                } else {
+                    snap.aiBackendMode
+                }
+                if (healedHost != snap.ollamaHost || healedMode != snap.aiBackendMode) {
+                    viewModelScope.launch {
+                        prefs.saveOllamaConfig(healedMode, snap.qwenProtocol, healedHost, snap.ollamaModel)
+                    }
+                }
                 _uiState.update {
                     it.copy(
                         continuousVisionEnabled = snap.continuousVisionEnabled,
@@ -181,22 +196,29 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                         integrity = stakes.integrity,
                         trust = stakes.trust,
                         refusals = stakes.refusals,
-                        aiBackendMode = snap.aiBackendMode,
+                        aiBackendMode = healedMode,
                         qwenProtocol = snap.qwenProtocol,
-                        ollamaHost = snap.ollamaHost,
+                        ollamaHost = healedHost,
                         ollamaModel = snap.ollamaModel,
                         runtimeConfig = snap.runtimeConfig
                     )
                 }
                 if (!ollamaCheckedOnStart) {
                     ollamaCheckedOnStart = true
-                    checkOllamaStatus(snap.ollamaHost, snap.ollamaModel, snap.qwenProtocol)
+                    checkOllamaStatus(healedHost, snap.ollamaModel, snap.qwenProtocol)
                 }
                 if (!onboardCheckedOnStart) {
                     onboardCheckedOnStart = true
-                    if (snap.onboardModelPath.isNotBlank() && File(snap.onboardModelPath).exists()) {
+                    onboardLlm.refreshInstalledModels()
+                    val candidatePath = snap.onboardModelPath
+                        .takeIf { it.isNotBlank() && File(it).exists() }
+                        ?: onboardLlm.state.value.installedModels.firstOrNull()?.path
+                    if (!candidatePath.isNullOrBlank()) {
                         viewModelScope.launch {
-                            onboardLlm.loadModel(snap.onboardModelPath, snap.onboardPreferGpu)
+                            val ok = onboardLlm.loadModel(candidatePath, snap.onboardPreferGpu)
+                            if (ok && candidatePath != snap.onboardModelPath) {
+                                prefs.saveOnboardConfig(candidatePath, snap.onboardPreferGpu)
+                            }
                         }
                     }
                 }
@@ -614,7 +636,8 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                     mode = state.visionMode,
                     targetLanguage = state.targetLanguage,
                     awarenessContext = contextSummary,
-                    qwenConfig = currentQwenConfig()
+                    qwenConfig = currentQwenConfig(),
+                    allowSensorOnlyFallback = !isManualSnap
                 )
 
                 val nowMs = System.currentTimeMillis()
@@ -636,7 +659,8 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
 
-                withContext(Dispatchers.IO) {
+                if (!result.backendUsed.contains("Cognition Standby", ignoreCase = true)) {
+                    withContext(Dispatchers.IO) {
                     val objSummary = result.objects.joinToString(", ") {
                         "${it.label} (${(it.confidence * 100).toInt()}%)"
                     }
@@ -686,6 +710,7 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                     val receipt = formalKernel.record(traceText, source = "vision")
                     dao.insertFormalReceipt(receipt.toEntity())
                     persistObserverAndStakes()
+                    }
                 }
 
                 // Speak translation or recognition aloud if voice is active & text changed

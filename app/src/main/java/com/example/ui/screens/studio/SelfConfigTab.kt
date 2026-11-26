@@ -329,10 +329,10 @@ fun SelfConfigTab(
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Icon(Icons.Rounded.Dns, contentDescription = null, tint = AlphaCyan)
-                        Text("Local Qwen 2.5 & Cognitive Routing", style = MaterialTheme.typography.titleMedium, color = AlphaCyan)
+                        Text("LAN / Ollama Qwen & Cognitive Routing", style = MaterialTheme.typography.titleMedium, color = AlphaCyan)
                     }
                     Text(
-                        text = "No API keys required. Route ARIA cognition through Onboard LiteRT-LM, local/LAN Ollama or LM Studio running Qwen 2.5, or Auto fallback.",
+                        text = "Leave Routing on Auto or Onboard to run everything on-device via LiteRT-LM above. Only use LAN Qwen if running Ollama or LM Studio on a computer on your Wi-Fi.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
