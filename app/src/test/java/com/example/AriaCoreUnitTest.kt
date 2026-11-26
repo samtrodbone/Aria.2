@@ -417,6 +417,20 @@ class AriaCoreUnitTest {
                 formalPressure = 0.85f
             )
             assertFalse("Generic AI slop under pressure must be flagged before cognition", slopLoop.passedGate)
+
+            val leakedDraft = "PRE-LANGUAGE PIPE: Write all fields strictly in English. Return ONLY JSON: {\"arbiterReply\":\"ok\"}"
+            assertTrue(com.example.aria.FacultyCortexEngine.detectInstructionLeak(leakedDraft))
+            val leakedLoop = com.example.aria.FacultyCortexEngine.postLanguageLoopBack(
+                packet = packet,
+                userInput = "How are you today?",
+                alphaVoice = "Write all fields strictly in English.",
+                betaVoice = "Hold two opposed truths inside a compact concrete image.",
+                arbiterReply = leakedDraft,
+                formalPressure = 0.2f
+            )
+            assertFalse("Leaked prompt instructions must never pass loop-back gate", leakedLoop.passedGate)
+            assertTrue(packet.toOnboardSystemHints().length <= 220)
+            assertFalse(packet.toOnboardSystemHints().contains("PRE-LANGUAGE PIPE", ignoreCase = true))
         } finally {
             tempDir.deleteRecursively()
         }

@@ -244,9 +244,9 @@ class OnboardLlmEngine(context: Context) {
                 val isQwen3 = "qwen3" in _state.value.loadedModelName.lowercase()
                 val effectiveUserPrompt = if (isQwen3) "$boundedUser\n/no_think" else boundedUser
                 val sampler = SamplerConfig(
-                    topK = 24,
-                    topP = 0.95,
-                    temperature = temperature.toDouble().coerceIn(0.05, 1.5)
+                    topK = 16,
+                    topP = 0.85,
+                    temperature = temperature.toDouble().coerceIn(0.05, 0.75)
                 )
 
                 var pass1Error: Throwable? = null
@@ -264,7 +264,13 @@ class OnboardLlmEngine(context: Context) {
                     conv.sendMessageAsync(effectiveUserPrompt).collect { chunk ->
                         extractTextFromMessage(chunk, mainBuf, thoughtBuf)
                     }
-                    resolveTextFromBuffers(mainBuf.toString(), thoughtBuf.toString())
+                    val mainStr = mainBuf.toString()
+                    val thoughtStr = thoughtBuf.toString()
+                    if (mainStr.isBlank() && com.example.aria.FacultyCortexEngine.detectInstructionLeak(thoughtStr)) {
+                        ""
+                    } else {
+                        resolveTextFromBuffers(mainStr, thoughtStr)
+                    }
                 } catch (ce: CancellationException) {
                     throw ce
                 } catch (e: Throwable) {
@@ -276,36 +282,58 @@ class OnboardLlmEngine(context: Context) {
                     conversation = null
                 }
 
-                // Pass 2 fallback: plain single-turn synchronous sendMessage without systemInstruction/extraContext
-                // Handles .litertlm templates that reject extraContext or swallow output into channels.
+                // Pass 2 fallback: synchronous sendMessage without extraContext while keeping systemInstruction separate.
                 if (raw.isBlank()) {
-                    val mergedPrompt = if (boundedSystem.isNotBlank()) {
-                        "$boundedSystem\n\n$boundedUser"
-                    } else {
-                        boundedUser
-                    }
                     var pass2Error: Throwable? = null
                     raw = try {
                         val fallbackConfig = ConversationConfig(
+                            systemInstruction = boundedSystem.takeIf { it.isNotBlank() }?.let { Contents.of(it) },
                             samplerConfig = sampler,
                             channels = emptyList()
                         )
                         val conv = activeEngine.createConversation(fallbackConfig)
                         conversation = conv
-                        val msg = conv.sendMessage(mergedPrompt)
+                        val msg = conv.sendMessage(effectiveUserPrompt)
                         val mainBuf = StringBuilder()
                         val thoughtBuf = StringBuilder()
                         extractTextFromMessage(msg, mainBuf, thoughtBuf)
-                        resolveTextFromBuffers(mainBuf.toString(), thoughtBuf.toString())
+                        val resolved = resolveTextFromBuffers(mainBuf.toString(), thoughtBuf.toString())
+                        if (com.example.aria.FacultyCortexEngine.detectInstructionLeak(resolved) && mainBuf.isBlank()) "" else resolved
                     } catch (ce: CancellationException) {
                         throw ce
                     } catch (e: Throwable) {
                         pass2Error = e
-                        Log.e(TAG, "Pass 2 sync fallback failed", e)
+                        Log.w(TAG, "Pass 2 sync systemInstruction fallback failed (${e.message}); trying plain user fallback")
                         ""
                     } finally {
                         runCatching { conversation?.close() }
                         conversation = null
+                    }
+
+                    // Pass 3 minimal plain prompt if template rejects systemInstruction completely.
+                    if (raw.isBlank()) {
+                        raw = try {
+                            val minimalConfig = ConversationConfig(
+                                samplerConfig = sampler,
+                                channels = emptyList()
+                            )
+                            val conv = activeEngine.createConversation(minimalConfig)
+                            conversation = conv
+                            val msg = conv.sendMessage(effectiveUserPrompt)
+                            val mainBuf = StringBuilder()
+                            val thoughtBuf = StringBuilder()
+                            extractTextFromMessage(msg, mainBuf, thoughtBuf)
+                            resolveTextFromBuffers(mainBuf.toString(), thoughtBuf.toString())
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (e: Throwable) {
+                            pass2Error = e
+                            Log.e(TAG, "Pass 3 plain sync fallback failed", e)
+                            ""
+                        } finally {
+                            runCatching { conversation?.close() }
+                            conversation = null
+                        }
                     }
 
                     if (raw.isBlank()) {

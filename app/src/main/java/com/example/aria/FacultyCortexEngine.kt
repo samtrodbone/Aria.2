@@ -90,6 +90,13 @@ data class PreLanguagePacket(
         append("Synthesize these three trained lenses cleanly in your response.")
     }
 
+    fun toOnboardSystemHints(): String = AriaTextUtils.bounded(
+        "Technical lens: ${alphaEntryTitle.substringBefore("—").trim()}. " +
+            "Tone: ${detectedRegister.substringAfter("/").trim().lowercase()}. " +
+            "Style: clear, concrete, direct.",
+        220
+    )
+
     fun toReceiptSummary(): String =
         "Pipe[$modeLabel] Alpha($alphaEntryTitle) + Beta($betaEntryTitle) + Arbiter($arbiterEntryTitle · $detectedRegister)"
 }
@@ -584,6 +591,90 @@ object FacultyCortexEngine {
         )
     }
 
+    private val LEAK_MARKERS = listOf(
+        "write all fields",
+        "strictly in english",
+        "return only json",
+        "return only a valid json",
+        "pre-language pipe",
+        "enforced output language",
+        "bicameral mind",
+        "bcde v3",
+        "intrinsic goals",
+        "creative observer",
+        "alphavoice",
+        "betavoice",
+        "alphacross",
+        "betacross",
+        "arbiterreply",
+        "harmonyscore",
+        "conscienceverdict",
+        "consciencereasoning",
+        "spokensummary",
+        "residuecandidate",
+        "emotionalvalence",
+        "user input:",
+        "loop-back refinement",
+        "trimmed for onboard context",
+        "structural observation ·",
+        "grounded-contemplative register",
+        "open in one clear sentence earning attention",
+        "hold two opposed truths inside a compact",
+        "/no_think"
+    )
+
+    fun detectInstructionLeak(text: String): Boolean {
+        val low = text.trim().lowercase()
+        if (low.isEmpty()) return false
+        var hits = 0
+        for (marker in LEAK_MARKERS) {
+            if (marker in low) {
+                hits++
+                if (hits >= 1 && (
+                        marker == "pre-language pipe" ||
+                            marker == "enforced output language" ||
+                            marker == "write all fields" ||
+                            marker == "return only json" ||
+                            marker == "return only a valid json" ||
+                            marker == "arbiterreply" ||
+                            marker == "alphavoice" ||
+                            marker == "betavoice" ||
+                            marker == "trimmed for onboard context" ||
+                            marker == "loop-back refinement"
+                        )
+                ) {
+                    return true
+                }
+                if (hits >= 2) return true
+            }
+        }
+        return false
+    }
+
+    fun sanitizeOutputText(raw: String): String {
+        val cleaned = raw
+            .replace(Regex("(?is)<think>[\\s\\S]*?</think>"), "")
+            .replace(Regex("(?is)<think>[\\s\\S]*$"), "")
+            .replace("/no_think", "")
+            .trim()
+        if (cleaned.isEmpty()) return ""
+        val keptLines = cleaned.lines().filterNot { line ->
+            val l = line.trim().lowercase()
+            l.startsWith("pre-language pipe") ||
+                l.startsWith("enforced output language") ||
+                l.startsWith("aria bicameral mind") ||
+                l.startsWith("write all fields") ||
+                l.startsWith("return only json") ||
+                l.startsWith("user input:") ||
+                l.startsWith("loop-back refinement") ||
+                l.startsWith("strict output language rule") ||
+                l.startsWith("memory:") ||
+                l == "```json" ||
+                l == "```"
+        }
+        return keptLines.joinToString("\n").trim()
+    }
+
     /**
      * Stage 3: Post-Language Loop-Back Gate.
      * Evaluates raw Language output back through Alpha (technical fidelity),
@@ -598,8 +689,9 @@ object FacultyCortexEngine {
         arbiterReply: String,
         formalPressure: Float
     ): LoopBackEvaluation {
-        val replyTrim = arbiterReply.trim()
+        val replyTrim = sanitizeOutputText(arbiterReply)
         val combinedDraft = "$alphaVoice $betaVoice $replyTrim".trim()
+        val leakDetected = detectInstructionLeak(replyTrim) || detectInstructionLeak(combinedDraft)
         val draftTokens = AriaTextUtils.tokens(combinedDraft).toSet()
         val inputTokens = AriaTextUtils.tokens(userInput).filter { it.length >= 4 }.toSet()
 
@@ -615,6 +707,7 @@ object FacultyCortexEngine {
             }) {
             alphaScore -= 0.14f
         }
+        if (leakDetected) alphaScore -= 0.35f
         val alphaFidelity = alphaScore.coerceIn(0.05f, 1.0f)
 
         // 2. Beta literary resonance & anti-slop check
@@ -629,6 +722,7 @@ object FacultyCortexEngine {
         val lowDraft = combinedDraft.lowercase()
         val slopHits = slopPhrases.count { it in lowDraft }
         betaScore -= slopHits * 0.25f
+        if (leakDetected) betaScore -= 0.30f
         if (betaVoice.isNotBlank() && betaVoice.length >= 20) betaScore += 0.18f
         val sentences = replyTrim.split(Regex("[.!?]+")).filter { it.trim().isNotEmpty() }
         if (sentences.size >= 2) betaScore += 0.12f
@@ -646,16 +740,18 @@ object FacultyCortexEngine {
         if (replyTrim.isNotEmpty() && !replyTrim.startsWith("{")) arbiterScore += 0.12f
         if (!lowDraft.endsWith("i hope this helps.")) arbiterScore += 0.10f
         if (sentences.any { it.trim().length in 10..140 }) arbiterScore += 0.08f
+        if (leakDetected) arbiterScore -= 0.38f
         val arbiterOratory = arbiterScore.coerceIn(0.05f, 1.0f)
 
         val mean = ((alphaFidelity * 0.36f) + (betaResonance * 0.30f) + (arbiterOratory * 0.34f))
             .coerceIn(0f, 1f)
         val critiques = mutableListOf<String>()
+        if (leakDetected) critiques.add("Prompt instruction echo detected; reply directly without system phrasing")
         if (alphaFidelity < 0.56f) critiques.add("Alpha: tighten factual anchor to '${AriaTextUtils.bounded(userInput, 48)}'")
         if (betaResonance < 0.56f) critiques.add("Beta: replace generic phrasing with vivid literary clarity")
         if (arbiterOratory < 0.56f) critiques.add("Arbiter: lead directly with the point and close actively")
 
-        val passed = mean >= 0.56f && replyTrim.length >= 16 && !replyTrim.startsWith("{")
+        val passed = !leakDetected && mean >= 0.56f && replyTrim.length >= 16 && !replyTrim.startsWith("{")
         val critiqueSummary = if (critiques.isEmpty()) {
             "Aligned across Manuals, Literature & Oratory."
         } else {

@@ -21,6 +21,7 @@ import com.example.aria.AriaTextUtils
 import com.example.aria.CognitiveFaculty
 import com.example.aria.CreativeObserver
 import com.example.aria.FacultyCorpusStore
+import com.example.aria.FacultyCortexEngine
 import com.example.aria.FacultyCortexSettings
 import com.example.aria.FormalKernel
 import com.example.aria.GoalStore
@@ -1068,20 +1069,25 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                             reasoning = result.conscienceReasoning
                         )
                     )
-                    dao.upsertMemory(
-                        MemoryTraceEntity(
-                            id = AriaTextUtils.uid(),
-                            content = "Encounter: $clean => ${AriaTextUtils.bounded(result.arbiterReply, 180)}",
-                            modality = if (fromVoice) "voice" else if (frameCopy != null) "multimodal" else "text",
-                            importance = 0.65f,
-                            emotionalValence = result.emotionalValence,
-                            tagsCsv = if (fromVoice) "encounter,voice,bicameral" else "encounter,bicameral",
-                            provenance = "shared-history",
-                            createdAt = nowMs,
-                            lastAccessedAt = nowMs
+                    val replyIsClean = !result.backendUsed.contains("[Sanitized]") &&
+                        !FacultyCortexEngine.detectInstructionLeak(result.arbiterReply) &&
+                        result.arbiterReply.isNotBlank()
+                    if (replyIsClean) {
+                        dao.upsertMemory(
+                            MemoryTraceEntity(
+                                id = AriaTextUtils.uid(),
+                                content = "Encounter: $clean => ${AriaTextUtils.bounded(result.arbiterReply, 180)}",
+                                modality = if (fromVoice) "voice" else if (frameCopy != null) "multimodal" else "text",
+                                importance = 0.65f,
+                                emotionalValence = result.emotionalValence,
+                                tagsCsv = if (fromVoice) "encounter,voice,bicameral" else "encounter,bicameral",
+                                provenance = "shared-history",
+                                createdAt = nowMs,
+                                lastAccessedAt = nowMs
+                            )
                         )
-                    )
-                    if (result.residueCandidate.isNotBlank()) {
+                    }
+                    if (result.residueCandidate.isNotBlank() && !FacultyCortexEngine.detectInstructionLeak(result.residueCandidate)) {
                         saveResidue(
                             text = result.residueCandidate,
                             source = if (fromVoice) "voice" else "encounter",
@@ -1106,8 +1112,9 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     }
                     val loopSummary = result.loopBack?.cognitionDeltaNotes.orEmpty()
+                    val observedText = if (replyIsClean) "$clean ${result.arbiterReply}" else clean
                     observer.observe(
-                        "$clean ${result.arbiterReply} $loopSummary",
+                        "$observedText $loopSummary",
                         source = if (fromVoice) "voice" else "encounter"
                     )
                     val goalStep = if (result.loopBack?.passedGate == true) 0.025f else 0.015f
@@ -1491,8 +1498,18 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
 
     private suspend fun buildAwarenessContext(): String = withContext(Dispatchers.IO) {
         val lang = AriaAiService.normalizeTargetLanguage(_uiState.value.targetLanguage)
-        val mems = dao.getMemoriesOnce().take(4).joinToString(" | ") { AriaTextUtils.bounded(it.content, 90) }
-        val res = dao.getResiduesOnce().take(3).joinToString(" | ") { AriaTextUtils.bounded(it.text, 75) }
+        val mems = dao.getMemoriesOnce()
+            .filterNot { mem ->
+                FacultyCortexEngine.detectInstructionLeak(mem.content) ||
+                    "on-device model output drifted" in mem.content.lowercase() ||
+                    ("goblin" in mem.content.lowercase() && !mem.content.lowercase().startsWith("encounter: goblin"))
+            }
+            .take(4)
+            .joinToString(" | ") { AriaTextUtils.bounded(it.content, 90) }
+        val res = dao.getResiduesOnce()
+            .filterNot { FacultyCortexEngine.detectInstructionLeak(it.text) }
+            .take(3)
+            .joinToString(" | ") { AriaTextUtils.bounded(it.text, 75) }
         val projs = uiState.value.projects.filter { it.status == "active" }.take(3)
             .joinToString(" | ") { "${it.title} (${(it.progress * 100).toInt()}% -> ${it.nextAction})" }
         buildString {
