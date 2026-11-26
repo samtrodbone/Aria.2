@@ -30,6 +30,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Translate
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
@@ -53,6 +54,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
@@ -280,10 +282,12 @@ fun InferenceStatusBanner(
     AnimatedVisibility(visible = inferenceState !is InferenceState.Idle, modifier = modifier) {
         when (inferenceState) {
             is InferenceState.Running -> {
+                val runningSurface = AlphaCyan.copy(alpha = 0.16f)
+                    .compositeOver(MaterialTheme.colorScheme.surface.copy(alpha = 0.95f))
                 Surface(
                     shape = RoundedCornerShape(14.dp),
-                    color = AlphaCyan.copy(alpha = 0.16f),
-                    border = BorderStroke(1.dp, AlphaCyan.copy(alpha = 0.5f)),
+                    color = runningSurface,
+                    border = BorderStroke(1.dp, AlphaCyan.copy(alpha = 0.6f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
@@ -306,9 +310,11 @@ fun InferenceStatusBanner(
                 val showAction = !errorActionLabel.isNullOrBlank() &&
                     onErrorAction != null &&
                     shouldOfferAiSetupAction(inferenceState.message)
+                val errorSurface = ConscienceCoral.copy(alpha = 0.20f)
+                    .compositeOver(MaterialTheme.colorScheme.surface.copy(alpha = 0.96f))
                 Surface(
                     shape = RoundedCornerShape(14.dp),
-                    color = ConscienceCoral.copy(alpha = 0.18f),
+                    color = errorSurface,
                     border = BorderStroke(1.dp, ConscienceCoral),
                     modifier = Modifier.fillMaxWidth().testTag("error_banner")
                 ) {
@@ -347,6 +353,11 @@ fun InferenceStatusBanner(
                                     onDismissError()
                                     onErrorAction.invoke()
                                 },
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.9f),
+                                    contentColor = AlphaCyan
+                                ),
+                                border = BorderStroke(1.dp, AlphaCyan.copy(alpha = 0.65f)),
                                 modifier = Modifier
                                     .heightIn(min = 48.dp)
                                     .testTag("error_banner_action_button")

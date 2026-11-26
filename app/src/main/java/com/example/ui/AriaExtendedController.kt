@@ -90,7 +90,10 @@ class AriaExtendedController(
             protocol = st.qwenProtocol,
             host = st.ollamaHost,
             model = st.ollamaModel,
-            onboardEngine = onboardLlm
+            onboardEngine = onboardLlm,
+            preferGpu = st.onboardLlm.preferGpu,
+            facultySettings = st.facultySettings,
+            facultyEntries = st.facultyCustomEntries
         )
     }
 

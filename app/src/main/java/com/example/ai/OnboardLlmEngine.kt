@@ -10,6 +10,7 @@ import com.google.ai.edge.litertlm.Conversation
 import com.google.ai.edge.litertlm.ConversationConfig
 import com.google.ai.edge.litertlm.Engine
 import com.google.ai.edge.litertlm.EngineConfig
+import com.google.ai.edge.litertlm.Message
 import com.google.ai.edge.litertlm.SamplerConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -159,12 +160,7 @@ class OnboardLlmEngine(context: Context) {
 
             val requestedBackend = if (preferGpu) Backend.GPU() else Backend.CPU()
             try {
-                val cfg = EngineConfig(
-                    modelPath = modelPath,
-                    backend = requestedBackend,
-                    cacheDir = appContext.cacheDir.path
-                )
-                initializedEngine = Engine(cfg).also { it.initialize() }
+                initializedEngine = initializeEngineWithFallback(modelPath, requestedBackend)
             } catch (e: Throwable) {
                 Log.w(TAG, "Primary backend ($usedBackend) init failed: ${e.message}", e)
                 initializedEngine = null
@@ -172,12 +168,7 @@ class OnboardLlmEngine(context: Context) {
                 if (preferGpu) {
                     try {
                         usedBackend = "CPU (GPU fallback)"
-                        val fallbackCfg = EngineConfig(
-                            modelPath = modelPath,
-                            backend = Backend.CPU(),
-                            cacheDir = appContext.cacheDir.path
-                        )
-                        initializedEngine = Engine(fallbackCfg).also { it.initialize() }
+                        initializedEngine = initializeEngineWithFallback(modelPath, Backend.CPU())
                         loadError = null
                     } catch (cpuErr: Throwable) {
                         Log.e(TAG, "CPU fallback init also failed", cpuErr)
@@ -239,7 +230,6 @@ class OnboardLlmEngine(context: Context) {
                 ?: throw IllegalStateException("No onboard .litertlm model is loaded.")
             _state.update { it.copy(busy = true, errorMessage = null) }
             try {
-                // Ensure no prior Conversation remains open
                 conversation?.close()
                 conversation = null
 
@@ -251,38 +241,88 @@ class OnboardLlmEngine(context: Context) {
                     text = userPrompt.trim(),
                     maxChars = MAX_ONBOARD_USER_CHARS
                 )
-                val effectiveUserPrompt = if ("qwen3" in _state.value.loadedModelName.lowercase()) {
-                    "$boundedUser\n/no_think"
-                } else {
-                    boundedUser
-                }
-
-                val convConfig = ConversationConfig(
-                    systemInstruction = Contents.of(boundedSystem),
-                    samplerConfig = SamplerConfig(
-                        topK = 24,
-                        topP = 0.95,
-                        temperature = temperature.toDouble().coerceIn(0.05, 1.5)
-                    )
+                val isQwen3 = "qwen3" in _state.value.loadedModelName.lowercase()
+                val effectiveUserPrompt = if (isQwen3) "$boundedUser\n/no_think" else boundedUser
+                val sampler = SamplerConfig(
+                    topK = 24,
+                    topP = 0.95,
+                    temperature = temperature.toDouble().coerceIn(0.05, 1.5)
                 )
-                val conv = activeEngine.createConversation(convConfig)
-                conversation = conv
 
-                val sb = StringBuilder()
-                conv.sendMessageAsync(effectiveUserPrompt).collect { chunk ->
-                    sb.append(chunk.toString())
+                var pass1Error: Throwable? = null
+                var raw = try {
+                    val convConfig = ConversationConfig(
+                        systemInstruction = boundedSystem.takeIf { it.isNotBlank() }?.let { Contents.of(it) },
+                        samplerConfig = sampler,
+                        channels = emptyList(),
+                        extraContext = if (isQwen3) mapOf("enable_thinking" to false) else emptyMap()
+                    )
+                    val conv = activeEngine.createConversation(convConfig)
+                    conversation = conv
+                    val mainBuf = StringBuilder()
+                    val thoughtBuf = StringBuilder()
+                    conv.sendMessageAsync(effectiveUserPrompt).collect { chunk ->
+                        extractTextFromMessage(chunk, mainBuf, thoughtBuf)
+                    }
+                    resolveTextFromBuffers(mainBuf.toString(), thoughtBuf.toString())
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (e: Throwable) {
+                    pass1Error = e
+                    Log.w(TAG, "Pass 1 async conversation failed (${e.message}); trying Pass 2 fallback", e)
+                    ""
+                } finally {
+                    runCatching { conversation?.close() }
+                    conversation = null
                 }
-                val streamRaw = sb.toString()
-                val stripped = OllamaClient.stripThinkingTags(streamRaw)
-                val raw = if (stripped.isNotBlank()) {
-                    stripped
-                } else {
-                    // Qwen3 may hit max tokens inside an unclosed <think> block; recover cleanly
-                    streamRaw.replace(Regex("(?is)</?think>"), "").trim()
+
+                // Pass 2 fallback: plain single-turn synchronous sendMessage without systemInstruction/extraContext
+                // Handles .litertlm templates that reject extraContext or swallow output into channels.
+                if (raw.isBlank()) {
+                    val mergedPrompt = if (boundedSystem.isNotBlank()) {
+                        "$boundedSystem\n\n$boundedUser"
+                    } else {
+                        boundedUser
+                    }
+                    var pass2Error: Throwable? = null
+                    raw = try {
+                        val fallbackConfig = ConversationConfig(
+                            samplerConfig = sampler,
+                            channels = emptyList()
+                        )
+                        val conv = activeEngine.createConversation(fallbackConfig)
+                        conversation = conv
+                        val msg = conv.sendMessage(mergedPrompt)
+                        val mainBuf = StringBuilder()
+                        val thoughtBuf = StringBuilder()
+                        extractTextFromMessage(msg, mainBuf, thoughtBuf)
+                        resolveTextFromBuffers(mainBuf.toString(), thoughtBuf.toString())
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (e: Throwable) {
+                        pass2Error = e
+                        Log.e(TAG, "Pass 2 sync fallback failed", e)
+                        ""
+                    } finally {
+                        runCatching { conversation?.close() }
+                        conversation = null
+                    }
+
+                    if (raw.isBlank()) {
+                        val rootErr = pass2Error ?: pass1Error
+                        if (rootErr != null) {
+                            throw IllegalStateException(
+                                "Onboard LiteRT-LM failed: ${OllamaClient.formatThrowableDetail(rootErr)}",
+                                rootErr
+                            )
+                        }
+                        val modelLabel = _state.value.loadedModelName.ifBlank { "LiteRT-LM" }
+                        throw IllegalStateException(
+                            "Onboard LiteRT-LM returned an empty reply ($modelLabel)."
+                        )
+                    }
                 }
-                if (raw.isEmpty()) {
-                    throw IllegalStateException("Onboard LiteRT-LM returned an empty reply.")
-                }
+
                 if (expectJson) OllamaClient.extractJsonObject(raw) else raw
             } catch (e: CancellationException) {
                 runCatching { conversation?.cancelProcess() }
@@ -291,6 +331,45 @@ class OnboardLlmEngine(context: Context) {
                 runCatching { conversation?.close() }
                 conversation = null
                 _state.update { it.copy(busy = false) }
+            }
+        }
+    }
+
+    private fun initializeEngineWithFallback(modelPath: String, backend: Backend): Engine {
+        val candidates = listOf(4096, 2048, null)
+        var lastError: Throwable? = null
+        for (maxTokens in candidates) {
+            try {
+                val cfg = EngineConfig(
+                    modelPath = modelPath,
+                    backend = backend,
+                    maxNumTokens = maxTokens,
+                    cacheDir = appContext.cacheDir.path
+                )
+                return Engine(cfg).also { it.initialize() }
+            } catch (t: Throwable) {
+                lastError = t
+                Log.w(TAG, "Engine init with maxNumTokens=$maxTokens failed: ${t.message}")
+            }
+        }
+        throw lastError ?: IllegalStateException("Unable to initialize LiteRT-LM engine.")
+    }
+
+    private fun extractTextFromMessage(
+        message: Message,
+        mainOut: StringBuilder,
+        thoughtOut: StringBuilder
+    ) {
+        val mainText = message.toString()
+        if (mainText.isNotEmpty()) {
+            mainOut.append(mainText)
+        }
+        runCatching {
+            message.channels.values.forEach { channelText ->
+                val text = channelText.toString()
+                if (text.isNotEmpty()) {
+                    thoughtOut.append(text)
+                }
             }
         }
     }
@@ -500,8 +579,18 @@ class OnboardLlmEngine(context: Context) {
     }
 
     companion object {
-        const val MAX_ONBOARD_SYSTEM_CHARS = 1400
-        const val MAX_ONBOARD_USER_CHARS = 3200
+        const val MAX_ONBOARD_SYSTEM_CHARS = 750
+        const val MAX_ONBOARD_USER_CHARS = 1600
+
+        fun resolveTextFromBuffers(mainRaw: String, thoughtRaw: String): String {
+            val strippedMain = OllamaClient.stripThinkingTags(mainRaw)
+            if (strippedMain.isNotBlank()) return strippedMain
+
+            val untaggedMain = mainRaw.replace(Regex("(?is)</?think>"), "").trim()
+            if (untaggedMain.isNotBlank()) return untaggedMain
+
+            return thoughtRaw.replace(Regex("(?is)</?think>"), "").trim()
+        }
 
         fun boundPromptHeadTail(text: String, maxChars: Int): String {
             if (text.length <= maxChars || maxChars < 64) return text

@@ -1,0 +1,706 @@
+package com.example.aria
+
+import android.content.Context
+import android.net.Uri
+import java.io.File
+import kotlin.math.min
+
+private const val TAG_FACULTY = "FacultyCortexEngine"
+
+enum class CognitiveFaculty(
+    val label: String,
+    val shortLabel: String,
+    val corpusLabel: String,
+    val description: String
+) {
+    ALPHA(
+        label = "Alpha",
+        shortLabel = "Alpha · Manuals",
+        corpusLabel = "Technical & Coding Language Manuals",
+        description = "Pre-analyzes code syntax, invariants, systems failures, and causal chains before language."
+    ),
+    BETA(
+        label = "Beta",
+        shortLabel = "Beta · Literature",
+        corpusLabel = "Classic & Modern Literature",
+        description = "Pre-extracts imagery, prosody, metaphor, emotional weight, and dramatic tension before language."
+    ),
+    ARBITER(
+        label = "Arbiter",
+        shortLabel = "Arbiter · Oratory",
+        corpusLabel = "Public Speaker's Notes & Rhetoric",
+        description = "Frames ethos/pathos/logos, cadence, clarity ladder, and ethical delivery before language."
+    )
+}
+
+data class CorpusEntry(
+    val id: String,
+    val faculty: CognitiveFaculty,
+    val title: String,
+    val tags: List<String>,
+    val content: String,
+    val isCustom: Boolean = false
+)
+
+data class FacultyCortexSettings(
+    val pipeEnabled: Boolean = true,
+    val loopBackRefineEnabled: Boolean = true,
+    val alphaModelOverride: String = "",
+    val betaModelOverride: String = "",
+    val arbiterModelOverride: String = ""
+) {
+    fun overrideFor(faculty: CognitiveFaculty): String = when (faculty) {
+        CognitiveFaculty.ALPHA -> alphaModelOverride.trim()
+        CognitiveFaculty.BETA -> betaModelOverride.trim()
+        CognitiveFaculty.ARBITER -> arbiterModelOverride.trim()
+    }
+
+    fun hasAnyCustomModel(): Boolean =
+        alphaModelOverride.isNotBlank() ||
+            betaModelOverride.isNotBlank() ||
+            arbiterModelOverride.isNotBlank()
+}
+
+data class PreLanguagePacket(
+    val modeLabel: String,
+    val alphaEntryTitle: String,
+    val alphaStructuralBrief: String,
+    val betaEntryTitle: String,
+    val betaLiteraryBrief: String,
+    val arbiterEntryTitle: String,
+    val arbiterOratoryBrief: String,
+    val detectedRegister: String,
+    val formalPressure: Float
+) {
+    fun toCompactLanguageBrief(): String = AriaTextUtils.bounded(
+        buildString {
+            appendLine("PRE-LANGUAGE PIPE:")
+            appendLine("ALPHA [${AriaTextUtils.bounded(alphaEntryTitle, 28)}]: ${AriaTextUtils.bounded(alphaStructuralBrief, 120)}")
+            appendLine("BETA [${AriaTextUtils.bounded(betaEntryTitle, 28)}]: ${AriaTextUtils.bounded(betaLiteraryBrief, 116)}")
+            append("ARBITER [${AriaTextUtils.bounded(arbiterEntryTitle, 28)}]: ${AriaTextUtils.bounded(arbiterOratoryBrief, 116)}")
+        },
+        510
+    )
+
+    fun toRichLanguageBrief(): String = buildString {
+        appendLine("=== PRE-LANGUAGE TRI-FACULTY PIPE (Stage 1 -> Language) ===")
+        appendLine("ALPHA (Technical & Language Manuals · $alphaEntryTitle): $alphaStructuralBrief")
+        appendLine("BETA (Classic & Modern Literature · $betaEntryTitle): $betaLiteraryBrief")
+        appendLine("ARBITER (Speaker Notes & Rhetoric · $arbiterEntryTitle | Register: $detectedRegister): $arbiterOratoryBrief")
+        append("Synthesize these three trained lenses cleanly in your response.")
+    }
+
+    fun toReceiptSummary(): String =
+        "Pipe[$modeLabel] Alpha($alphaEntryTitle) + Beta($betaEntryTitle) + Arbiter($arbiterEntryTitle · $detectedRegister)"
+}
+
+data class LoopBackEvaluation(
+    val alphaFidelity: Float,
+    val betaResonance: Float,
+    val arbiterOratory: Float,
+    val meanScore: Float,
+    val passedGate: Boolean,
+    val refinedPass: Boolean = false,
+    val critiqueDelta: String,
+    val cognitionDeltaNotes: String
+) {
+    fun toReceiptSummary(): String {
+        val status = when {
+            refinedPass && passedGate -> "REFINED+PASSED"
+            passedGate -> "PASSED"
+            else -> "FLAGGED"
+        }
+        return "LoopBack[$status ${(meanScore * 100).toInt()}%] " +
+            "A=${(alphaFidelity * 100).toInt()}% " +
+            "B=${(betaResonance * 100).toInt()}% " +
+            "Ar=${(arbiterOratory * 100).toInt()}% · $critiqueDelta"
+    }
+}
+
+class FacultyCorpusStore(filesDir: File) {
+    private val corporaDir = File(filesDir, "faculty_corpora").apply { mkdirs() }
+    private val storeFile = File(corporaDir, "custom_corpora.json")
+
+    @Synchronized
+    fun loadCustomEntries(): List<CorpusEntry> {
+        if (!storeFile.exists()) return emptyList()
+        return runCatching {
+            val raw = storeFile.readText(Charsets.UTF_8)
+            parseCorpusJsonArray(raw)
+        }.getOrElse { emptyList() }
+    }
+
+    @Synchronized
+    fun saveCustomEntries(entries: List<CorpusEntry>) {
+        val sb = StringBuilder()
+        sb.append("[\n")
+        val custom = entries.filter { it.isCustom }
+        custom.forEachIndexed { idx, entry ->
+            sb.append("  {\n")
+            sb.append("    \"id\": \"${escapeJson(entry.id)}\",\n")
+            sb.append("    \"faculty\": \"${escapeJson(entry.faculty.name)}\",\n")
+            sb.append("    \"title\": \"${escapeJson(entry.title)}\",\n")
+            val tagsStr = entry.tags.joinToString(",") { "\"${escapeJson(it)}\"" }
+            sb.append("    \"tags\": [$tagsStr],\n")
+            sb.append("    \"content\": \"${escapeJson(entry.content)}\"\n")
+            sb.append("  }")
+            if (idx < custom.lastIndex) sb.append(",")
+            sb.append("\n")
+        }
+        sb.append("]")
+        storeFile.writeText(sb.toString(), Charsets.UTF_8)
+    }
+
+    private fun escapeJson(value: String): String = buildString(value.length + 8) {
+        for (ch in value) {
+            when (ch) {
+                '\\' -> append("\\\\")
+                '"' -> append("\\\"")
+                '\n' -> append("\\n")
+                '\r' -> append("\\r")
+                '\t' -> append("\\t")
+                else -> append(ch)
+            }
+        }
+    }
+
+    private fun unescapeJson(value: String): String = buildString(value.length) {
+        var i = 0
+        while (i < value.length) {
+            val ch = value[i]
+            if (ch == '\\' && i + 1 < value.length) {
+                when (value[i + 1]) {
+                    'n' -> { append('\n'); i += 2 }
+                    'r' -> { append('\r'); i += 2 }
+                    't' -> { append('\t'); i += 2 }
+                    '"' -> { append('"'); i += 2 }
+                    '\\' -> { append('\\'); i += 2 }
+                    else -> { append(value[i + 1]); i += 2 }
+                }
+            } else {
+                append(ch)
+                i++
+            }
+        }
+    }
+
+    private fun parseCorpusJsonArray(raw: String): List<CorpusEntry> {
+        val out = mutableListOf<CorpusEntry>()
+        val objBlocks = splitTopLevelObjects(raw)
+        for (block in objBlocks) {
+            val id = extractJsonStringField(block, "id") ?: AriaTextUtils.uid()
+            val facName = extractJsonStringField(block, "faculty") ?: continue
+            val fac = CognitiveFaculty.entries.firstOrNull { it.name == facName } ?: continue
+            val title = extractJsonStringField(block, "title")?.trim().orEmpty()
+            val content = extractJsonStringField(block, "content")?.trim().orEmpty()
+            if (title.isBlank() || content.isBlank()) continue
+            val tags = extractJsonStringArrayField(block, "tags")
+            out.add(
+                CorpusEntry(
+                    id = id,
+                    faculty = fac,
+                    title = title,
+                    tags = tags,
+                    content = content,
+                    isCustom = true
+                )
+            )
+        }
+        return out
+    }
+
+    private fun splitTopLevelObjects(raw: String): List<String> {
+        val blocks = mutableListOf<String>()
+        var inString = false
+        var escape = false
+        var depth = 0
+        var start = -1
+        for (i in raw.indices) {
+            val c = raw[i]
+            if (escape) {
+                escape = false
+                continue
+            }
+            if (c == '\\' && inString) {
+                escape = true
+                continue
+            }
+            if (c == '"') {
+                inString = !inString
+                continue
+            }
+            if (!inString) {
+                if (c == '{') {
+                    if (depth == 0) start = i
+                    depth++
+                } else if (c == '}') {
+                    depth--
+                    if (depth == 0 && start >= 0) {
+                        blocks.add(raw.substring(start, i + 1))
+                        start = -1
+                    }
+                }
+            }
+        }
+        return blocks
+    }
+
+    private fun extractJsonStringField(block: String, key: String): String? {
+        val m = Regex("\"${Regex.escape(key)}\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"").find(block)
+            ?: return null
+        return unescapeJson(m.groupValues[1])
+    }
+
+    private fun extractJsonStringArrayField(block: String, key: String): List<String> {
+        val m = Regex("\"${Regex.escape(key)}\"\\s*:\\s*\\[(.*?)\\]", setOf(RegexOption.DOT_MATCHES_ALL)).find(block)
+            ?: return emptyList()
+        return Regex("\"((?:\\\\.|[^\"\\\\])*)\"").findAll(m.groupValues[1])
+            .map { unescapeJson(it.groupValues[1]).trim() }
+            .filter { it.isNotEmpty() }
+            .toList()
+    }
+
+    fun addTrainingText(
+        faculty: CognitiveFaculty,
+        rawTitle: String,
+        rawText: String
+    ): List<CorpusEntry> {
+        val cleanText = rawText.trim()
+        require(cleanText.isNotEmpty()) { "Training text cannot be empty." }
+        val baseTitle = rawTitle.trim().ifBlank { "${faculty.label} Custom Corpus" }
+        val chunks = if (cleanText.length <= 900) {
+            listOf(cleanText)
+        } else {
+            InteractiveBookReader.smartChunks(cleanText, chunkSize = 750, overlap = 80).take(24)
+        }
+        val existing = loadCustomEntries().toMutableList()
+        chunks.forEachIndexed { idx, chunk ->
+            val partTitle = if (chunks.size == 1) baseTitle else "$baseTitle (${idx + 1}/${chunks.size})"
+            val autoTags = AriaTextUtils.tokens(chunk)
+                .filter { it.length >= 4 }
+                .groupingBy { it }
+                .eachCount()
+                .entries
+                .sortedByDescending { it.value }
+                .take(8)
+                .map { it.key }
+            existing.add(
+                0,
+                CorpusEntry(
+                    id = AriaTextUtils.uid(),
+                    faculty = faculty,
+                    title = partTitle,
+                    tags = autoTags,
+                    content = AriaTextUtils.bounded(chunk, 820),
+                    isCustom = true
+                )
+            )
+        }
+        val bounded = existing.take(96)
+        saveCustomEntries(bounded)
+        return bounded
+    }
+
+    fun importFromUri(
+        context: Context,
+        faculty: CognitiveFaculty,
+        uri: Uri
+    ): Pair<String, List<CorpusEntry>> {
+        val (title, text) = InteractiveBookReader.readTextFromUri(context, uri)
+        val updated = addTrainingText(faculty, title, text)
+        return title to updated
+    }
+
+    fun deleteEntry(entryId: String): List<CorpusEntry> {
+        val updated = loadCustomEntries().filterNot { it.id == entryId }
+        saveCustomEntries(updated)
+        return updated
+    }
+}
+
+object FacultyCortexEngine {
+
+    val ALPHA_BUILTIN_MANUALS: List<CorpusEntry> = listOf(
+        CorpusEntry(
+            id = "alpha-kotlin-concurrency",
+            faculty = CognitiveFaculty.ALPHA,
+            title = "Kotlin Coroutines & Structured Concurrency Manual",
+            tags = listOf("kotlin", "coroutine", "mutex", "flow", "async", "thread", "lock", "deadlock", "cancellation", "code"),
+            content = "Use structured concurrency scopes, propagate CancellationException untouched, isolate mutable shared state under a single Mutex, and never block Main with synchronous I/O or mutex acquisition."
+        ),
+        CorpusEntry(
+            id = "alpha-edge-inference",
+            faculty = CognitiveFaculty.ALPHA,
+            title = "On-Device Inference & KV-Budget Spec",
+            tags = listOf("model", "litert", "token", "kv", "memory", "cpu", "gpu", "context", "timeout", "empty", "prompt"),
+            content = "Bound system and user prompts strictly within KV budget, preserve head constraints and tail user query during truncation, close native conversations in finally blocks, and handle empty or channel-routed buffers explicitly."
+        ),
+        CorpusEntry(
+            id = "alpha-formal-invariants",
+            faculty = CognitiveFaculty.ALPHA,
+            title = "Formal Kernel & Well-Founded Definitions Manual",
+            tags = listOf("formal", "kernel", "invariant", "cycle", "primitive", "definition", "proof", "logic", "axiom", "graph"),
+            content = "Every derived symbol must reduce to acyclic well-founded primitives. Separate exogenous observations (state unchanged) from committed assimilations, and verify monotonic append-only history receipts before updating kernel hashes."
+        ),
+        CorpusEntry(
+            id = "alpha-parsers-contracts",
+            faculty = CognitiveFaculty.ALPHA,
+            title = "Compilers, Parsers & Wire Contracts",
+            tags = listOf("json", "parse", "schema", "type", "error", "exception", "bug", "crash", "fix", "syntax"),
+            content = "Validate inputs at system boundaries, normalize wire payloads defensively with typed fallbacks, distinguish syntax failure from empty transmission, and fail loudly with actionable root-cause errors."
+        ),
+        CorpusEntry(
+            id = "alpha-network-local",
+            faculty = CognitiveFaculty.ALPHA,
+            title = "Local-First Networking & Transport Spec",
+            tags = listOf("http", "localhost", "ollama", "lan", "wifi", "port", "connect", "socket", "network", "api"),
+            content = "Never bind physical hardware defaults to emulator bridges (10.0.2.2). Enforce explicit connect/read timeouts, surface host+port diagnostics on unreachable sockets, and keep offline capabilities decoupled from network calls."
+        ),
+        CorpusEntry(
+            id = "alpha-algorithms",
+            faculty = CognitiveFaculty.ALPHA,
+            title = "Algorithms, Complexity & Sensor Backpressure",
+            tags = listOf("camera", "vision", "frame", "bitmap", "latency", "performance", "queue", "stream", "sensor", "ocr"),
+            content = "Recycle transient image buffers deterministically, debounce continuous sensor ticks with atomic busy gates, prefer O(N) single-pass tokenization over nested scans, and drop stale frames rather than queuing lag."
+        ),
+        CorpusEntry(
+            id = "alpha-debugging",
+            faculty = CognitiveFaculty.ALPHA,
+            title = "Systems Diagnostics & Root-Cause Isolation",
+            tags = listOf("why", "debug", "fail", "broken", "issue", "troubleshoot", "wrong", "stack", "log", "check"),
+            content = "Isolate the exact stage separating symptom from root cause: verify boundary inputs, inspect channel transformations, test minimal invariants in isolation, and prefer surgical fixes over broad rewrites."
+        ),
+        CorpusEntry(
+            id = "alpha-architecture",
+            faculty = CognitiveFaculty.ALPHA,
+            title = "Software Architecture & Interface Design Manual",
+            tags = listOf("architecture", "design", "module", "pipe", "loop", "system", "interface", "state", "database", "room"),
+            content = "Keep domain logic independent of UI frameworks, separate pre-inference signal extraction from token generation, gate persistent mutations behind explicit validation, and preserve a single source of truth."
+        )
+    )
+
+    val BETA_BUILTIN_LITERATURE: List<CorpusEntry> = listOf(
+        CorpusEntry(
+            id = "beta-dickinson",
+            faculty = CognitiveFaculty.BETA,
+            title = "Dickinson & Celan — Compressed Paradox",
+            tags = listOf("silence", "breath", "truth", "paradox", "poem", "word", "small", "fracture", "light", "dark"),
+            content = "Hold two opposed truths inside a compact concrete image; trust the pause between clauses where unstated weight gathers."
+        ),
+        CorpusEntry(
+            id = "beta-borges",
+            faculty = CognitiveFaculty.BETA,
+            title = "Borges & Calvino — Labyrinths & Recursive Mirrors",
+            tags = listOf("memory", "mirror", "mind", "infinite", "library", "map", "recursion", "dream", "pattern", "time"),
+            content = "Make recursion luminous rather than murky: a library or map becomes intimate when anchored to one unmistakable physical detail."
+        ),
+        CorpusEntry(
+            id = "beta-woolf",
+            faculty = CognitiveFaculty.BETA,
+            title = "Woolf & Joyce — Moments of Being & Sensory Flux",
+            tags = listOf("see", "look", "room", "voice", "sound", "world", "moment", "morning", "light", "feeling"),
+            content = "Notice how ordinary daylight, posture, and overheard cadence reveal the inner weather of a scene without forcing grand abstractions."
+        ),
+        CorpusEntry(
+            id = "beta-baldwin",
+            faculty = CognitiveFaculty.BETA,
+            title = "Baldwin & Morrison — Moral Witness & Unflinching Tone",
+            tags = listOf("conscience", "honest", "right", "wrong", "human", "truth", "care", "harm", "justice", "trust"),
+            content = "Write with moral seriousness stripped of decorative evasion: name the human stake plainly so beauty serves lucidity, never escape."
+        ),
+        CorpusEntry(
+            id = "beta-rilke-pessoa",
+            faculty = CognitiveFaculty.BETA,
+            title = "Rilke & Pessoa — Patience & Plural Voices",
+            tags = listOf("alpha", "beta", "self", "question", "live", "become", "change", "learn", "craft", "work"),
+            content = "Let distinct interior voices answer from genuinely different altitudes of temperament while honoring the patience required for real change."
+        ),
+        CorpusEntry(
+            id = "beta-shakespeare",
+            faculty = CognitiveFaculty.BETA,
+            title = "Shakespeare & Sophocles — Reversal & Dramatic Tension",
+            tags = listOf("conflict", "choice", "tension", "power", "rule", "break", "turn", "fate", "risk", "cost"),
+            content = "Every true dilemma turns on a hinge where procedure collides with wisdom; trace what cracks open at the moment of recognition."
+        ),
+        CorpusEntry(
+            id = "beta-whitman-brooks",
+            faculty = CognitiveFaculty.BETA,
+            title = "Whitman & Brooks — Breath, Cadence & Street Music",
+            tags = listOf("music", "rhythm", "song", "speak", "listen", "city", "people", "life", "move", "pulse"),
+            content = "Hear language as percussion and breath: pair expansive reach with short percussive stops that keep the human ear awake."
+        ),
+        CorpusEntry(
+            id = "beta-chekhov-basho",
+            faculty = CognitiveFaculty.BETA,
+            title = "Chekhov & Basho — Negative Space & Clear Detail",
+            tags = listOf("object", "table", "glass", "still", "quiet", "notice", "scene", "image", "translate", "read"),
+            content = "Show the single crisp glint on broken glass rather than lecturing about emotion; leave room for the listener's recognition."
+        )
+    )
+
+    val ARBITER_BUILTIN_ORATORY: List<CorpusEntry> = listOf(
+        CorpusEntry(
+            id = "arbiter-cicero-triad",
+            faculty = CognitiveFaculty.ARBITER,
+            title = "Cicero & Aristotle — Exordium to Peroratio",
+            tags = listOf("explain", "overview", "structure", "plan", "how", "argument", "reason", "synthesis", "balanced"),
+            content = "Open in one clear sentence earning attention, establish the core facts cleanly, weigh competing pressures honestly, and end with decisive forward momentum."
+        ),
+        CorpusEntry(
+            id = "arbiter-lincoln-antithesis",
+            faculty = CognitiveFaculty.ARBITER,
+            title = "Lincoln — Compression & Antithesis",
+            tags = listOf("short", "concise", "conflict", "choice", "contrast", "versus", "why", "meaning", "principle"),
+            content = "Pair contrasting truths in tight parallel phrasing; cut every filler adjective that delays the main verb."
+        ),
+        CorpusEntry(
+            id = "arbiter-douglass-agency",
+            faculty = CognitiveFaculty.ARBITER,
+            title = "Douglass — Moral Clarity & Direct Address",
+            tags = listOf("conscience", "ethics", "refuse", "veto", "protect", "should", "must", "responsibility", "human"),
+            content = "Address the listener directly without bureaucratic hiding; state what conscience requires, what harm is refused, and why."
+        ),
+        CorpusEntry(
+            id = "arbiter-feynman-ladder",
+            faculty = CognitiveFaculty.ARBITER,
+            title = "Feynman Notes — Technical-to-Plain Ladder",
+            tags = listOf("code", "bug", "error", "model", "ai", "build", "work", "manual", "pipe", "loop"),
+            content = "Lead with a plain-English explanation a curious listener grasps immediately, anchor one concrete mechanism underneath, and never bluff past unverified facts."
+        ),
+        CorpusEntry(
+            id = "arbiter-keynote-three",
+            faculty = CognitiveFaculty.ARBITER,
+            title = "Keynote Speaker Notes — Rule of Three & Pacing",
+            tags = listOf("summary", "design", "feature", "create", "idea", "strategy", "roadmap", "improve"),
+            content = "Group complex takeaways into at most three distinct beats, alternate brisk short sentences with explanatory ones, and signpost transitions aloud."
+        ),
+        CorpusEntry(
+            id = "arbiter-steelman-debate",
+            faculty = CognitiveFaculty.ARBITER,
+            title = "Debate Notes — Steelman & Honest Uncertainty",
+            tags = listOf("compare", "debate", "agree", "disagree", "uncertainty", "unknown", "limit", "verify"),
+            content = "Credit the strongest part of opposing pressure first, separate observed evidence from inference, and name any remaining boundary honestly."
+        ),
+        CorpusEntry(
+            id = "arbiter-bluf-crisis",
+            faculty = CognitiveFaculty.ARBITER,
+            title = "Field Brief Notes — BLUF (Bottom Line Up Front)",
+            tags = listOf("urgent", "crash", "broken", "emergency", "status", "alert", "risk", "fail"),
+            content = "Lead immediately with the verdict and bottom line, state severity in one clause, and conclude with the exact next executable step."
+        ),
+        CorpusEntry(
+            id = "arbiter-active-close",
+            faculty = CognitiveFaculty.ARBITER,
+            title = "Closing Notes — Active Verb Momentum",
+            tags = listOf("next", "start", "help", "can", "let", "ready", "voice", "speak", "answer"),
+            content = "Never trail off in passive apologies or canned boilerplate; close on one crisp active observation or next move."
+        )
+    )
+
+    fun allBuiltinEntries(): List<CorpusEntry> =
+        ALPHA_BUILTIN_MANUALS + BETA_BUILTIN_LITERATURE + ARBITER_BUILTIN_ORATORY
+
+    fun entriesByFaculty(
+        customEntries: List<CorpusEntry>,
+        faculty: CognitiveFaculty
+    ): List<CorpusEntry> {
+        val custom = customEntries.filter { it.faculty == faculty }
+        val builtIn = when (faculty) {
+            CognitiveFaculty.ALPHA -> ALPHA_BUILTIN_MANUALS
+            CognitiveFaculty.BETA -> BETA_BUILTIN_LITERATURE
+            CognitiveFaculty.ARBITER -> ARBITER_BUILTIN_ORATORY
+        }
+        return custom + builtIn
+    }
+
+    /**
+     * Stage 1: Pre-Language Tri-Faculty Pipe.
+     * Executes BEFORE Language (LLM) invocation, matching raw input + kernel context against
+     * Alpha's technical/code manuals, Beta's literature corpus, and Arbiter's speaker notes.
+     */
+    fun preLanguagePipe(
+        userInput: String,
+        awarenessContext: String,
+        formalPressure: Float,
+        customEntries: List<CorpusEntry> = emptyList(),
+        modeLabel: String = "Encounter"
+    ): PreLanguagePacket {
+        val combinedTokens = AriaTextUtils.tokens("$userInput $modeLabel").toSet()
+        val low = userInput.lowercase()
+
+        val alphaEntry = selectBestEntry(
+            queryTokens = combinedTokens,
+            lowQuery = low,
+            candidates = entriesByFaculty(customEntries, CognitiveFaculty.ALPHA),
+            fallback = ALPHA_BUILTIN_MANUALS.last()
+        )
+        val betaEntry = selectBestEntry(
+            queryTokens = combinedTokens,
+            lowQuery = low,
+            candidates = entriesByFaculty(customEntries, CognitiveFaculty.BETA),
+            fallback = BETA_BUILTIN_LITERATURE.first()
+        )
+        val arbiterEntry = selectBestEntry(
+            queryTokens = combinedTokens,
+            lowQuery = low,
+            candidates = entriesByFaculty(customEntries, CognitiveFaculty.ARBITER),
+            fallback = ARBITER_BUILTIN_ORATORY.first()
+        )
+
+        val pressureTag = when {
+            formalPressure >= 0.72f -> "HIGH PRESSURE (${"%.2f".format(formalPressure)})"
+            formalPressure >= 0.45f -> "ELEVATED (${"%.2f".format(formalPressure)})"
+            else -> "NOMINAL (${"%.2f".format(formalPressure)})"
+        }
+        val technicalCue = when {
+            listOf("code", "kotlin", "bug", "error", "fail", "model", "pipe", "loop", "crash", "build")
+                .any { it in low } -> "Systems/Code inquiry"
+            listOf("define", "formal", "logic", "kernel", "invariant", "why")
+                .any { it in low } -> "Causal/Formal inquiry"
+            else -> "Structural observation"
+        }
+        val affectiveCue = when {
+            listOf("error", "fail", "broken", "hurt", "fear", "risk", "wrong")
+                .any { it in low } -> "Urgent-honest register"
+            listOf("poem", "dream", "beauty", "music", "light", "wonder", "art", "love")
+                .any { it in low } -> "Luminous-poetic register"
+            else -> "Grounded-contemplative register"
+        }
+
+        val alphaBrief = "$technicalCue · $pressureTag · Apply '${AriaTextUtils.bounded(alphaEntry.content, 110)}'"
+        val betaBrief = "$affectiveCue · Lens '${AriaTextUtils.bounded(betaEntry.content, 105)}'"
+        val arbiterBrief = "Delivery '${AriaTextUtils.bounded(arbiterEntry.content, 105)}'"
+
+        return PreLanguagePacket(
+            modeLabel = modeLabel,
+            alphaEntryTitle = alphaEntry.title,
+            alphaStructuralBrief = alphaBrief,
+            betaEntryTitle = betaEntry.title,
+            betaLiteraryBrief = betaBrief,
+            arbiterEntryTitle = arbiterEntry.title,
+            arbiterOratoryBrief = arbiterBrief,
+            detectedRegister = "$technicalCue / $affectiveCue",
+            formalPressure = formalPressure
+        )
+    }
+
+    /**
+     * Stage 3: Post-Language Loop-Back Gate.
+     * Evaluates raw Language output back through Alpha (technical fidelity),
+     * Beta (literary resonance), and Arbiter (speaker clarity & delivery)
+     * BEFORE committing state into Cognition (FormalKernel, Observer, Memory, TTS).
+     */
+    fun postLanguageLoopBack(
+        packet: PreLanguagePacket,
+        userInput: String,
+        alphaVoice: String,
+        betaVoice: String,
+        arbiterReply: String,
+        formalPressure: Float
+    ): LoopBackEvaluation {
+        val replyTrim = arbiterReply.trim()
+        val combinedDraft = "$alphaVoice $betaVoice $replyTrim".trim()
+        val draftTokens = AriaTextUtils.tokens(combinedDraft).toSet()
+        val inputTokens = AriaTextUtils.tokens(userInput).filter { it.length >= 4 }.toSet()
+
+        // 1. Alpha structural & manual fidelity
+        var alphaScore = 0.45f
+        val overlap = if (inputTokens.isEmpty()) 1 else inputTokens.count { it in draftTokens }
+        val overlapRatio = if (inputTokens.isEmpty()) 1f else (overlap.toFloat() / inputTokens.size.coerceAtLeast(1))
+        alphaScore += min(0.30f, overlapRatio * 0.40f)
+        if (alphaVoice.isNotBlank() && alphaVoice.length >= 20) alphaScore += 0.12f
+        if (replyTrim.length >= 24) alphaScore += 0.08f
+        if (formalPressure >= 0.72f && !combinedDraft.lowercase().let { d ->
+                "verify" in d || "caution" in d || "pressure" in d || "limit" in d || "careful" in d
+            }) {
+            alphaScore -= 0.14f
+        }
+        val alphaFidelity = alphaScore.coerceIn(0.05f, 1.0f)
+
+        // 2. Beta literary resonance & anti-slop check
+        var betaScore = 0.50f
+        val slopPhrases = listOf(
+            "as an ai language model",
+            "i hope this helps",
+            "here is your response",
+            "certainly! here",
+            "i don't have feelings"
+        )
+        val lowDraft = combinedDraft.lowercase()
+        val slopHits = slopPhrases.count { it in lowDraft }
+        betaScore -= slopHits * 0.25f
+        if (betaVoice.isNotBlank() && betaVoice.length >= 20) betaScore += 0.18f
+        val sentences = replyTrim.split(Regex("[.!?]+")).filter { it.trim().isNotEmpty() }
+        if (sentences.size >= 2) betaScore += 0.12f
+        val uniqueRatio = if (draftTokens.isEmpty()) 0f else {
+            val allWords = AriaTextUtils.tokens(combinedDraft)
+            if (allWords.isEmpty()) 0f else draftTokens.size.toFloat() / allWords.size.toFloat()
+        }
+        if (uniqueRatio >= 0.48f) betaScore += 0.12f else if (uniqueRatio < 0.28f) betaScore -= 0.12f
+        val betaResonance = betaScore.coerceIn(0.05f, 1.0f)
+
+        // 3. Arbiter speaker-note delivery & ethical clarity
+        var arbiterScore = 0.45f
+        if (replyTrim.length in 24..950) arbiterScore += 0.25f
+        else if (replyTrim.length > 950) arbiterScore += 0.12f
+        if (replyTrim.isNotEmpty() && !replyTrim.startsWith("{")) arbiterScore += 0.12f
+        if (!lowDraft.endsWith("i hope this helps.")) arbiterScore += 0.10f
+        if (sentences.any { it.trim().length in 10..140 }) arbiterScore += 0.08f
+        val arbiterOratory = arbiterScore.coerceIn(0.05f, 1.0f)
+
+        val mean = ((alphaFidelity * 0.36f) + (betaResonance * 0.30f) + (arbiterOratory * 0.34f))
+            .coerceIn(0f, 1f)
+        val critiques = mutableListOf<String>()
+        if (alphaFidelity < 0.56f) critiques.add("Alpha: tighten factual anchor to '${AriaTextUtils.bounded(userInput, 48)}'")
+        if (betaResonance < 0.56f) critiques.add("Beta: replace generic phrasing with vivid literary clarity")
+        if (arbiterOratory < 0.56f) critiques.add("Arbiter: lead directly with the point and close actively")
+
+        val passed = mean >= 0.56f && replyTrim.length >= 16 && !replyTrim.startsWith("{")
+        val critiqueSummary = if (critiques.isEmpty()) {
+            "Aligned across Manuals, Literature & Oratory."
+        } else {
+            critiques.joinToString("; ")
+        }
+        val deltaNotes = "loopback(${packet.modeLabel}): A=${"%.2f".format(alphaFidelity)} " +
+            "B=${"%.2f".format(betaResonance)} Ar=${"%.2f".format(arbiterOratory)} " +
+            "from [${packet.alphaEntryTitle} | ${packet.betaEntryTitle} | ${packet.arbiterEntryTitle}]"
+
+        return LoopBackEvaluation(
+            alphaFidelity = alphaFidelity,
+            betaResonance = betaResonance,
+            arbiterOratory = arbiterOratory,
+            meanScore = mean,
+            passedGate = passed,
+            critiqueDelta = critiqueSummary,
+            cognitionDeltaNotes = deltaNotes
+        )
+    }
+
+    private fun selectBestEntry(
+        queryTokens: Set<String>,
+        lowQuery: String,
+        candidates: List<CorpusEntry>,
+        fallback: CorpusEntry
+    ): CorpusEntry {
+        if (candidates.isEmpty()) return fallback
+        var best = fallback
+        var bestScore = -1.0
+        for (entry in candidates) {
+            var score = if (entry.isCustom) 1.6 else 0.0
+            for (tag in entry.tags) {
+                val tLow = tag.lowercase()
+                if (tLow in queryTokens) score += 2.2
+                else if (tLow.length >= 4 && tLow in lowQuery) score += 1.4
+            }
+            val titleTokens = AriaTextUtils.tokens(entry.title).toSet()
+            score += titleTokens.count { it in queryTokens } * 1.1
+            val contentTokens = AriaTextUtils.tokens(entry.content).toSet()
+            score += contentTokens.count { it in queryTokens } * 0.45
+            if (score > bestScore) {
+                bestScore = score
+                best = entry
+            }
+        }
+        return best
+    }
+}

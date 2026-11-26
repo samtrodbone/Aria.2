@@ -30,6 +30,8 @@ import androidx.compose.ui.unit.dp
 import com.example.ai.AiBackendMode
 import com.example.ai.OnboardModelPreset
 import com.example.ai.QwenProtocol
+import com.example.aria.CognitiveFaculty
+import com.example.aria.FacultyCortexSettings
 import com.example.data.ConfigProposalEntity
 import com.example.data.HealingDiagnosisEntity
 import com.example.data.SelfWriteProposalEntity
@@ -75,6 +77,10 @@ fun StudioScreen(
     onLoadOnboardModel: (String, Boolean) -> Unit,
     onUnloadOnboardModel: () -> Unit,
     onDeleteOnboardModel: (String) -> Unit,
+    onUpdateFacultySettings: (FacultyCortexSettings) -> Unit = {},
+    onAddFacultyTrainingText: (CognitiveFaculty, String, String) -> Unit = { _, _, _ -> },
+    onImportFacultyTrainingUri: (CognitiveFaculty, Uri) -> Unit = { _, _ -> },
+    onDeleteFacultyTrainingEntry: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
@@ -179,7 +185,11 @@ fun StudioScreen(
                         onImportOnboardModel = onImportOnboardModel,
                         onLoadOnboardModel = onLoadOnboardModel,
                         onUnloadOnboardModel = onUnloadOnboardModel,
-                        onDeleteOnboardModel = onDeleteOnboardModel
+                        onDeleteOnboardModel = onDeleteOnboardModel,
+                        onUpdateFacultySettings = onUpdateFacultySettings,
+                        onAddFacultyTrainingText = onAddFacultyTrainingText,
+                        onImportFacultyTrainingUri = onImportFacultyTrainingUri,
+                        onDeleteFacultyTrainingEntry = onDeleteFacultyTrainingEntry
                     )
                     else -> MigrateSkillsTab(
                         uiState = uiState,

@@ -59,6 +59,8 @@ import com.example.ai.AiBackendMode
 import com.example.ai.OnboardModelPreset
 import com.example.ai.QwenProtocol
 import com.example.ai.QwenProviderPreset
+import com.example.aria.CognitiveFaculty
+import com.example.aria.FacultyCortexSettings
 import com.example.aria.SelfRevisionEngine
 import com.example.data.ConfigProposalEntity
 import com.example.data.SelfWriteProposalEntity
@@ -86,7 +88,11 @@ fun SelfConfigTab(
     onImportOnboardModel: (Uri, Boolean) -> Unit,
     onLoadOnboardModel: (String, Boolean) -> Unit,
     onUnloadOnboardModel: () -> Unit,
-    onDeleteOnboardModel: (String) -> Unit
+    onDeleteOnboardModel: (String) -> Unit,
+    onUpdateFacultySettings: (FacultyCortexSettings) -> Unit = {},
+    onAddFacultyTrainingText: (CognitiveFaculty, String, String) -> Unit = { _, _, _ -> },
+    onImportFacultyTrainingUri: (CognitiveFaculty, Uri) -> Unit = { _, _ -> },
+    onDeleteFacultyTrainingEntry: (String) -> Unit = {}
 ) {
     val cfgMap = uiState.runtimeConfig.asMap()
     var selectedKey by remember { mutableStateOf("book_chunk") }
@@ -312,6 +318,17 @@ fun SelfConfigTab(
                     }
                 }
             }
+        }
+
+        // ── Tri-Faculty Trained Cortices (Alpha · Beta · Arbiter) ────────────
+        item {
+            FacultyCortexCard(
+                uiState = uiState,
+                onUpdateSettings = onUpdateFacultySettings,
+                onAddTrainingText = onAddFacultyTrainingText,
+                onImportTrainingUri = onImportFacultyTrainingUri,
+                onDeleteTrainingEntry = onDeleteFacultyTrainingEntry
+            )
         }
 
         // ── Keyless Local / LAN Qwen 2.5 Connection ─────────────────────────

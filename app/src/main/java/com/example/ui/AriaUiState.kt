@@ -8,9 +8,13 @@ import com.example.ai.OnboardLlmState
 import com.example.ai.QwenProtocol
 import com.example.ai.RecognizedObjectItem
 import com.example.ai.StochasticSwarmResult
+import com.example.aria.CorpusEntry
+import com.example.aria.FacultyCortexSettings
 import com.example.aria.HarnessRunReport
 import com.example.aria.LivePatchCycleReport
+import com.example.aria.LoopBackEvaluation
 import com.example.aria.MigrationReadiness
+import com.example.aria.PreLanguagePacket
 import com.example.aria.RuntimeConfigSnapshot
 import com.example.data.BeliefEntity
 import com.example.data.BookReadingSessionEntity
@@ -71,6 +75,12 @@ data class FormalMetricsSnapshot(
     val definitionsCount: Int = 0,
     val recentLostCount: Int = 0,
     val advice: String = "Formal state nominal."
+)
+
+data class FacultyPipelineUiReport(
+    val packet: PreLanguagePacket,
+    val loopBack: LoopBackEvaluation,
+    val timestamp: Long = System.currentTimeMillis()
 )
 
 data class ActiveBookReaderUiState(
@@ -169,6 +179,12 @@ data class AriaUiState(
     val formalSymbols: List<FormalSymbolEntity> = emptyList(),
     val formalReceipts: List<FormalReceiptEntity> = emptyList(),
     val conscienceRecords: List<ConscienceRecordEntity> = emptyList(),
+
+    // Tri-Faculty Pre-Language Pipe & Post-Language Loop-Back
+    val facultySettings: FacultyCortexSettings = FacultyCortexSettings(),
+    val facultyCustomEntries: List<CorpusEntry> = emptyList(),
+    val lastFacultyPipelineReport: FacultyPipelineUiReport? = null,
+    val facultyStatusMessage: String? = null,
 
     // Keyless Onboard LiteRT-LM & Local Qwen 2.5 Cognition
     val aiBackendMode: AiBackendMode = AiBackendMode.AUTO,

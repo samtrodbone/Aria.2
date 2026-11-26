@@ -480,18 +480,32 @@ class AriaExtendedAiService {
         temperature: Float = 0.55f,
         targetLanguage: String = "English"
     ): String {
-        val langRule = AriaAiService.buildStrictLanguageRule(targetLanguage)
-        val enforcedPrompt = "$langRule\n\n$prompt\n\n$langRule"
+        val (resolvedEngine, _) = OllamaClient.resolveEngine(qwenConfig)
+        val normLang = AriaAiService.normalizeTargetLanguage(targetLanguage)
+        val isOnboard = resolvedEngine == ResolvedEngine.ONBOARD
+        val langRule = if (isOnboard) {
+            "Write strictly in $normLang."
+        } else {
+            AriaAiService.buildStrictLanguageRule(normLang)
+        }
+        val effectivePrompt = if (isOnboard) {
+            val trimmed = OnboardLlmEngine.boundPromptHeadTail(
+                text = prompt.trim(),
+                maxChars = OnboardLlmEngine.MAX_ONBOARD_USER_CHARS - 80
+            )
+            "$langRule\n$trimmed"
+        } else {
+            "$langRule\n\n$prompt\n\n$langRule"
+        }
         val enforcedSystem = if (jsonSchemaHint != null) {
             "$langRule\n$jsonSchemaHint"
         } else {
-            "You are ARIA. Follow instructions precisely and truthfully. $langRule"
+            "You are ARIA. Follow instructions concisely and truthfully. $langRule"
         }
-        val (resolvedEngine, _) = OllamaClient.resolveEngine(qwenConfig)
         return when (resolvedEngine) {
             ResolvedEngine.ONBOARD -> checkNotNull(qwenConfig.onboardEngine).generate(
                 systemPrompt = enforcedSystem,
-                userPrompt = enforcedPrompt,
+                userPrompt = effectivePrompt,
                 expectJson = jsonSchemaHint != null,
                 temperature = temperature
             )
@@ -501,7 +515,7 @@ class AriaExtendedAiService {
                         rawHost = qwenConfig.host,
                         model = qwenConfig.model,
                         systemPrompt = enforcedSystem,
-                        userPrompt = enforcedPrompt,
+                        userPrompt = effectivePrompt,
                         protocol = qwenConfig.protocol,
                         temperature = temperature
                     )
@@ -510,7 +524,7 @@ class AriaExtendedAiService {
                         rawHost = qwenConfig.host,
                         model = qwenConfig.model,
                         systemPrompt = enforcedSystem,
-                        userPrompt = enforcedPrompt,
+                        userPrompt = effectivePrompt,
                         protocol = qwenConfig.protocol,
                         temperature = temperature
                     )

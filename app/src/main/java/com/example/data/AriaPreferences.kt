@@ -10,6 +10,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.example.ai.AiBackendMode
 import com.example.ai.OllamaClient
 import com.example.ai.QwenProtocol
+import com.example.aria.FacultyCortexSettings
 import com.example.aria.RuntimeConfigSnapshot
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -42,6 +43,7 @@ data class AriaPrefsSnapshot(
     val ollamaModel: String = OllamaClient.DEFAULT_MODEL,
     val onboardModelPath: String = "",
     val onboardPreferGpu: Boolean = false,
+    val facultySettings: FacultyCortexSettings = FacultyCortexSettings(),
     val runtimeConfig: RuntimeConfigSnapshot = RuntimeConfigSnapshot()
 )
 
@@ -66,6 +68,12 @@ class AriaPreferences(private val context: Context) {
         val OLLAMA_MODEL = stringPreferencesKey("ollama_model")
         val ONBOARD_MODEL_PATH = stringPreferencesKey("onboard_model_path")
         val ONBOARD_PREFER_GPU = booleanPreferencesKey("onboard_prefer_gpu")
+
+        val FACULTY_PIPE_ENABLED = booleanPreferencesKey("faculty_pipe_enabled")
+        val FACULTY_LOOP_REFINE = booleanPreferencesKey("faculty_loop_refine")
+        val FACULTY_ALPHA_MODEL = stringPreferencesKey("faculty_alpha_model")
+        val FACULTY_BETA_MODEL = stringPreferencesKey("faculty_beta_model")
+        val FACULTY_ARBITER_MODEL = stringPreferencesKey("faculty_arbiter_model")
 
         val CFG_MAX_STM = intPreferencesKey("cfg_max_stm")
         val CFG_MAX_LTM = intPreferencesKey("cfg_max_ltm")
@@ -116,6 +124,13 @@ class AriaPreferences(private val context: Context) {
             ollamaModel = prefs[Keys.OLLAMA_MODEL] ?: OllamaClient.DEFAULT_MODEL,
             onboardModelPath = prefs[Keys.ONBOARD_MODEL_PATH] ?: "",
             onboardPreferGpu = prefs[Keys.ONBOARD_PREFER_GPU] ?: false,
+            facultySettings = FacultyCortexSettings(
+                pipeEnabled = prefs[Keys.FACULTY_PIPE_ENABLED] ?: true,
+                loopBackRefineEnabled = prefs[Keys.FACULTY_LOOP_REFINE] ?: true,
+                alphaModelOverride = prefs[Keys.FACULTY_ALPHA_MODEL] ?: "",
+                betaModelOverride = prefs[Keys.FACULTY_BETA_MODEL] ?: "",
+                arbiterModelOverride = prefs[Keys.FACULTY_ARBITER_MODEL] ?: ""
+            ),
             runtimeConfig = cfg
         )
     }
@@ -162,6 +177,16 @@ class AriaPreferences(private val context: Context) {
         context.ariaDataStore.edit { p ->
             p[Keys.ONBOARD_MODEL_PATH] = modelPath
             p[Keys.ONBOARD_PREFER_GPU] = preferGpu
+        }
+    }
+
+    suspend fun saveFacultyCortexSettings(settings: FacultyCortexSettings) {
+        context.ariaDataStore.edit { p ->
+            p[Keys.FACULTY_PIPE_ENABLED] = settings.pipeEnabled
+            p[Keys.FACULTY_LOOP_REFINE] = settings.loopBackRefineEnabled
+            p[Keys.FACULTY_ALPHA_MODEL] = settings.alphaModelOverride.trim()
+            p[Keys.FACULTY_BETA_MODEL] = settings.betaModelOverride.trim()
+            p[Keys.FACULTY_ARBITER_MODEL] = settings.arbiterModelOverride.trim()
         }
     }
 

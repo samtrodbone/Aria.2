@@ -344,5 +344,81 @@ class AriaCoreUnitTest {
         assertTrue(bounded.length <= 1200)
         assertTrue(bounded.startsWith("HEADER_RULE"))
         assertTrue(bounded.endsWith("USER_INPUT: translate hello"))
+
+        assertTrue(com.example.ai.OnboardLlmEngine.MAX_ONBOARD_SYSTEM_CHARS <= 800)
+        assertTrue(com.example.ai.OnboardLlmEngine.MAX_ONBOARD_USER_CHARS <= 1800)
+    }
+
+    @Test
+    fun onboardBufferResolutionRecoversMainAndThoughtChannels() {
+        assertEquals(
+            "{\"arbiterReply\":\"ok\"}",
+            com.example.ai.OnboardLlmEngine.resolveTextFromBuffers(
+                mainRaw = "<think>reasoning</think>\n{\"arbiterReply\":\"ok\"}",
+                thoughtRaw = "internal thought"
+            )
+        )
+        assertEquals(
+            "Recovered from thought channel",
+            com.example.ai.OnboardLlmEngine.resolveTextFromBuffers(
+                mainRaw = "",
+                thoughtRaw = "<think>Recovered from thought channel</think>"
+            )
+        )
+        assertEquals(
+            "Partial answer without closing tag",
+            com.example.ai.OnboardLlmEngine.resolveTextFromBuffers(
+                mainRaw = "<think>Partial answer without closing tag",
+                thoughtRaw = ""
+            )
+        )
+    }
+
+    @Test
+    fun facultyCortexPipesBeforeLanguageAndLoopsBackBeforeCognition() {
+        val tempDir = java.nio.file.Files.createTempDirectory("aria_faculty_test").toFile()
+        try {
+            val store = com.example.aria.FacultyCorpusStore(tempDir)
+            store.addTrainingText(
+                faculty = com.example.aria.CognitiveFaculty.ALPHA,
+                rawTitle = "Kotlin Mutex Manual",
+                rawText = "Never acquire blocking I/O under a coroutine Mutex; isolate state transitions deterministically."
+            )
+            val customEntries = store.loadCustomEntries()
+            assertEquals(1, customEntries.size)
+
+            val packet = com.example.aria.FacultyCortexEngine.preLanguagePipe(
+                userInput = "Fix the Kotlin mutex coroutine deadlock in my parser",
+                awarenessContext = "Kernel pressure nominal",
+                formalPressure = 0.25f,
+                customEntries = customEntries,
+                modeLabel = "Encounter"
+            )
+            assertTrue(packet.alphaEntryTitle.contains("Kotlin", ignoreCase = true))
+            assertTrue(packet.toCompactLanguageBrief().length <= 520)
+
+            val goodLoop = com.example.aria.FacultyCortexEngine.postLanguageLoopBack(
+                packet = packet,
+                userInput = "Fix the Kotlin mutex coroutine deadlock in my parser",
+                alphaVoice = "Isolate parser state inside the Mutex without blocking I/O.",
+                betaVoice = "A lock is a promise between two rhythms that refuse to collide.",
+                arbiterReply = "Move disk reads outside the Mutex lock so coroutines never deadlock in the parser. This keeps the transition atomic and fast.",
+                formalPressure = 0.25f
+            )
+            assertTrue("Aligned draft should pass loop-back gate", goodLoop.passedGate)
+            assertTrue(goodLoop.meanScore >= 0.56f)
+
+            val slopLoop = com.example.aria.FacultyCortexEngine.postLanguageLoopBack(
+                packet = packet,
+                userInput = "Fix the Kotlin mutex coroutine deadlock in my parser",
+                alphaVoice = "",
+                betaVoice = "",
+                arbiterReply = "As an AI language model, I hope this helps.",
+                formalPressure = 0.85f
+            )
+            assertFalse("Generic AI slop under pressure must be flagged before cognition", slopLoop.passedGate)
+        } finally {
+            tempDir.deleteRecursively()
+        }
     }
 }

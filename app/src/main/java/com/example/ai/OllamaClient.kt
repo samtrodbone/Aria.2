@@ -3,6 +3,8 @@ package com.example.ai
 import android.graphics.Bitmap
 import android.os.Build
 import android.util.Base64
+import com.example.aria.CorpusEntry
+import com.example.aria.FacultyCortexSettings
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -70,7 +72,10 @@ data class QwenEndpointConfig(
     val protocol: QwenProtocol = QwenProtocol.OLLAMA,
     val host: String = OllamaClient.DEFAULT_HOST,
     val model: String = OllamaClient.DEFAULT_MODEL,
-    val onboardEngine: OnboardLlmEngine? = null
+    val onboardEngine: OnboardLlmEngine? = null,
+    val preferGpu: Boolean = false,
+    val facultySettings: FacultyCortexSettings = FacultyCortexSettings(),
+    val facultyEntries: List<CorpusEntry> = emptyList()
 ) {
     fun localQwenDisplayName(): String = when (protocol) {
         QwenProtocol.OLLAMA -> "LAN Qwen via Ollama ($model)"

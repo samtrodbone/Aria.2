@@ -18,7 +18,10 @@ import com.example.aria.AriaConstitution
 import com.example.aria.AriaIdentityCore
 import com.example.aria.AriaTestHarness
 import com.example.aria.AriaTextUtils
+import com.example.aria.CognitiveFaculty
 import com.example.aria.CreativeObserver
+import com.example.aria.FacultyCorpusStore
+import com.example.aria.FacultyCortexSettings
 import com.example.aria.FormalKernel
 import com.example.aria.GoalStore
 import com.example.aria.HistoryReceipt
@@ -71,6 +74,7 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
     private val aiService = AriaAiService()
     private val extendedAiService = AriaExtendedAiService()
     private val onboardLlm = OnboardLlmEngine(application)
+    private val facultyStore = FacultyCorpusStore(application.filesDir)
 
     private val formalKernel = FormalKernel()
     private val goalStore = GoalStore()
@@ -156,6 +160,7 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
 
         observePersistenceStreams()
         hydrateOrganismFromStorage()
+        loadFacultyCorpora()
         startContinuousAwarenessLoop()
     }
 
@@ -200,6 +205,7 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                         qwenProtocol = snap.qwenProtocol,
                         ollamaHost = healedHost,
                         ollamaModel = snap.ollamaModel,
+                        facultySettings = snap.facultySettings,
                         runtimeConfig = snap.runtimeConfig
                     )
                 }
@@ -471,8 +477,89 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
             protocol = st.qwenProtocol,
             host = st.ollamaHost,
             model = st.ollamaModel,
-            onboardEngine = onboardLlm
+            onboardEngine = onboardLlm,
+            preferGpu = st.onboardLlm.preferGpu,
+            facultySettings = st.facultySettings,
+            facultyEntries = st.facultyCustomEntries
         )
+    }
+
+    private fun loadFacultyCorpora() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val loaded = facultyStore.loadCustomEntries()
+            _uiState.update { it.copy(facultyCustomEntries = loaded) }
+        }
+    }
+
+    fun updateFacultySettings(settings: FacultyCortexSettings) {
+        viewModelScope.launch {
+            prefs.saveFacultyCortexSettings(settings)
+            _uiState.update {
+                it.copy(
+                    facultySettings = settings,
+                    facultyStatusMessage = if (settings.pipeEnabled) {
+                        "Tri-Faculty Pipe & Loop-Back enabled."
+                    } else {
+                        "Tri-Faculty Pipe paused."
+                    }
+                )
+            }
+        }
+    }
+
+    fun addFacultyTrainingText(faculty: CognitiveFaculty, title: String, text: String) {
+        viewModelScope.launch {
+            try {
+                val updated = withContext(Dispatchers.IO) {
+                    facultyStore.addTrainingText(faculty, title, text)
+                }
+                _uiState.update {
+                    it.copy(
+                        facultyCustomEntries = updated,
+                        facultyStatusMessage = "Trained ${faculty.label} cortex with '${title.ifBlank { faculty.label }}'."
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(facultyStatusMessage = e.localizedMessage ?: "Failed adding training material.")
+                }
+            }
+        }
+    }
+
+    fun importFacultyTrainingUri(faculty: CognitiveFaculty, uri: Uri) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(facultyStatusMessage = "Indexing ${faculty.corpusLabel}…") }
+            try {
+                val (title, updated) = withContext(Dispatchers.IO) {
+                    facultyStore.importFromUri(getApplication(), faculty, uri)
+                }
+                _uiState.update {
+                    it.copy(
+                        facultyCustomEntries = updated,
+                        facultyStatusMessage = "Loaded '$title' into ${faculty.label} cortex."
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(facultyStatusMessage = e.localizedMessage ?: "Import failed.")
+                }
+            }
+        }
+    }
+
+    fun deleteFacultyTrainingEntry(entryId: String) {
+        viewModelScope.launch {
+            val updated = withContext(Dispatchers.IO) {
+                facultyStore.deleteEntry(entryId)
+            }
+            _uiState.update {
+                it.copy(
+                    facultyCustomEntries = updated,
+                    facultyStatusMessage = "Removed custom corpus entry."
+                )
+            }
+        }
     }
 
     fun checkOllamaStatus(
@@ -944,13 +1031,33 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                             }
                         )
                     )
-                    val receipts = listOf(
-                        SharedHistoryReceiptEntity(AriaTextUtils.uid(), exchangeId, nowMs, "alpha", "shared_hub", "initial_contribution", result.alphaVoice, "delivered", result.harmonyScore),
-                        SharedHistoryReceiptEntity(AriaTextUtils.uid(), exchangeId, nowMs + 1, "beta", "shared_hub", "initial_contribution", result.betaVoice, "delivered", result.harmonyScore),
-                        SharedHistoryReceiptEntity(AriaTextUtils.uid(), exchangeId, nowMs + 2, "alpha", "shared_hub", "cross_response", result.alphaCross, "completed", result.harmonyScore),
-                        SharedHistoryReceiptEntity(AriaTextUtils.uid(), exchangeId, nowMs + 3, "beta", "shared_hub", "cross_response", result.betaCross, "completed", result.harmonyScore),
-                        SharedHistoryReceiptEntity(AriaTextUtils.uid(), exchangeId, nowMs + 4, "arbiter", "shared_hub", "synthesis", result.arbiterReply, "completed", result.harmonyScore)
-                    )
+                    val receipts = buildList {
+                        result.prePipe?.let { pipe ->
+                            add(
+                                SharedHistoryReceiptEntity(
+                                    AriaTextUtils.uid(), exchangeId, nowMs - 1,
+                                    "pipe", "language", "pre_language_pipe",
+                                    pipe.toReceiptSummary(), "piped", result.harmonyScore
+                                )
+                            )
+                        }
+                        add(SharedHistoryReceiptEntity(AriaTextUtils.uid(), exchangeId, nowMs, "alpha", "shared_hub", "initial_contribution", result.alphaVoice, "delivered", result.harmonyScore))
+                        add(SharedHistoryReceiptEntity(AriaTextUtils.uid(), exchangeId, nowMs + 1, "beta", "shared_hub", "initial_contribution", result.betaVoice, "delivered", result.harmonyScore))
+                        add(SharedHistoryReceiptEntity(AriaTextUtils.uid(), exchangeId, nowMs + 2, "alpha", "shared_hub", "cross_response", result.alphaCross, "completed", result.harmonyScore))
+                        add(SharedHistoryReceiptEntity(AriaTextUtils.uid(), exchangeId, nowMs + 3, "beta", "shared_hub", "cross_response", result.betaCross, "completed", result.harmonyScore))
+                        add(SharedHistoryReceiptEntity(AriaTextUtils.uid(), exchangeId, nowMs + 4, "arbiter", "shared_hub", "synthesis", result.arbiterReply, "completed", result.harmonyScore))
+                        result.loopBack?.let { loop ->
+                            add(
+                                SharedHistoryReceiptEntity(
+                                    AriaTextUtils.uid(), exchangeId, nowMs + 5,
+                                    "loopback", "cognition", "post_language_loopback",
+                                    loop.toReceiptSummary(),
+                                    if (loop.passedGate) "verified" else "flagged",
+                                    loop.meanScore
+                                )
+                            )
+                        }
+                    }
                     dao.insertSharedReceipts(receipts)
                     dao.insertConscienceRecord(
                         ConscienceRecordEntity(
@@ -998,18 +1105,39 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                             )
                         )
                     }
-                    observer.observe("$clean ${result.arbiterReply}", source = if (fromVoice) "voice" else "encounter")
-                    goalStore.advance("understand", 0.02f, "Bicameral encounter")
+                    val loopSummary = result.loopBack?.cognitionDeltaNotes.orEmpty()
+                    observer.observe(
+                        "$clean ${result.arbiterReply} $loopSummary",
+                        source = if (fromVoice) "voice" else "encounter"
+                    )
+                    val goalStep = if (result.loopBack?.passedGate == true) 0.025f else 0.015f
+                    goalStore.advance("understand", goalStep, "Bicameral encounter")
+                    val formalReads = buildList {
+                        addAll(listOf("ARIA", "Alpha", "Beta", "Arbiter"))
+                        if (result.prePipe != null) add("PreLanguagePipe")
+                        if (result.loopBack != null) add("LoopBackGate")
+                    }
                     val formalReceipt = formalKernel.transition(
                         prompt = clean,
                         response = result.arbiterReply,
                         chi = TransitionCertificate(
-                            reads = listOf("ARIA", "Alpha", "Beta", "Arbiter"),
-                            notes = "encounter:$exchangeId"
+                            reads = formalReads,
+                            notes = "encounter:$exchangeId" +
+                                (result.loopBack?.let { "|loop=${(it.meanScore * 100).toInt()}%" } ?: "")
                         )
                     )
                     dao.insertFormalReceipt(formalReceipt.toEntity())
                     persistObserverAndStakes()
+                }
+
+                val pipeReport = if (result.prePipe != null && result.loopBack != null) {
+                    FacultyPipelineUiReport(
+                        packet = result.prePipe,
+                        loopBack = result.loopBack,
+                        timestamp = nowMs
+                    )
+                } else {
+                    null
                 }
 
                 _uiState.update { cur ->
@@ -1027,6 +1155,7 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                         } else {
                             cur.liveSpoken
                         },
+                        lastFacultyPipelineReport = pipeReport ?: cur.lastFacultyPipelineReport,
                         lastInferenceBackend = result.backendUsed,
                         inferenceState = InferenceState.Idle
                     )

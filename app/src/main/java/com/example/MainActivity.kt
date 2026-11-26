@@ -436,7 +436,11 @@ fun AriaRootApp(
                             onImportOnboardModel = { uri, gpu -> viewModel.importOnboardModelUri(uri, gpu) },
                             onLoadOnboardModel = { path, gpu -> viewModel.loadOnboardModel(path, gpu) },
                             onUnloadOnboardModel = { viewModel.unloadOnboardModel() },
-                            onDeleteOnboardModel = { path -> viewModel.deleteOnboardModel(path) }
+                            onDeleteOnboardModel = { path -> viewModel.deleteOnboardModel(path) },
+                            onUpdateFacultySettings = { s -> viewModel.updateFacultySettings(s) },
+                            onAddFacultyTrainingText = { f, t, b -> viewModel.addFacultyTrainingText(f, t, b) },
+                            onImportFacultyTrainingUri = { f, u -> viewModel.importFacultyTrainingUri(f, u) },
+                            onDeleteFacultyTrainingEntry = { id -> viewModel.deleteFacultyTrainingEntry(id) }
                         )
                     }
                     composable(ROUTE_MEMORY) {

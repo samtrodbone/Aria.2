@@ -3,9 +3,14 @@ package com.example.ai
 import android.graphics.Bitmap
 import com.example.aria.AriaIdentityCore
 import com.example.aria.AriaTextUtils
+import com.example.aria.CognitiveFaculty
+import com.example.aria.FacultyCortexEngine
+import com.example.aria.LoopBackEvaluation
+import com.example.aria.PreLanguagePacket
 import com.example.data.VisionOperatingMode
 import com.example.sensors.OnDeviceVisionSensor
 import com.example.sensors.OnDeviceVisualPercept
+import java.io.File
 
 data class RecognizedObjectItem(
     val label: String,
@@ -42,7 +47,9 @@ data class BicameralResult(
     val spokenSummary: String,
     val residueCandidate: String,
     val emotionalValence: Float,
-    val backendUsed: String = "Onboard (LiteRT-LM)"
+    val backendUsed: String = "Onboard (LiteRT-LM)",
+    val prePipe: PreLanguagePacket? = null,
+    val loopBack: LoopBackEvaluation? = null
 )
 
 data class SpokenAssistResult(
@@ -134,6 +141,7 @@ class AriaAiService {
                 mode = mode,
                 targetLanguage = targetLanguage,
                 awarenessContext = awarenessContext,
+                qwenConfig = qwenConfig,
                 onboardEngine = checkNotNull(qwenConfig.onboardEngine),
                 backendUsed = "$baseBackend + ML Kit",
                 langRule = langRule
@@ -204,24 +212,37 @@ class AriaAiService {
         mode: VisionOperatingMode,
         targetLanguage: String,
         awarenessContext: String,
+        qwenConfig: QwenEndpointConfig,
         onboardEngine: OnboardLlmEngine,
         backendUsed: String,
         langRule: String
     ): VisionAnalysisResult {
         val lang = normalizeTargetLanguage(targetLanguage)
+        val pipeBrief = if (qwenConfig.facultySettings.pipeEnabled) {
+            val packet = FacultyCortexEngine.preLanguagePipe(
+                userInput = "${mode.label} ${percept.sceneBrief} ${percept.detectedText}",
+                awarenessContext = awarenessContext,
+                formalPressure = 0.25f,
+                customEntries = qwenConfig.facultyEntries,
+                modeLabel = "Vision"
+            )
+            "Lenses -> A:${packet.alphaEntryTitle} | B:${packet.betaEntryTitle} | Ar:${packet.arbiterEntryTitle}"
+        } else {
+            ""
+        }
         val systemPrompt = """
-            $langRule
-            You are ARIA's language & cognition center interpreting on-device visual perception and OCR.
-            Return ONLY valid JSON:
+            Write strictly in $lang. Interpret on-device visual detections and OCR.
+            Return ONLY JSON:
             {"translatedText":"...","sourceLanguage":"...","sceneSummary":"...","ariaObservation":"...","spokenPhrase":"...","emotionalValence":0.1}
         """.trimIndent()
         val userPrompt = buildString {
-            appendLine("Mode: ${mode.label} | Target Language: $lang")
+            appendLine("Mode: ${mode.label} | Language: $lang")
+            if (pipeBrief.isNotBlank()) appendLine(pipeBrief)
             appendLine(percept.toPromptContext())
             if (awarenessContext.isNotBlank()) {
-                appendLine("Awareness: ${awarenessContext.take(220)}")
+                appendLine("Awareness: ${awarenessContext.take(140)}")
             }
-            appendLine("Translate any OCR text into $lang, summarize the scene concisely, and form a brief bicameral observation + spoken line.")
+            appendLine("Translate any OCR into $lang, summarize scene, and give brief observation + spokenPhrase.")
         }
 
         val llmRaw = runCatching {
@@ -278,78 +299,325 @@ class AriaAiService {
         }
 
         val (resolvedEngine, baseBackend) = OllamaClient.resolveEngine(qwenConfig)
-        val contextLimit = if (resolvedEngine == ResolvedEngine.ONBOARD) 680 else 1200
-
+        val isOnboard = resolvedEngine == ResolvedEngine.ONBOARD
+        val facultySettings = qwenConfig.facultySettings
         val lang = normalizeTargetLanguage(targetLanguage)
         val langRule = buildStrictLanguageRule(lang)
-        val prompt = buildString {
-            appendLine(AriaIdentityCore.ALPHA_SYSTEM)
-            appendLine(AriaIdentityCore.BETA_SYSTEM)
-            appendLine(AriaIdentityCore.ARBITER_SYSTEM)
-            appendLine(AriaIdentityCore.CONSCIENCE_SYSTEM)
-            appendLine("Mode: $depthInstruction")
-            appendLine("Target user language: $lang")
-            appendLine(langRule)
-            appendLine("FormalKernel pressure: ${"%.2f".format(formalPressure)}")
-            if (contextSummary.isNotBlank()) {
-                appendLine("Persistent Awareness & Shared History:\n${contextSummary.take(contextLimit)}")
-            }
-            appendLine("USER INPUT:\n$userText")
-            appendLine(langRule)
-        }
 
-        val effectivePrompt = if (visualSnapshot != null && resolvedEngine == ResolvedEngine.ONBOARD) {
-            val percept = OnDeviceVisionSensor.perceive(visualSnapshot)
-            "$prompt\n${percept.toPromptContext()}"
+        // Stage 1: Pre-Language Tri-Faculty Pipe (Alpha Manuals · Beta Literature · Arbiter Speaker Notes)
+        val packet = if (facultySettings.pipeEnabled) {
+            FacultyCortexEngine.preLanguagePipe(
+                userInput = userText,
+                awarenessContext = contextSummary,
+                formalPressure = formalPressure,
+                customEntries = qwenConfig.facultyEntries,
+                modeLabel = if (deepMode) "Deep Encounter" else "Harmonic Encounter"
+            )
         } else {
-            prompt
+            null
         }
 
-        val schemaHint = """
-            $langRule
-            Return ONLY a valid JSON object with keys:
-            alphaVoice (string), betaVoice (string), alphaCross (string), betaCross (string),
-            arbiterReply (string), harmonyScore (number 0..1),
-            conscienceVerdict ("clear"|"concern"|"veto"), conscienceReasoning (string),
-            spokenSummary (string), residueCandidate (string), emotionalValence (number -1..1).
-        """.trimIndent()
+        val perceptSuffix = if (visualSnapshot != null && isOnboard) {
+            "\n" + OnDeviceVisionSensor.perceive(visualSnapshot).toPromptContext()
+        } else {
+            ""
+        }
 
-        val (raw, usedBackend) = when (resolvedEngine) {
-            ResolvedEngine.ONBOARD -> {
-                val out = checkNotNull(qwenConfig.onboardEngine).generate(
+        val schemaHint = if (isOnboard) {
+            """
+                Write all fields strictly in $lang. Return ONLY JSON:
+                {"alphaVoice":"...","betaVoice":"...","alphaCross":"...","betaCross":"...","arbiterReply":"...","harmonyScore":0.85,"conscienceVerdict":"clear","conscienceReasoning":"...","spokenSummary":"...","residueCandidate":"...","emotionalValence":0.1}
+            """.trimIndent()
+        } else {
+            """
+                $langRule
+                Return ONLY a valid JSON object with keys:
+                alphaVoice (string), betaVoice (string), alphaCross (string), betaCross (string),
+                arbiterReply (string), harmonyScore (number 0..1),
+                conscienceVerdict ("clear"|"concern"|"veto"), conscienceReasoning (string),
+                spokenSummary (string), residueCandidate (string), emotionalValence (number -1..1).
+            """.trimIndent()
+        }
+
+        val useSeparateFacultyModels = packet != null && shouldUseSpecializedFacultyPipeline(resolvedEngine, qwenConfig)
+        var (raw, usedBackend) = if (useSeparateFacultyModels && packet != null) {
+            runSequentialTriFacultyPipeline(
+                userText = userText,
+                packet = packet,
+                deepMode = deepMode,
+                lang = lang,
+                langRule = langRule,
+                contextSummary = contextSummary,
+                formalPressure = formalPressure,
+                visualSnapshot = visualSnapshot,
+                perceptSuffix = perceptSuffix,
+                schemaHint = schemaHint,
+                qwenConfig = qwenConfig,
+                resolvedEngine = resolvedEngine,
+                baseBackend = baseBackend
+            )
+        } else {
+            val prompt = if (isOnboard) {
+                buildString {
+                    appendLine("ARIA Bicameral Mind (${if (deepMode) "5-stage" else "harmonic"}). Write strictly in $lang.")
+                    if (packet != null) {
+                        appendLine(packet.toCompactLanguageBrief())
+                    } else {
+                        appendLine("Voices: Alpha (technical/causal), Beta (literary/poetic), Arbiter (speaker clarity), Conscience (clear|concern|veto).")
+                    }
+                    if (contextSummary.isNotBlank()) {
+                        appendLine("Memory:\n${contextSummary.take(360)}")
+                    }
+                    append("USER INPUT:\n$userText$perceptSuffix")
+                }
+            } else {
+                buildString {
+                    appendLine(AriaIdentityCore.ALPHA_SYSTEM)
+                    appendLine(AriaIdentityCore.BETA_SYSTEM)
+                    appendLine(AriaIdentityCore.ARBITER_SYSTEM)
+                    appendLine(AriaIdentityCore.CONSCIENCE_SYSTEM)
+                    appendLine("Mode: $depthInstruction")
+                    appendLine("Target user language: $lang")
+                    appendLine(langRule)
+                    if (packet != null) {
+                        appendLine(packet.toRichLanguageBrief())
+                    }
+                    appendLine("FormalKernel pressure: ${"%.2f".format(formalPressure)}")
+                    if (contextSummary.isNotBlank()) {
+                        appendLine("Persistent Awareness & Shared History:\n${contextSummary.take(1200)}")
+                    }
+                    appendLine("USER INPUT:\n$userText$perceptSuffix")
+                    appendLine(langRule)
+                }
+            }
+            val temp = if (deepMode) 0.65f else 0.55f
+            val generated = invokeLanguageCenter(
+                resolvedEngine = resolvedEngine,
+                qwenConfig = qwenConfig,
+                systemPrompt = schemaHint,
+                userPrompt = prompt,
+                expectJson = true,
+                temperature = temp,
+                visualSnapshot = visualSnapshot,
+                modelOverride = null
+            )
+            generated to if (packet != null) "$baseBackend · Tri-Pipe" else baseBackend
+        }
+
+        var parsed = parseBicameralResult(raw, usedBackend)
+
+        // Stage 3: Post-Language Loop-Back Gate BEFORE Cognition Commitment
+        var loopBack = if (packet != null) {
+            FacultyCortexEngine.postLanguageLoopBack(
+                packet = packet,
+                userInput = userText,
+                alphaVoice = parsed.alphaVoice,
+                betaVoice = parsed.betaVoice,
+                arbiterReply = parsed.arbiterReply,
+                formalPressure = formalPressure
+            )
+        } else {
+            null
+        }
+
+        // Loop back through Language once if drift is detected and loop refinement is active
+        if (packet != null && loopBack != null && facultySettings.loopBackRefineEnabled &&
+            !loopBack.passedGate && (deepMode || loopBack.meanScore < 0.50f)
+        ) {
+            val refinePrompt = buildString {
+                appendLine("LOOP-BACK REFINEMENT PASS. Write strictly in $lang.")
+                appendLine(packet.toCompactLanguageBrief())
+                appendLine("CRITIQUE FROM ALPHA/BETA/ARBITER GATE: ${loopBack.critiqueDelta}")
+                appendLine("PREVIOUS DRAFT ARBITER: ${AriaTextUtils.bounded(parsed.arbiterReply, 240)}")
+                append("USER INPUT: $userText\nRepair the critique concisely in JSON.")
+            }
+            val refinedRaw = runCatching {
+                invokeLanguageCenter(
+                    resolvedEngine = resolvedEngine,
+                    qwenConfig = qwenConfig,
                     systemPrompt = schemaHint,
-                    userPrompt = effectivePrompt,
+                    userPrompt = refinePrompt,
                     expectJson = true,
-                    temperature = if (deepMode) 0.65f else 0.55f
+                    temperature = 0.4f,
+                    visualSnapshot = null,
+                    modelOverride = facultySettings.arbiterModelOverride.takeIf { it.isNotBlank() }
                 )
-                out to baseBackend
+            }.getOrNull()
+            if (!refinedRaw.isNullOrBlank()) {
+                val refinedParsed = parseBicameralResult(refinedRaw, "$usedBackend [Refined]")
+                val reEvaluated = FacultyCortexEngine.postLanguageLoopBack(
+                    packet = packet,
+                    userInput = userText,
+                    alphaVoice = refinedParsed.alphaVoice,
+                    betaVoice = refinedParsed.betaVoice,
+                    arbiterReply = refinedParsed.arbiterReply,
+                    formalPressure = formalPressure
+                ).copy(refinedPass = true)
+                if (reEvaluated.meanScore >= loopBack.meanScore) {
+                    parsed = refinedParsed
+                    loopBack = reEvaluated
+                }
+            }
+        }
+
+        return parsed.copy(prePipe = packet, loopBack = loopBack)
+    }
+
+    private fun shouldUseSpecializedFacultyPipeline(
+        resolvedEngine: ResolvedEngine,
+        qwenConfig: QwenEndpointConfig
+    ): Boolean {
+        val settings = qwenConfig.facultySettings
+        if (!settings.hasAnyCustomModel()) return false
+        return when (resolvedEngine) {
+            ResolvedEngine.LOCAL_QWEN -> true
+            ResolvedEngine.ONBOARD -> {
+                val paths = listOf(
+                    settings.alphaModelOverride,
+                    settings.betaModelOverride,
+                    settings.arbiterModelOverride
+                ).map { it.trim() }.filter { it.isNotEmpty() && File(it).exists() }
+                paths.isNotEmpty()
+            }
+        }
+    }
+
+    private suspend fun runSequentialTriFacultyPipeline(
+        userText: String,
+        packet: PreLanguagePacket,
+        deepMode: Boolean,
+        lang: String,
+        langRule: String,
+        contextSummary: String,
+        formalPressure: Float,
+        visualSnapshot: Bitmap?,
+        perceptSuffix: String,
+        schemaHint: String,
+        qwenConfig: QwenEndpointConfig,
+        resolvedEngine: ResolvedEngine,
+        baseBackend: String
+    ): Pair<String, String> {
+        val settings = qwenConfig.facultySettings
+        val alphaOverride = settings.overrideFor(CognitiveFaculty.ALPHA).takeIf { it.isNotBlank() }
+        val betaOverride = settings.overrideFor(CognitiveFaculty.BETA).takeIf { it.isNotBlank() }
+        val arbiterOverride = settings.overrideFor(CognitiveFaculty.ARBITER).takeIf { it.isNotBlank() }
+
+        val alphaPrompt = buildString {
+            appendLine("You are ALPHA trained on Technical & Coding Language Manuals. Write strictly in $lang.")
+            appendLine("Active Manual Lens [${packet.alphaEntryTitle}]: ${packet.alphaStructuralBrief}")
+            if (contextSummary.isNotBlank()) appendLine("Context: ${contextSummary.take(260)}")
+            append("Analyze structure, invariants, and causality for:\n$userText$perceptSuffix")
+        }
+        val alphaOut = runCatching {
+            invokeLanguageCenter(
+                resolvedEngine = resolvedEngine,
+                qwenConfig = qwenConfig,
+                systemPrompt = "Technical Alpha voice. $langRule Max 110 words.",
+                userPrompt = alphaPrompt,
+                expectJson = false,
+                temperature = 0.35f,
+                visualSnapshot = if (resolvedEngine == ResolvedEngine.LOCAL_QWEN) visualSnapshot else null,
+                modelOverride = alphaOverride
+            )
+        }.getOrElse { packet.alphaStructuralBrief }
+
+        val betaPrompt = buildString {
+            appendLine("You are BETA trained on Classic & Modern Literature. Write strictly in $lang.")
+            appendLine("Active Literary Lens [${packet.betaEntryTitle}]: ${packet.betaLiteraryBrief}")
+            append("Surface imagery, emotional register, and literary counterpoint for:\n$userText")
+        }
+        val betaOut = runCatching {
+            invokeLanguageCenter(
+                resolvedEngine = resolvedEngine,
+                qwenConfig = qwenConfig,
+                systemPrompt = "Literary Beta voice. $langRule Max 110 words.",
+                userPrompt = betaPrompt,
+                expectJson = false,
+                temperature = 0.72f,
+                visualSnapshot = null,
+                modelOverride = betaOverride
+            )
+        }.getOrElse { packet.betaLiteraryBrief }
+
+        val arbiterPrompt = buildString {
+            appendLine("You are ARBITER trained on Public Speaker's Notes & Oratory. Write strictly in $lang.")
+            appendLine("Oratory Frame [${packet.arbiterEntryTitle}]: ${packet.arbiterOratoryBrief}")
+            appendLine("ALPHA MANUAL BRIEF:\n${AriaTextUtils.bounded(alphaOut, 320)}")
+            appendLine("BETA LITERARY BRIEF:\n${AriaTextUtils.bounded(betaOut, 320)}")
+            appendLine("Formal pressure=${"%.2f".format(formalPressure)} | Deep=$deepMode")
+            append("USER INPUT:\n$userText\nSynthesize cleanly in JSON.")
+        }
+        val arbiterRaw = invokeLanguageCenter(
+            resolvedEngine = resolvedEngine,
+            qwenConfig = qwenConfig,
+            systemPrompt = schemaHint,
+            userPrompt = arbiterPrompt,
+            expectJson = true,
+            temperature = if (deepMode) 0.6f else 0.5f,
+            visualSnapshot = null,
+            modelOverride = arbiterOverride
+        )
+        return arbiterRaw to "$baseBackend · 3-Cortex"
+    }
+
+    private suspend fun invokeLanguageCenter(
+        resolvedEngine: ResolvedEngine,
+        qwenConfig: QwenEndpointConfig,
+        systemPrompt: String,
+        userPrompt: String,
+        expectJson: Boolean,
+        temperature: Float,
+        visualSnapshot: Bitmap?,
+        modelOverride: String?
+    ): String {
+        return when (resolvedEngine) {
+            ResolvedEngine.ONBOARD -> {
+                val engine = checkNotNull(qwenConfig.onboardEngine)
+                if (!modelOverride.isNullOrBlank() && File(modelOverride).exists() &&
+                    engine.state.value.loadedModelPath != modelOverride
+                ) {
+                    engine.loadModel(modelOverride, qwenConfig.preferGpu)
+                }
+                engine.generate(
+                    systemPrompt = systemPrompt,
+                    userPrompt = userPrompt,
+                    expectJson = expectJson,
+                    temperature = temperature
+                )
             }
             ResolvedEngine.LOCAL_QWEN -> {
-                val out = if (visualSnapshot != null) {
+                val targetModel = modelOverride?.takeIf { it.isNotBlank() } ?: qwenConfig.model
+                if (visualSnapshot != null) {
                     OllamaClient.chatVisionJson(
                         rawHost = qwenConfig.host,
-                        model = qwenConfig.model,
+                        model = targetModel,
                         bitmap = visualSnapshot,
-                        systemPrompt = schemaHint,
-                        userPrompt = effectivePrompt,
+                        systemPrompt = systemPrompt,
+                        userPrompt = userPrompt,
                         protocol = qwenConfig.protocol,
-                        temperature = if (deepMode) 0.65f else 0.55f
+                        temperature = temperature
                     )
-                } else {
+                } else if (expectJson) {
                     OllamaClient.chatJson(
                         rawHost = qwenConfig.host,
-                        model = qwenConfig.model,
-                        systemPrompt = schemaHint,
-                        userPrompt = effectivePrompt,
+                        model = targetModel,
+                        systemPrompt = systemPrompt,
+                        userPrompt = userPrompt,
                         protocol = qwenConfig.protocol,
-                        temperature = if (deepMode) 0.65f else 0.55f
+                        temperature = temperature
+                    )
+                } else {
+                    OllamaClient.chatText(
+                        rawHost = qwenConfig.host,
+                        model = targetModel,
+                        systemPrompt = systemPrompt,
+                        userPrompt = userPrompt,
+                        protocol = qwenConfig.protocol,
+                        temperature = temperature
                     )
                 }
-                out to baseBackend
             }
         }
-
-        return parseBicameralResult(raw, usedBackend)
     }
 
     private fun parseBicameralResult(raw: String, usedBackend: String): BicameralResult {
@@ -396,27 +664,63 @@ class AriaAiService {
         awarenessContext: String,
         qwenConfig: QwenEndpointConfig = QwenEndpointConfig()
     ): SpokenAssistResult {
+        val (resolvedEngine, baseBackend) = OllamaClient.resolveEngine(qwenConfig)
+        val isOnboard = resolvedEngine == ResolvedEngine.ONBOARD
         val lang = normalizeTargetLanguage(targetLanguage)
         val langRule = buildStrictLanguageRule(lang)
-        val prompt = buildString {
-            appendLine("You are ARIA listening continuously via live microphone.")
-            appendLine("Operating mode: ${mode.label}. Target output and translation language: $lang.")
-            appendLine(langRule)
-            appendLine("Translate the spoken utterance accurately into $lang AND respond briefly as ARIA's Arbiter in $lang.")
-            if (awarenessContext.isNotBlank()) {
-                appendLine("Context: ${awarenessContext.take(260)}")
+        val voicePacket = if (qwenConfig.facultySettings.pipeEnabled) {
+            FacultyCortexEngine.preLanguagePipe(
+                userInput = transcript,
+                awarenessContext = awarenessContext,
+                formalPressure = 0.25f,
+                customEntries = qwenConfig.facultyEntries,
+                modeLabel = "Live Voice"
+            )
+        } else {
+            null
+        }
+        val prompt = if (isOnboard) {
+            buildString {
+                appendLine("ARIA Live Voice (${mode.label}). Output language: $lang.")
+                if (voicePacket != null) {
+                    appendLine("Lenses -> A:${voicePacket.alphaEntryTitle} | B:${voicePacket.betaEntryTitle} | Ar:${voicePacket.arbiterEntryTitle}")
+                }
+                appendLine("Translate transcript into $lang and reply concisely as ARIA Arbiter.")
+                if (awarenessContext.isNotBlank()) {
+                    appendLine("Context: ${awarenessContext.take(140)}")
+                }
+                appendLine("SPOKEN:\n$transcript")
             }
-            appendLine("SPOKEN TRANSCRIPT:\n$transcript")
-            appendLine(langRule)
+        } else {
+            buildString {
+                appendLine("You are ARIA listening continuously via live microphone.")
+                appendLine("Operating mode: ${mode.label}. Target output and translation language: $lang.")
+                appendLine(langRule)
+                if (voicePacket != null) {
+                    appendLine(voicePacket.toCompactLanguageBrief())
+                }
+                appendLine("Translate the spoken utterance accurately into $lang AND respond briefly as ARIA's Arbiter in $lang.")
+                if (awarenessContext.isNotBlank()) {
+                    appendLine("Context: ${awarenessContext.take(260)}")
+                }
+                appendLine("SPOKEN TRANSCRIPT:\n$transcript")
+                appendLine(langRule)
+            }
         }
 
-        val schemaHint = """
-            $langRule
-            Return ONLY a valid JSON object with keys:
-            detectedSourceLanguage (string), translatedText (string), alphaNote (string),
-            betaNote (string), arbiterReply (string), spokenResponse (string), emotionalValence (number -1..1).
-        """.trimIndent()
-        val (resolvedEngine, baseBackend) = OllamaClient.resolveEngine(qwenConfig)
+        val schemaHint = if (isOnboard) {
+            """
+                Write strictly in $lang. Return ONLY JSON:
+                {"detectedSourceLanguage":"...","translatedText":"...","alphaNote":"...","betaNote":"...","arbiterReply":"...","spokenResponse":"...","emotionalValence":0.1}
+            """.trimIndent()
+        } else {
+            """
+                $langRule
+                Return ONLY a valid JSON object with keys:
+                detectedSourceLanguage (string), translatedText (string), alphaNote (string),
+                betaNote (string), arbiterReply (string), spokenResponse (string), emotionalValence (number -1..1).
+            """.trimIndent()
+        }
         val (raw, usedBackend) = when (resolvedEngine) {
             ResolvedEngine.ONBOARD -> checkNotNull(qwenConfig.onboardEngine).generate(
                 systemPrompt = schemaHint,
@@ -466,15 +770,24 @@ class AriaAiService {
         qwenConfig: QwenEndpointConfig = QwenEndpointConfig(),
         targetLanguage: String = "English"
     ): DreamResult {
+        val (resolvedEngine, baseBackend) = OllamaClient.resolveEngine(qwenConfig)
+        val isOnboard = resolvedEngine == ResolvedEngine.ONBOARD
         val lang = normalizeTargetLanguage(targetLanguage)
         val langRule = buildStrictLanguageRule(lang)
-        val prompt = "${AriaIdentityCore.DREAM_SYSTEM}\n$langRule\n\nINCUBATION MATERIAL:\n${incubationMaterial.take(2500)}\n\n$langRule"
-        val schemaHint = """
-            $langRule
-            Return ONLY a valid JSON object with keys:
-            dreamText (string, 90 to 170 words), insight (string, or NONE).
-        """.trimIndent()
-        val (resolvedEngine, baseBackend) = OllamaClient.resolveEngine(qwenConfig)
+        val prompt = if (isOnboard) {
+            "ARIA Dream Engine: weave charged memories and motifs into a vivid counterpoint prose-poem strictly in $lang.\nMATERIAL:\n${incubationMaterial.take(850)}"
+        } else {
+            "${AriaIdentityCore.DREAM_SYSTEM}\n$langRule\n\nINCUBATION MATERIAL:\n${incubationMaterial.take(2500)}\n\n$langRule"
+        }
+        val schemaHint = if (isOnboard) {
+            "Write strictly in $lang. Return ONLY JSON: {\"dreamText\":\"...\",\"insight\":\"...\"}"
+        } else {
+            """
+                $langRule
+                Return ONLY a valid JSON object with keys:
+                dreamText (string, 90 to 170 words), insight (string, or NONE).
+            """.trimIndent()
+        }
         val (raw, usedBackend) = when (resolvedEngine) {
             ResolvedEngine.ONBOARD -> checkNotNull(qwenConfig.onboardEngine).generate(
                 systemPrompt = schemaHint,

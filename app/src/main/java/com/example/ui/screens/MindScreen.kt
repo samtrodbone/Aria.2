@@ -294,6 +294,56 @@ fun MindScreen(
                         }
                     }
 
+                    uiState.lastFacultyPipelineReport?.let { pipeRep ->
+                        var showPipeDetails by remember { mutableStateOf(false) }
+                        val loop = pipeRep.loopBack
+                        val scorePct = (loop.meanScore * 100).toInt()
+                        val pipeAccent = if (loop.passedGate) ArbiterEmerald else BetaAmber
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
+                            border = BorderStroke(1.dp, pipeAccent.copy(alpha = 0.55f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { showPipeDetails = !showPipeDetails }
+                                .testTag("faculty_pipeline_banner")
+                        ) {
+                            Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Pipe -> Language -> Loop-Back $scorePct%${if (loop.refinedPass) " (Refined)" else ""} -> Cognition",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = pipeAccent,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Text(
+                                        text = if (showPipeDetails) "Hide" else "Trace",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = AlphaCyan
+                                    )
+                                }
+                                AnimatedVisibility(visible = showPipeDetails) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                        Text(
+                                            text = "Pre-Pipe: A[${pipeRep.packet.alphaEntryTitle}] · B[${pipeRep.packet.betaEntryTitle}] · Ar[${pipeRep.packet.arbiterEntryTitle}]",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            text = "Loop-Back: A=${(loop.alphaFidelity * 100).toInt()}% · B=${(loop.betaResonance * 100).toInt()}% · Ar=${(loop.arbiterOratory * 100).toInt()}% (${loop.critiqueDelta})",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     LazyColumn(
                         modifier = Modifier.weight(1f),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
