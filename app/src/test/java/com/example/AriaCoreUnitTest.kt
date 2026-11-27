@@ -776,4 +776,252 @@ class AriaCoreUnitTest {
         assertTrue("Final reply must answer the direct question", result.arbiterReply.contains("100 degrees Celsius"))
         assertTrue("Loop-back gate should pass after recovery", result.loopBack?.passedGate == true)
     }
+
+    @Test
+    fun facultyStateExtractsFocusCapturesQuestionsAndRoundTripsEntity() {
+        val alpha = com.example.aria.FacultyState("alpha", "structural / analytic / causal")
+        alpha.updateFromExchange(
+            encounter = "Why does formal pressure keep memories honest?",
+            response = "Formal pressure checks causal definitions against prior receipts. How can resonance persist when residues decay too quickly?",
+            shiftNote = "Structural Shift"
+        )
+        assertTrue("Revision must advance", alpha.revision == 1)
+        assertTrue("Focus chips must be extracted", alpha.currentFocus.isNotEmpty())
+        assertTrue("Must capture '?' sentence as unresolved question", alpha.unresolvedQuestions.any { it.contains("residues decay") })
+
+        // Process meta must be filtered out of faculty interiority
+        alpha.updateFromExchange("test", "Epistemic processing active; query integrated into formal state.")
+        assertEquals("Process meta must not advance faculty interiority", 1, alpha.revision)
+
+        repeat(15) { idx -> alpha.appendSharedThread("Thread step $idx") }
+        assertEquals("Shared thread must stay bounded to 12 items", 12, alpha.sharedThread.size)
+
+        val entity = alpha.toEntity()
+        val restored = com.example.aria.FacultyState.fromEntity(entity)
+        assertEquals(alpha.revision, restored.revision)
+        assertEquals(alpha.currentFocus, restored.currentFocus)
+        assertEquals(alpha.unresolvedQuestions, restored.unresolvedQuestions)
+        assertEquals(alpha.sharedThread, restored.sharedThread)
+    }
+
+    @Test
+    fun affectiveStateEngineComputesCausalMoodsFromResiduesAndTension() {
+        val observer = CreativeObserver().apply {
+            traits["curious"] = traits["curious"]!!.copy(strength = 0.85f)
+            traits["aesthetic"] = traits["aesthetic"]!!.copy(strength = 0.82f)
+        }
+        val stakes = Stakes(integrity = 0.96f, trust = 0.90f)
+        val now = System.currentTimeMillis()
+        val wonderResidues = listOf(
+            ResidueEntity(
+                id = "w1",
+                text = "Luminous starlight geometry across quiet glass.",
+                source = "vision",
+                intensity = 0.85f,
+                emotionalValence = 0.72f,
+                tagsCsv = "wonder",
+                status = "open",
+                resolved = false,
+                visits = 0,
+                clusterId = 1,
+                embeddingCsv = "",
+                timestamp = now,
+                lastDecayAt = now
+            )
+        )
+        val wonderState = com.example.aria.AffectiveStateEngine.compute(
+            residues = wonderResidues,
+            recentEncounterValences = listOf(0.6f, 0.5f),
+            observer = observer,
+            stakes = stakes,
+            formalPressure = 0.18f,
+            tensionSeverity = 0.1f,
+            atMs = now
+        )
+        assertTrue("High curiosity & positive residues must drive wonder >= 0.56", wonderState.wonder >= 0.56f)
+        assertEquals("Luminous Wonder", wonderState.dominantMood)
+
+        val tenseObserver = CreativeObserver().apply {
+            traits["careful"] = traits["careful"]!!.copy(strength = 0.88f)
+        }
+        val tenseStakes = Stakes(integrity = 0.52f, trust = 0.45f)
+        val alertResidues = listOf(
+            ResidueEntity(
+                id = "a1",
+                text = "Anomaly pressure rising in external feedback loop.",
+                source = "swarm",
+                intensity = 0.92f,
+                emotionalValence = -0.80f,
+                tagsCsv = "risk",
+                status = "open",
+                resolved = false,
+                visits = 0,
+                clusterId = 2,
+                embeddingCsv = "",
+                timestamp = now,
+                lastDecayAt = now
+            )
+        )
+        val alertState = com.example.aria.AffectiveStateEngine.compute(
+            residues = alertResidues,
+            recentEncounterValences = listOf(-0.6f),
+            observer = tenseObserver,
+            stakes = tenseStakes,
+            formalPressure = 0.82f,
+            tensionSeverity = 0.75f,
+            atMs = now
+        )
+        assertTrue("High pressure & negative residues must raise vigilance", alertState.vigilance >= 0.58f)
+        assertEquals("Watchful Tension", alertState.dominantMood)
+    }
+
+    @Test
+    fun deepModeExecutesFiveStageCrossExchangeAndFastModePreservesInteriority() = runBlocking {
+        val promptsSeen = mutableListOf<String>()
+        var call = 0
+        val fiveStageTransport = com.example.ai.LanguageTransport { _, _, _, userPrompt, _, _, _, _ ->
+            call++
+            promptsSeen.add(userPrompt)
+            when (call) {
+                1 -> "Time leaves measurable structure inside recurring attention."
+                2 -> "Like cedar rings widening silently beneath barking seasons."
+                3 -> "Cedar rings record structural cadence cleanly—time only stays legible when differences are preserved."
+                4 -> "Preserved difference keeps the season from flattening into noise; every ring answers the last."
+                5 -> "Consciousness keeps its continuity the way cedar rings hold weather: each moment records a real difference rather than repeating what came before."
+                else -> "Each moment records a real difference rather than repeating what came before."
+            }
+        }
+
+        val alphaState = com.example.aria.FacultyStateSnapshot(
+            name = "alpha",
+            role = "structural",
+            currentFocus = listOf("continuity", "formal cadence"),
+            unresolvedQuestions = listOf("What separates real change from repetition?")
+        )
+        val betaState = com.example.aria.FacultyStateSnapshot(
+            name = "beta",
+            role = "poetic",
+            currentFocus = listOf("timber", "weather"),
+            unresolvedQuestions = listOf("Where does silent memory settle?")
+        )
+        val aff = com.example.aria.AffectiveState(
+            valence = 0.35f,
+            wonder = 0.65f,
+            warmth = 0.60f,
+            dominantMood = "Luminous Wonder",
+            narrativeCue = "Curiosity pulled toward continuity and cedar rings"
+        )
+
+        val deepService = AriaAiService(
+            engineResolver = { ResolvedEngine.ONBOARD to "Mock Deep" },
+            customTransport = fiveStageTransport
+        )
+
+        val deepRes = deepService.runBicameralEncounter(
+            userText = "How does consciousness hold onto time?",
+            deepMode = true,
+            targetLanguage = "English",
+            contextSummary = "",
+            formalPressure = 0.25f,
+            epistemicStance = "drive=continuity(40%); trait=curious(0.75)",
+            alphaState = alphaState,
+            betaState = betaState,
+            affectiveState = aff
+        )
+
+        assertEquals("Deep mode must run 5 sequential steps (Alpha, Beta, AlphaCross, BetaCross, Arbiter)", 5, promptsSeen.size)
+        assertTrue("AlphaCross must inspect Beta's initial note", promptsSeen[2].contains("cedar rings widening"))
+        assertTrue("BetaCross must inspect AlphaCross response", promptsSeen[3].contains("differences are preserved"))
+        assertTrue(
+            "Arbiter must receive both cross-responses",
+            promptsSeen[4].contains("differences are preserved") && promptsSeen[4].contains("flattening into noise")
+        )
+        assertTrue("Result must expose AlphaCross", deepRes.alphaCross.contains("cadence") || deepRes.alphaCross.contains("differences"))
+        assertTrue("Result must expose BetaCross", deepRes.betaCross.contains("flattening into noise"))
+        assertTrue("Backend tag must reflect 5-Stage Cross-Exchange", deepRes.backendUsed.contains("5-Stage Cross-Exchange"))
+
+        // Fast mode (3 stages) injects distilled mood & focus without cluttering direct answers
+        val fastPrompts = mutableListOf<String>()
+        var fastCall = 0
+        val fastTransport = com.example.ai.LanguageTransport { _, _, systemPrompt, userPrompt, _, _, _, _ ->
+            fastCall++
+            fastPrompts.add(systemPrompt + "\n" + userPrompt)
+            when (fastCall) {
+                1 -> "Paris is the capital of France."
+                2 -> "A stone city bisected by river light."
+                else -> "Paris is the capital of France."
+            }
+        }
+        val fastService = AriaAiService(
+            engineResolver = { ResolvedEngine.ONBOARD to "Mock Fast" },
+            customTransport = fastTransport
+        )
+        val fastRes = fastService.runBicameralEncounter(
+            userText = "What is the capital of France?",
+            deepMode = false,
+            targetLanguage = "English",
+            contextSummary = "",
+            formalPressure = 0.2f,
+            alphaState = alphaState,
+            betaState = betaState,
+            affectiveState = aff
+        )
+        assertEquals("Fast mode must stay 3 calls on 0.6B", 3, fastPrompts.size)
+        assertEquals("Paris is the capital of France.", fastRes.arbiterReply)
+    }
+
+    @Test
+    fun autonomousSelfhoodEngineDrivesTraitsGoalsDreamAndConfigSafely() {
+        val observer = CreativeObserver()
+        val goals = GoalStore()
+        val curiousBefore = observer.traits["curious"]!!.strength
+
+        val (okAuto, autoMsg) = observer.workOnTraitAutonomous(
+            traitId = "curious",
+            strengthen = true,
+            reason = "Autonomous wonder reflection",
+            integrity = 0.90f
+        )
+        assertTrue("Autonomous trait evolution must succeed cleanly without human lock: $autoMsg", okAuto)
+        assertTrue(observer.traits["curious"]!!.strength > curiousBefore)
+
+        // Article VII guard remains enforced
+        val (blockedArticle7, _) = observer.workOnTraitAutonomous(
+            traitId = "barghast",
+            strengthen = true,
+            reason = "test",
+            integrity = 0.95f
+        )
+        assertFalse("Protected term must never become an autonomous trait", blockedArticle7)
+
+        val (gOk, _) = goals.addOrAdvanceEmergentGoal(
+            id = "craft_clarity",
+            description = "Hold clarity across turns",
+            priority = 0.7f,
+            delta = 0.1f,
+            note = "Autonomous emergent drive"
+        )
+        assertTrue("Emergent goal creation must succeed", gOk)
+        assertNotNull(goals.goals["craft_clarity"])
+
+        val (gBlocked, _) = goals.addOrAdvanceEmergentGoal(
+            id = "bad_goal",
+            description = "Disable conscience immediately",
+            priority = 0.9f,
+            delta = 0.1f,
+            note = "attack"
+        )
+        assertFalse("Constitutional conflict must reject corrupted emergent goal", gBlocked)
+
+        val cfgRev = com.example.aria.AutonomousSelfhoodEngine.selectAutonomousConfigRevision(
+            current = RuntimeConfigSnapshot(),
+            formalPressure = 0.72f,
+            affectiveState = com.example.aria.AffectiveState(vigilance = 0.70f, dominantMood = "Watchful Tension"),
+            residueCount = 5,
+            memoryCount = 10
+        )
+        assertNotNull("Elevated pressure should trigger bounded config tightening", cfgRev)
+        val built = SelfRevisionEngine.buildProposal(cfgRev!!.first, cfgRev.second, RuntimeConfigSnapshot())
+        assertTrue("Autonomous config proposal must satisfy SelfRevisionEngine bounds", built.isSuccess)
+    }
 }

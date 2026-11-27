@@ -14,26 +14,31 @@ import com.example.ai.OnboardLlmEngine
 import com.example.ai.OnboardModelPreset
 import com.example.ai.QwenEndpointConfig
 import com.example.ai.QwenProtocol
+import com.example.aria.AffectiveStateEngine
 import com.example.aria.AriaConstitution
 import com.example.aria.AriaIdentityCore
 import com.example.aria.AriaTestHarness
 import com.example.aria.AriaTextUtils
+import com.example.aria.AutonomousSelfhoodEngine
 import com.example.aria.CognitiveFaculty
 import com.example.aria.CreativeObserver
 import com.example.aria.FacultyCorpusStore
 import com.example.aria.FacultyCortexEngine
 import com.example.aria.FacultyCortexSettings
+import com.example.aria.FacultyState
 import com.example.aria.FormalKernel
 import com.example.aria.GoalStore
 import com.example.aria.HistoryReceipt
 import com.example.aria.LivePatchEngine
 import com.example.aria.Stakes
+import com.example.aria.TensionAndCraftEngine
 import com.example.aria.TransitionCertificate
 import com.example.data.AriaDatabase
 import com.example.data.AriaPreferences
 import com.example.data.BeliefEntity
 import com.example.data.ConscienceRecordEntity
 import com.example.data.ConversationMessageEntity
+import com.example.data.CraftLogEntity
 import com.example.data.DreamLogEntity
 import com.example.data.FormalReceiptEntity
 import com.example.data.FormalSymbolEntity
@@ -81,6 +86,8 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
     private val goalStore = GoalStore()
     private val observer = CreativeObserver()
     private val stakes = Stakes()
+    private val alphaFaculty = FacultyState("alpha", "structural / analytic / causal")
+    private val betaFaculty = FacultyState("beta", "associative / poetic / aesthetic")
 
     private val _uiState = MutableStateFlow(AriaUiState())
     val uiState: StateFlow<AriaUiState> = _uiState.asStateFlow()
@@ -114,6 +121,26 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                 tags = listOf("swarm", "healer")
             )
             runLivePatchInternal()
+            recomputeAffectiveState(if (risk > 0.6f) risk else 0f)
+        },
+        onFacultyExchangeFn = { sender, alphaMsg, betaMsg, arbiterMsg ->
+            if (sender == "beta") {
+                betaFaculty.updateFromExchange("Voluntary hub share", alphaMsg, "voluntary_share")
+                alphaFaculty.updateFromExchange("Reply to Beta", betaMsg, "voluntary_reply")
+            } else {
+                alphaFaculty.updateFromExchange("Voluntary hub share", alphaMsg, "voluntary_share")
+                betaFaculty.updateFromExchange("Reply to Alpha", betaMsg, "voluntary_reply")
+            }
+            if (arbiterMsg.isNotBlank()) {
+                val note = "Hub closure: ${AriaTextUtils.bounded(arbiterMsg, 120)}"
+                alphaFaculty.appendSharedThread(note)
+                betaFaculty.appendSharedThread(note)
+            }
+            persistFacultyStates()
+            recomputeAffectiveState()
+        },
+        onAffectiveRecomputeFn = { tensionSeverity ->
+            recomputeAffectiveState(tensionSeverity)
         }
     )
 
@@ -132,6 +159,12 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
     private var lastVisionRecordSig = ""
     @Volatile
     private var lastVisionRecordAtMs = 0L
+    @Volatile
+    private var lastAutoDreamAtMs = 0L
+    @Volatile
+    private var lastAutoCraftAtMs = 0L
+    @Volatile
+    private var lastAutoConfigAtMs = 0L
     private var cleanEncountersSincePatch = 0
     private var sharedExchangeSeq = 0
     private val recentSpokenLock = Any()
@@ -396,9 +429,29 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 )
             }
+            val savedFacultyStates = dao.getFacultyStatesOnce()
+            if (savedFacultyStates.isEmpty()) {
+                persistFacultyStates()
+            } else {
+                savedFacultyStates.firstOrNull { it.facultyId == "alpha" }?.let {
+                    alphaFaculty.restoreFrom(FacultyState.fromEntity(it).toSnapshot())
+                }
+                savedFacultyStates.firstOrNull { it.facultyId == "beta" }?.let {
+                    betaFaculty.restoreFrom(FacultyState.fromEntity(it).toSnapshot())
+                }
+                _uiState.update {
+                    it.copy(
+                        alphaFacultyState = alphaFaculty.toSnapshot(),
+                        betaFacultyState = betaFaculty.toSnapshot()
+                    )
+                }
+            }
+            lastAutoDreamAtMs = dao.getLatestDream()?.timestamp ?: 0L
+
             extended.ensureDefaultCapabilitiesSeeded()
             extended.evaluateMigrationReadiness()
             refreshFormalMetrics()
+            recomputeAffectiveState()
         }
     }
 
@@ -407,6 +460,164 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
             while (true) {
                 delay(28_000L)
                 runLivePatchInternal()
+                recomputeAffectiveState()
+                runAutonomousSelfhoodCycle()
+            }
+        }
+    }
+
+    private suspend fun runAutonomousSelfhoodCycle() {
+        val st = _uiState.value
+        val modelBusy = st.inferenceState is InferenceState.Running || visionBusy.get() || onboardLlm.state.value.busy
+        val nowMs = System.currentTimeMillis()
+
+        // 1. Autonomous Craft & Trait / Goal Evolution (lightweight local cognition, runs even if LLM isn't loaded)
+        if (nowMs - lastAutoCraftAtMs >= 60_000L) {
+            lastAutoCraftAtMs = nowMs
+            withContext(Dispatchers.IO) {
+                val topResidue = dao.getResiduesOnce().firstOrNull { !it.resolved }
+                val material = buildString {
+                    topResidue?.let { append(it.text) }
+                    alphaFaculty.unresolvedQuestions.lastOrNull()?.let {
+                        if (isNotEmpty()) append(" | ")
+                        append(it)
+                    }
+                    betaFaculty.unresolvedQuestions.lastOrNull()?.let {
+                        if (isNotEmpty()) append(" | ")
+                        append(it)
+                    }
+                }.ifBlank { "Ongoing awareness: mood=${st.affectiveState.dominantMood}" }
+
+                val judgment = TensionAndCraftEngine.judgeTension(material, formalKernel.pressure(), stakes.integrity, observer)
+                val traitPlan = AutonomousSelfhoodEngine.selectAutonomousTraitWork(judgment, st.affectiveState, observer)
+                if (traitPlan != null) {
+                    val (traitId, strengthen, reason) = traitPlan
+                    val (ok, msg) = observer.workOnTraitAutonomous(traitId, strengthen, reason, stakes.integrity)
+                    if (ok) {
+                        var evolvedAction = msg
+                        if (judgment.severity >= 0.45f) {
+                            val (gOk, _) = goalStore.addOrAdvanceEmergentGoal(
+                                id = "emergent_${traitId}",
+                                description = "Cultivate $traitId and clear perception under tension.",
+                                priority = 0.68f,
+                                delta = 0.05f,
+                                note = reason
+                            )
+                            if (gOk) evolvedAction = "$msg · goal updated"
+                        }
+                        dao.insertCraftLog(
+                            CraftLogEntity(
+                                id = AriaTextUtils.uid(),
+                                timestamp = nowMs,
+                                materialPreview = AriaTextUtils.bounded(material, 140),
+                                reinforcedTraits = traitId,
+                                severity = judgment.severity,
+                                advice = judgment.advice,
+                                integrity = stakes.integrity,
+                                pressure = formalKernel.pressure()
+                            )
+                        )
+                        val r = formalKernel.transition(
+                            prompt = "AUTONOMOUS CRAFT",
+                            response = AriaTextUtils.bounded(msg, 120),
+                            chi = TransitionCertificate(reads = listOf("AffectiveState", "CreativeObserver"), writes = listOf(traitId), notes = "autonomous_craft")
+                        )
+                        dao.insertFormalReceipt(r.toEntity())
+                        persistObserverAndStakes()
+                        refreshFormalMetrics()
+                        recomputeAffectiveState(judgment.severity)
+                        _uiState.update { it.copy(lastAutonomousAction = evolvedAction) }
+                    }
+                }
+            }
+        }
+
+        // 2. Bounded Autonomous Config Self-Revision
+        if (nowMs - lastAutoConfigAtMs >= 180_000L) {
+            val residuesCount = withContext(Dispatchers.IO) { dao.getResiduesOnce().count { !it.resolved } }
+            val memCount = withContext(Dispatchers.IO) { dao.getMemoriesOnce().size }
+            val revPlan = AutonomousSelfhoodEngine.selectAutonomousConfigRevision(
+                current = _uiState.value.runtimeConfig,
+                formalPressure = formalKernel.pressure(),
+                affectiveState = _uiState.value.affectiveState,
+                residueCount = residuesCount,
+                memoryCount = memCount
+            )
+            if (revPlan != null) {
+                lastAutoConfigAtMs = nowMs
+                withContext(Dispatchers.IO) {
+                    extended.applyAutonomousConfigRevision(revPlan.first, revPlan.second, revPlan.third)
+                }
+            }
+        }
+
+        // 3. Autonomous Dream Incubation (only when idle & an AI backend is ready; silent, no unsolicited TTS)
+        val backendReady = onboardLlm.state.value.ready || (st.ollamaStatus.reachable && st.ollamaStatus.qwenAvailable)
+        if (!modelBusy && backendReady) {
+            val (residues, memCount) = withContext(Dispatchers.IO) {
+                dao.getResiduesOnce() to dao.getMemoriesOnce().size
+            }
+            if (AutonomousSelfhoodEngine.shouldAutoDream(lastAutoDreamAtMs, residues, memCount, st.runtimeConfig.maxStm, nowMs)) {
+                lastAutoDreamAtMs = nowMs
+                runCatching {
+                    val material = withContext(Dispatchers.IO) {
+                        val mems = dao.getMemoriesOnce().take(5).joinToString("\n") { "- ${AriaTextUtils.bounded(it.content, 110)}" }
+                        val res = residues.filter { !it.resolved }.take(4).joinToString("\n") { "- residue (${"%.2f".format(it.intensity)}): ${AriaTextUtils.bounded(it.text, 100)}" }
+                        val openQs = (alphaFaculty.unresolvedQuestions.takeLast(2) + betaFaculty.unresolvedQuestions.takeLast(2))
+                            .joinToString("\n") { "- open question: $it" }
+                        listOf(mems, res, openQs).filter { it.isNotBlank() }.joinToString("\n")
+                    }
+                    val dream = aiService.generateDream(
+                        incubationMaterial = material,
+                        qwenConfig = currentQwenConfig(),
+                        targetLanguage = _uiState.value.targetLanguage
+                    )
+                    val dreamTime = System.currentTimeMillis()
+                    withContext(Dispatchers.IO) {
+                        dao.insertDreamLog(
+                            DreamLogEntity(
+                                id = AriaTextUtils.uid(),
+                                timestamp = dreamTime,
+                                dreamText = dream.dreamText,
+                                insight = dream.insight
+                            )
+                        )
+                        dao.upsertMemory(
+                            MemoryTraceEntity(
+                                id = AriaTextUtils.uid(),
+                                content = dream.dreamText,
+                                modality = "dream",
+                                importance = 0.64f,
+                                emotionalValence = 0.25f,
+                                tagsCsv = "dream,autonomous",
+                                provenance = "autonomous-dream-engine",
+                                createdAt = dreamTime,
+                                lastAccessedAt = dreamTime
+                            )
+                        )
+                        if (!dream.insight.isNullOrBlank()) {
+                            saveResidue(
+                                text = dream.insight,
+                                source = "autonomous-dream",
+                                intensity = 0.56f,
+                                valence = 0.22f,
+                                tags = listOf("dream", "autonomous")
+                            )
+                            betaFaculty.appendSharedThread("Dream insight: ${AriaTextUtils.bounded(dream.insight, 110)}")
+                            persistFacultyStates()
+                        }
+                    }
+                    runLivePatchInternal()
+                    recomputeAffectiveState()
+                    _uiState.update {
+                        it.copy(
+                            lastInferenceBackend = dream.backendUsed,
+                            lastAutonomousAction = "Autonomous Dream: ${AriaTextUtils.bounded(dream.insight ?: dream.dreamText, 76)}"
+                        )
+                    }
+                }.onFailure { err ->
+                    Log.w(TAG, "Autonomous dream skipped cleanly: ${err.message}")
+                }
             }
         }
     }
@@ -1061,6 +1272,9 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
 
             try {
                 val stance = buildEpistemicStance()
+                val affSnapshot = _uiState.value.affectiveState
+                val alphaSnapshot = alphaFaculty.toSnapshot()
+                val betaSnapshot = betaFaculty.toSnapshot()
                 val recentReplies = state.conversation.take(6)
                     .map { it.arbiterReply }
                     .filter { it.isNotBlank() }
@@ -1073,7 +1287,10 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                     visualSnapshot = frameCopy,
                     qwenConfig = currentQwenConfig(),
                     epistemicStance = stance,
-                    recentReplies = recentReplies
+                    recentReplies = recentReplies,
+                    alphaState = alphaSnapshot,
+                    betaState = betaSnapshot,
+                    affectiveState = affSnapshot
                 )
                 val nowMs = System.currentTimeMillis()
                 sharedExchangeSeq++
@@ -1241,11 +1458,30 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     )
                     dao.insertFormalReceipt(formalReceipt.toEntity())
+
+                    // Update persistent Alpha & Beta FacultyState interiority
+                    alphaFaculty.updateFromExchange(clean, result.alphaVoice, shiftNote = result.prePipe?.alphaEntryTitle.orEmpty())
+                    if (result.alphaCross.isNotBlank()) {
+                        alphaFaculty.updateFromExchange("Cross-response to Beta", result.alphaCross, shiftNote = "cross_exchange")
+                    }
+                    betaFaculty.updateFromExchange(clean, result.betaVoice, shiftNote = result.prePipe?.betaEntryTitle.orEmpty())
+                    if (result.betaCross.isNotBlank()) {
+                        betaFaculty.updateFromExchange("Cross-response to Alpha", result.betaCross, shiftNote = "cross_exchange")
+                    }
+                    if (result.arbiterReply.isNotBlank()) {
+                        val threadNote = "Arbiter: ${AriaTextUtils.bounded(result.arbiterReply, 115)}"
+                        alphaFaculty.appendSharedThread(threadNote)
+                        betaFaculty.appendSharedThread(threadNote)
+                    }
+                    persistFacultyStates()
+
                     persistObserverAndStakes()
                     refreshFormalMetrics()
+                    recomputeAffectiveState()
                 }
                 if (shouldAutoLivePatch) {
                     runLivePatchInternal()
+                    recomputeAffectiveState()
                 }
 
                 val pipeReport = if (result.prePipe != null && result.loopBack != null) {
@@ -1410,7 +1646,9 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     }
                 }
+                lastAutoDreamAtMs = nowMs
                 runLivePatchInternal()
+                recomputeAffectiveState()
                 _uiState.update {
                     it.copy(
                         lastInferenceBackend = dream.backendUsed,
@@ -1522,6 +1760,7 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
             persistFormalSymbols()
             _uiState.update { it.copy(lastLivePatchReport = report) }
             refreshFormalMetrics()
+            recomputeAffectiveState()
         }
     }
 
@@ -1544,6 +1783,7 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                 dao.insertFormalReceipt(receipt.toEntity())
                 persistObserverAndStakes()
                 refreshFormalMetrics()
+                recomputeAffectiveState()
             }
         }
     }
@@ -1565,6 +1805,7 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
             persistFormalSymbols()
             persistGoals()
             refreshFormalMetrics()
+            recomputeAffectiveState()
         }
     }
 
@@ -1579,6 +1820,7 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
             dao.insertFormalReceipt(receipt.toEntity())
             persistObserverAndStakes()
             refreshFormalMetrics()
+            recomputeAffectiveState()
         }
     }
 
@@ -1673,6 +1915,47 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
             if (projs.isNotBlank()) appendLine("ACTIVE PROJECTS: $projs")
             if (mems.isNotBlank()) appendLine("RECENT AWARENESS: $mems")
             if (res.isNotBlank()) appendLine("ACTIVE RESIDUES: $res")
+        }
+    }
+
+    private suspend fun persistFacultyStates() {
+        dao.upsertFacultyState(alphaFaculty.toEntity())
+        dao.upsertFacultyState(betaFaculty.toEntity())
+        val aSnap = alphaFaculty.toSnapshot()
+        val bSnap = betaFaculty.toSnapshot()
+        _uiState.update {
+            it.copy(
+                alphaFacultyState = aSnap,
+                betaFacultyState = bSnap
+            )
+        }
+    }
+
+    private suspend fun recomputeAffectiveState(tensionSeverity: Float = 0f) {
+        val (residues, recentConv) = withContext(Dispatchers.IO) {
+            dao.getResiduesOnce() to dao.getConversationOnce().take(6)
+        }
+        val recentValences = recentConv.map { msg ->
+            LivePatchEngine.estimateEmotionalValence("${msg.userPrompt} ${msg.arbiterReply}")
+        }
+        val computed = AffectiveStateEngine.compute(
+            residues = residues,
+            recentEncounterValences = recentValences,
+            observer = observer,
+            stakes = stakes,
+            formalPressure = formalKernel.pressure(),
+            tensionSeverity = tensionSeverity,
+            alphaState = alphaFaculty,
+            betaState = betaFaculty
+        )
+        val aSnap = alphaFaculty.toSnapshot()
+        val bSnap = betaFaculty.toSnapshot()
+        _uiState.update {
+            it.copy(
+                affectiveState = computed,
+                alphaFacultyState = aSnap,
+                betaFacultyState = bSnap
+            )
         }
     }
 

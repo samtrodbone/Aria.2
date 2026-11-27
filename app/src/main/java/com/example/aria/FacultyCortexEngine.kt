@@ -71,7 +71,9 @@ data class PreLanguagePacket(
     val arbiterOratoryBrief: String,
     val detectedRegister: String,
     val formalPressure: Float,
-    val epistemicStance: String = ""
+    val epistemicStance: String = "",
+    val affectiveCue: String = "",
+    val facultyInnerCue: String = ""
 ) {
     fun toCompactLanguageBrief(): String = AriaTextUtils.bounded(
         buildString {
@@ -88,6 +90,12 @@ data class PreLanguagePacket(
         if (epistemicStance.isNotBlank()) {
             appendLine("AGENT EPISTEMIC STANCE: $epistemicStance")
         }
+        if (affectiveCue.isNotBlank()) {
+            appendLine("LIVING AFFECTIVE REGISTER: $affectiveCue")
+        }
+        if (facultyInnerCue.isNotBlank()) {
+            appendLine("FACULTY CONTINUITY: $facultyInnerCue")
+        }
         appendLine("ALPHA (Technical & Language Manuals · $alphaEntryTitle): $alphaStructuralBrief")
         appendLine("BETA (Classic & Modern Literature · $betaEntryTitle): $betaLiteraryBrief")
         appendLine("ARBITER (Speaker Notes & Rhetoric · $arbiterEntryTitle | Register: $detectedRegister): $arbiterOratoryBrief")
@@ -97,7 +105,12 @@ data class PreLanguagePacket(
     fun toOnboardSystemHints(): String = AriaTextUtils.bounded(
         buildString {
             if (epistemicStance.isNotBlank()) {
-                append("Stance: ${AriaTextUtils.bounded(epistemicStance, 140)}")
+                append("Stance: ${AriaTextUtils.bounded(epistemicStance, 130)}")
+                if (affectiveCue.isNotBlank()) {
+                    append("; Feel: ${AriaTextUtils.bounded(affectiveCue, 65)}")
+                }
+            } else if (affectiveCue.isNotBlank()) {
+                append("Feel: ${AriaTextUtils.bounded(affectiveCue, 140)}")
             } else {
                 append("Tone: ${detectedRegister.substringAfter("/").trim().lowercase()}")
             }
@@ -499,6 +512,43 @@ object FacultyCortexEngine {
         return custom + builtIn
     }
 
+    fun distillEpistemicInteriority(
+        epistemicStance: String,
+        affectiveState: AffectiveState? = null,
+        alphaState: FacultyStateSnapshot? = null,
+        betaState: FacultyStateSnapshot? = null,
+        isDirectQuestion: Boolean = false
+    ): String {
+        val moodTone = affectiveState?.toOnboardRegister()?.takeIf { it.isNotBlank() }
+        val curiosity = epistemicStance.split(";")
+            .map { it.trim() }
+            .firstOrNull { it.startsWith("curiosity=", ignoreCase = true) }
+            ?.substringAfter("=")
+            ?.trim()
+            ?.takeIf {
+                it.isNotBlank() &&
+                    !detectInstructionLeak(it) &&
+                    !detectProcessMeta(it) &&
+                    !detectPuppetSlop(it)
+            }
+        val topFocus = (alphaState?.currentFocus?.firstOrNull() ?: betaState?.currentFocus?.firstOrNull())
+            ?.takeIf { it.isNotBlank() && !detectProcessMeta(it) }
+
+        val distilled = buildString {
+            if (moodTone != null) append("Carrying a $moodTone tone")
+            val subject = curiosity ?: topFocus
+            if (!isDirectQuestion && subject != null) {
+                if (isNotEmpty()) append(", ")
+                append("curious about $subject")
+            }
+        }.trim()
+
+        return AriaTextUtils.bounded(
+            distilled.replace("=>", " "),
+            160
+        )
+    }
+
     /**
      * Stage 1: Pre-Language Tri-Faculty Pipe.
      * Executes BEFORE Language (LLM) invocation, matching raw input + kernel context against
@@ -510,7 +560,9 @@ object FacultyCortexEngine {
         formalPressure: Float,
         customEntries: List<CorpusEntry> = emptyList(),
         modeLabel: String = "Encounter",
-        epistemicStance: String = ""
+        epistemicStance: String = "",
+        affectiveCue: String = "",
+        facultyInnerCue: String = ""
     ): PreLanguagePacket {
         val combinedTokens = AriaTextUtils.tokens("$userInput $modeLabel").toSet()
         val low = userInput.lowercase()
@@ -546,7 +598,8 @@ object FacultyCortexEngine {
                 .any { it in low } -> "Causal/Formal inquiry"
             else -> "Structural observation"
         }
-        val affectiveCue = when {
+        val affectiveTag = when {
+            affectiveCue.isNotBlank() -> AriaTextUtils.bounded(affectiveCue, 64)
             listOf("error", "fail", "broken", "hurt", "fear", "risk", "wrong")
                 .any { it in low } -> "Urgent-honest register"
             listOf("poem", "dream", "beauty", "music", "light", "wonder", "art", "love")
@@ -555,7 +608,7 @@ object FacultyCortexEngine {
         }
 
         val alphaBrief = "$technicalCue · $pressureTag · Apply '${AriaTextUtils.bounded(alphaEntry.content, 110)}'"
-        val betaBrief = "$affectiveCue · Lens '${AriaTextUtils.bounded(betaEntry.content, 105)}'"
+        val betaBrief = "$affectiveTag · Lens '${AriaTextUtils.bounded(betaEntry.content, 105)}'"
         val arbiterBrief = "Delivery '${AriaTextUtils.bounded(arbiterEntry.content, 105)}'"
 
         return PreLanguagePacket(
@@ -566,9 +619,11 @@ object FacultyCortexEngine {
             betaLiteraryBrief = betaBrief,
             arbiterEntryTitle = arbiterEntry.title,
             arbiterOratoryBrief = arbiterBrief,
-            detectedRegister = "$technicalCue / $affectiveCue",
+            detectedRegister = "$technicalCue / $affectiveTag",
             formalPressure = formalPressure,
-            epistemicStance = epistemicStance
+            epistemicStance = epistemicStance,
+            affectiveCue = affectiveCue,
+            facultyInnerCue = facultyInnerCue
         )
     }
 

@@ -280,3 +280,18 @@ data class BookReadingSessionEntity(
     val updatedAt: Long
 )
 
+@Entity(tableName = "faculty_states")
+data class FacultyStateEntity(
+    @PrimaryKey val facultyId: String,
+    val role: String,
+    val currentFocusJson: String,
+    val recentThoughtsJson: String,
+    val unresolvedQuestionsJson: String,
+    val sharedThreadJson: String,
+    val lastShift: String,
+    val lastEncounter: String,
+    val lastResponse: String,
+    val revision: Int,
+    val updatedAt: Long
+)
+

@@ -41,6 +41,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -57,8 +58,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.aria.AriaIdentityCore
 import com.example.data.ConversationMessageEntity
@@ -343,6 +347,8 @@ fun MindScreen(
                             }
                         }
                     }
+
+                    EpistemicPulseCard(uiState = uiState)
 
                     LazyColumn(
                         modifier = Modifier.weight(1f),
@@ -829,3 +835,215 @@ private fun BicameralMessageCard(msg: ConversationMessageEntity) {
         }
     }
 }
+
+@Composable
+private fun EpistemicPulseCard(uiState: AriaUiState) {
+    var expanded by remember { mutableStateOf(false) }
+    val aff = uiState.affectiveState
+    val alpha = uiState.alphaFacultyState
+    val beta = uiState.betaFacultyState
+
+    val moodColor = when (aff.dominantMood) {
+        "Watchful Tension" -> ConscienceCoral
+        "Quiet Melancholy" -> DreamViolet
+        "Luminous Wonder" -> AlphaCyan
+        "Restless Inquiry" -> BetaAmber
+        "Reflective Warmth" -> ArbiterEmerald
+        else -> ArbiterEmerald
+    }
+    val topFoci = (alpha.currentFocus.take(2) + beta.currentFocus.take(2)).distinct().take(3)
+    val openQCount = alpha.unresolvedQuestions.size + beta.unresolvedQuestions.size
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+        border = BorderStroke(1.dp, moodColor.copy(alpha = 0.45f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("epistemic_pulse_strip")
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .clickable { expanded = !expanded },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = moodColor.copy(alpha = 0.16f),
+                    border = BorderStroke(1.dp, moodColor.copy(alpha = 0.4f))
+                ) {
+                    Text(
+                        text = aff.dominantMood.uppercase(),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = moodColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+                Text(
+                    text = buildString {
+                        append("W:${(aff.wonder * 100).toInt()}% V:${(aff.vigilance * 100).toInt()}%")
+                        if (topFoci.isNotEmpty()) append(" · ${topFoci.joinToString(", ")}")
+                        if (openQCount > 0) append(" · ?$openQCount")
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(
+                    onClick = { expanded = !expanded },
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("epistemic_pulse_toggle")
+                ) {
+                    Icon(
+                        imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                        contentDescription = if (expanded) "Collapse epistemic interiority" else "Expand epistemic interiority",
+                        tint = moodColor
+                    )
+                }
+            }
+
+            AnimatedVisibility(visible = expanded) {
+                Column(
+                    modifier = Modifier.padding(bottom = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = aff.narrativeCue,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        AffectiveMiniMeter("Wonder", aff.wonder, AlphaCyan, Modifier.weight(1f))
+                        AffectiveMiniMeter("Warmth", aff.warmth, ArbiterEmerald, Modifier.weight(1f))
+                        AffectiveMiniMeter("Vigilance", aff.vigilance, BetaAmber, Modifier.weight(1f))
+                        AffectiveMiniMeter("Tension", aff.epistemicTension, ConscienceCoral, Modifier.weight(1f))
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FacultyInteriorCard(
+                            title = "ALPHA (Rev ${alpha.revision})",
+                            focus = alpha.currentFocus.take(4),
+                            unresolved = alpha.unresolvedQuestions.lastOrNull(),
+                            accent = AlphaCyan,
+                            modifier = Modifier.weight(1f)
+                        )
+                        FacultyInteriorCard(
+                            title = "BETA (Rev ${beta.revision})",
+                            focus = beta.currentFocus.take(4),
+                            unresolved = beta.unresolvedQuestions.lastOrNull(),
+                            accent = BetaAmber,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    val latestThread = alpha.sharedThread.lastOrNull() ?: beta.sharedThread.lastOrNull()
+                    if (!latestThread.isNullOrBlank()) {
+                        Text(
+                            text = "Shared Thread: $latestThread",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    uiState.lastAutonomousAction?.let { autoNote ->
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = DreamViolet.copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, DreamViolet.copy(alpha = 0.35f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "Self-Evolution: $autoNote",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = DreamViolet,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AffectiveMiniMeter(
+    label: String,
+    value: Float,
+    color: Color,
+    modifier: Modifier = Modifier
+) {
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("${(value * 100).toInt()}%", style = MaterialTheme.typography.labelSmall, color = color)
+        }
+        LinearProgressIndicator(
+            progress = { value.coerceIn(0f, 1f) },
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(4.dp)
+                .clip(RoundedCornerShape(2.dp)),
+            color = color,
+            trackColor = color.copy(alpha = 0.16f)
+        )
+    }
+}
+
+@Composable
+private fun FacultyInteriorCard(
+    title: String,
+    focus: List<String>,
+    unresolved: String?,
+    accent: Color,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = accent.copy(alpha = 0.08f),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.25f)),
+        modifier = modifier
+    ) {
+        Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(title, style = MaterialTheme.typography.labelSmall, color = accent)
+            Text(
+                text = if (focus.isEmpty()) "Focus: forming" else focus.joinToString(" · "),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (!unresolved.isNullOrBlank()) {
+                Text(
+                    text = "? $unresolved",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+

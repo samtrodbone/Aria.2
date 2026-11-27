@@ -8,8 +8,10 @@ import com.example.ai.OnboardLlmState
 import com.example.ai.QwenProtocol
 import com.example.ai.RecognizedObjectItem
 import com.example.ai.StochasticSwarmResult
+import com.example.aria.AffectiveState
 import com.example.aria.CorpusEntry
 import com.example.aria.FacultyCortexSettings
+import com.example.aria.FacultyStateSnapshot
 import com.example.aria.HarnessRunReport
 import com.example.aria.LivePatchCycleReport
 import com.example.aria.LoopBackEvaluation
@@ -194,5 +196,11 @@ data class AriaUiState(
     val ollamaStatus: OllamaStatus = OllamaStatus(),
     val isCheckingOllama: Boolean = false,
     val onboardLlm: OnboardLlmState = OnboardLlmState(),
-    val lastInferenceBackend: String = "Standby"
+    val lastInferenceBackend: String = "Standby",
+
+    // Emergent Epistemic Interiority & Autonomous Selfhood (ARIA v3.2)
+    val alphaFacultyState: FacultyStateSnapshot = FacultyStateSnapshot("alpha", "structural / analytic / causal"),
+    val betaFacultyState: FacultyStateSnapshot = FacultyStateSnapshot("beta", "associative / poetic / aesthetic"),
+    val affectiveState: AffectiveState = AffectiveState(),
+    val lastAutonomousAction: String? = null
 )

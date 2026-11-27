@@ -205,5 +205,14 @@ interface AriaDao {
 
     @Query("SELECT * FROM projects ORDER BY lastTouched DESC")
     suspend fun getProjectsOnce(): List<ProjectEntity>
+
+    @Query("SELECT * FROM faculty_states ORDER BY facultyId ASC")
+    fun observeFacultyStates(): Flow<List<FacultyStateEntity>>
+
+    @Query("SELECT * FROM faculty_states ORDER BY facultyId ASC")
+    suspend fun getFacultyStatesOnce(): List<FacultyStateEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertFacultyState(item: FacultyStateEntity)
 }
 

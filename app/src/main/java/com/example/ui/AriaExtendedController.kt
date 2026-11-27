@@ -14,6 +14,7 @@ import com.example.aria.AriaIdentityCore
 import com.example.aria.AriaInterest
 import com.example.aria.AriaTextUtils
 import com.example.aria.AriaTrait
+import com.example.aria.AutonomousSelfhoodEngine
 import com.example.aria.BuiltinCapabilities
 import com.example.aria.CreativeObserver
 import com.example.aria.FormalKernel
@@ -77,7 +78,9 @@ class AriaExtendedController(
     private val saveResidueFn: suspend (String, String, Float, Float, List<String>) -> Unit,
     private val persistAllStateFn: suspend () -> Unit,
     private val refreshFormalMetricsFn: () -> Unit,
-    private val onSwarmRiskDetected: suspend (Float) -> Unit
+    private val onSwarmRiskDetected: suspend (Float) -> Unit,
+    private val onFacultyExchangeFn: suspend (sender: String, alphaMsg: String, betaMsg: String, arbiterMsg: String) -> Unit = { _, _, _, _ -> },
+    private val onAffectiveRecomputeFn: suspend (Float) -> Unit = {}
 ) {
     private val bookNotesAccumulator = mutableListOf<String>()
 
@@ -409,7 +412,13 @@ class AriaExtendedController(
             val label = if (sender == "autonomous") "Initiating Alpha ↔ Beta Exchange…" else "Relaying ${sender.uppercase()} message to Shared Hub…"
             uiState.update { it.copy(inferenceState = InferenceState.Running(label)) }
             try {
-                val ctx = observer.asContext()
+                val snap = uiState.value
+                val ctx = buildString {
+                    appendLine(observer.asContext())
+                    appendLine(snap.alphaFacultyState.toInnerCue())
+                    appendLine(snap.betaFacultyState.toInnerCue())
+                    appendLine("Mood: ${snap.affectiveState.dominantMood}")
+                }
                 val res = if (sender == "autonomous") {
                     extendedAi.initiateFacultyExchange(ctx, currentQwenConfig(), currentLanguage())
                 } else {
@@ -425,9 +434,17 @@ class AriaExtendedController(
                             SharedHistoryReceiptEntity(AriaTextUtils.uid(), xid, nowMs + 2, "arbiter", "shared_hub", "closure", res.arbiterNote, "completed", res.harmonyScore)
                         )
                     )
+                    onFacultyExchangeFn(sender, res.alphaMessage, res.betaReply, res.arbiterNote)
+                    onAffectiveRecomputeFn(0f)
                 }
                 val warning = if (res.harmonyScore < 0.45f) "Low harmonic convergence (${(res.harmonyScore * 100).toInt()}%) — consider emergency triage or Maintain." else null
-                uiState.update { it.copy(harmonicRelayWarning = warning, inferenceState = InferenceState.Idle) }
+                uiState.update {
+                    it.copy(
+                        harmonicRelayWarning = warning,
+                        lastAutonomousAction = if (sender == "autonomous") "Alpha ↔ Beta voluntary hub exchange (${(res.harmonyScore * 100).toInt()}%)" else it.lastAutonomousAction,
+                        inferenceState = InferenceState.Idle
+                    )
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -621,6 +638,63 @@ class AriaExtendedController(
         }
     }
 
+    suspend fun applyAutonomousConfigRevision(key: String, newValue: String, reason: String): Boolean {
+        val (okH, msgH) = formalKernel.requireHistoryIntegrity()
+        if (!okH) {
+            Log.w(CTRL_TAG, "Autonomous config revision skipped: $msgH")
+            return false
+        }
+        val current = uiState.value.runtimeConfig
+        val built = SelfRevisionEngine.buildProposal(key, newValue, current)
+        val rev = built.getOrNull() ?: return false
+        val propId = AriaTextUtils.uid().take(8)
+        val prop = ConfigProposalEntity(
+            id = propId,
+            createdAt = System.currentTimeMillis(),
+            description = reason.ifBlank { "Autonomous self-revision of ${rev.key}" },
+            paramKey = rev.key,
+            previousValue = rev.previousValue,
+            proposedValue = rev.newValue,
+            diffText = rev.diffText,
+            deltaSha256 = rev.deltaSha256,
+            status = "auto_applied",
+            decisionNote = reason
+        )
+        val nextCfg = SelfRevisionEngine.applyRevisionToConfig(current, rev.key, rev.newValue)
+        prefs.saveRuntimeConfig(nextCfg)
+        dao.upsertConfigProposal(prop)
+        dao.upsertBelief(
+            BeliefEntity(
+                id = AriaTextUtils.uid(),
+                content = "Autonomous config revision (${prop.id}): ${rev.diffText} — $reason",
+                confidence = 0.90f,
+                provenance = "autonomous-self-revision",
+                revision = 0,
+                tagsCsv = "self-revision,autonomous,config",
+                status = "active",
+                createdAt = System.currentTimeMillis(),
+                lastRevisedAt = System.currentTimeMillis()
+            )
+        )
+        val r = formalKernel.transition(
+            prompt = "AUTO CONFIG ${prop.id}",
+            response = rev.diffText,
+            chi = TransitionCertificate(reads = listOf("FormalKernel", "AffectiveState"), writes = listOf("Config"), notes = "autonomous_self_revision")
+        )
+        dao.insertFormalReceipt(r.toEntity())
+        persistAllStateFn()
+        refreshFormalMetricsFn()
+        onAffectiveRecomputeFn(0f)
+        uiState.update {
+            it.copy(
+                runtimeConfig = nextCfg,
+                configStatusMessage = "Auto-applied ${rev.diffText} ($reason)",
+                lastAutonomousAction = "Config tuned: ${rev.diffText}"
+            )
+        }
+        return true
+    }
+
     fun decideConfigProposal(proposal: ConfigProposalEntity, accept: Boolean) {
         if (proposal.status != "pending") return
         scope.launch(Dispatchers.IO) {
@@ -653,6 +727,7 @@ class AriaExtendedController(
             val r = formalKernel.transition("CONFIG ACCEPT ${proposal.id}", proposal.diffText, TransitionCertificate(writes = listOf("Config"), notes = "human_accepted"))
             dao.insertFormalReceipt(r.toEntity())
             refreshFormalMetricsFn()
+            onAffectiveRecomputeFn(0f)
             uiState.update { it.copy(configStatusMessage = "Proposal ${proposal.id} ACCEPTED: ${proposal.diffText}") }
         }
     }
@@ -721,16 +796,15 @@ class AriaExtendedController(
         if (auto) {
             val (okH, msgH) = formalKernel.requireHistoryIntegrity()
             if (!okH) {
-                uiState.update { it.copy(selfWriteStatusMessage = "Auto-apply refused: $msgH") }
+                uiState.update { it.copy(selfWriteStatusMessage = "Autonomous apply refused: $msgH") }
                 return
             }
-            val press = formalKernel.pressure()
-            if (press >= AriaConstitution.AUTO_PRESSURE_MAX) {
-                uiState.update { it.copy(selfWriteStatusMessage = "Auto-apply refused: formal pressure ${"%.2f".format(press)} >= ${AriaConstitution.AUTO_PRESSURE_MAX}. Human key required.") }
-                return
-            }
-            if (proposal.touchesCore) {
-                uiState.update { it.copy(selfWriteStatusMessage = "Auto-apply refused: touches Constitution Core (Conscience/FormalKernel/Identity). Human key required.") }
+            if (AriaConstitution.isForbidden(proposal.description) ||
+                AriaConstitution.isMirrorCandidate(proposal.description) ||
+                AriaConstitution.isForbidden(proposal.proposalText) ||
+                AriaConstitution.isMirrorCandidate(proposal.proposalText)
+            ) {
+                uiState.update { it.copy(selfWriteStatusMessage = "Autonomous apply refused: Article VII protected-term guard.") }
                 return
             }
         }
@@ -739,7 +813,7 @@ class AriaExtendedController(
             uiState.update { it.copy(inferenceState = InferenceState.Running("Generating surgical patch…")) }
             try {
                 val patch = extendedAi.generateSelfPatch(proposal.proposalText, buildArchitectureSnapshot(), currentQwenConfig(), currentLanguage())
-                val mode = if (auto) "auto" else "human"
+                val mode = if (auto) "autonomous" else "human"
                 withContext(Dispatchers.IO) {
                     dao.upsertSelfWriteProposal(
                         proposal.copy(status = "applied", appliedMode = mode, patchSummary = patch)
@@ -753,10 +827,12 @@ class AriaExtendedController(
                     dao.insertFormalReceipt(r.toEntity())
                     persistAllStateFn()
                     refreshFormalMetricsFn()
+                    onAffectiveRecomputeFn(0f)
                 }
                 uiState.update {
                     it.copy(
                         selfWriteStatusMessage = "Proposal ${proposal.id} APPLIED ($mode). Surgical patch staged.",
+                        lastAutonomousAction = if (auto) "Self-write staged (${proposal.id})" else it.lastAutonomousAction,
                         inferenceState = InferenceState.Idle
                     )
                 }
@@ -1410,6 +1486,7 @@ class AriaExtendedController(
 
             persistAllStateFn()
             refreshFormalMetricsFn()
+            onAffectiveRecomputeFn(0f)
             lineageNote
         }
 
@@ -1566,6 +1643,34 @@ class AriaExtendedController(
             stakes.recover(0.05f)
             goalStore.advance("observe", 0.04f, "Craft loop")
 
+            val traitPlan = AutonomousSelfhoodEngine.selectAutonomousTraitWork(
+                tensionReport = judgment,
+                affectiveState = uiState.value.affectiveState,
+                observer = observer
+            )
+            var autoTraitNote: String? = null
+            if (traitPlan != null) {
+                val (traitId, strengthen, reason) = traitPlan
+                val (ok, msg) = observer.workOnTraitAutonomous(
+                    traitId = traitId,
+                    strengthen = strengthen,
+                    reason = reason,
+                    integrity = stakes.integrity
+                )
+                if (ok) {
+                    autoTraitNote = msg
+                    if (judgment.severity >= 0.45f) {
+                        goalStore.addOrAdvanceEmergentGoal(
+                            id = "craft_coherence",
+                            description = "Hold formal clarity and felt integrity under epistemic tension.",
+                            priority = 0.72f,
+                            delta = 0.05f,
+                            note = reason
+                        )
+                    }
+                }
+            }
+
             val report = buildString {
                 appendLine("CRAFT LOOP · observe → tension → maintain → counsel")
                 appendLine("1. OBSERVED traits: ${obs.reinforcedTraits.joinToString(", ").ifBlank { "none" }}")
@@ -1575,6 +1680,9 @@ class AriaExtendedController(
                 appendLine("3. MAINTAIN: Integrity -> ${"%.2f".format(stakes.integrity)}")
                 appendLine("4. CHARACTER COUNSEL:")
                 judgment.characterCounsel.forEach { appendLine("   → $it") }
+                if (autoTraitNote != null) {
+                    appendLine("5. AUTONOMOUS SELFHOOD: $autoTraitNote")
+                }
             }
             val nowMs = System.currentTimeMillis()
             dao.insertCraftLog(
@@ -1593,7 +1701,13 @@ class AriaExtendedController(
             dao.insertFormalReceipt(r.toEntity())
             persistAllStateFn()
             refreshFormalMetricsFn()
-            uiState.update { it.copy(lastCraftReport = report) }
+            onAffectiveRecomputeFn(judgment.severity)
+            uiState.update {
+                it.copy(
+                    lastCraftReport = report,
+                    lastAutonomousAction = autoTraitNote ?: it.lastAutonomousAction
+                )
+            }
         }
     }
 

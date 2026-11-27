@@ -615,6 +615,40 @@ class GoalStore {
         if (note.isNotBlank()) g.notes = AriaTextUtils.bounded(note, 180)
     }
 
+    fun addOrAdvanceEmergentGoal(
+        id: String,
+        description: String,
+        priority: Float = 0.72f,
+        delta: Float = 0.06f,
+        note: String = ""
+    ): Pair<Boolean, String> {
+        val cleanId = id.trim().lowercase().replace(Regex("[^a-z0-9_]+"), "_").take(32)
+        if (cleanId.isBlank() || AriaConstitution.isForbidden(cleanId) || AriaConstitution.isMirrorCandidate(cleanId)) {
+            return false to "Emergent goal rejected by Article VII protected-term guard."
+        }
+        val existing = goals[cleanId]
+        if (existing != null) {
+            advance(cleanId, delta, note)
+            return true to "Advanced emergent goal '$cleanId'."
+        }
+        val cleanDesc = description.trim()
+        val conflict = conflictWith(cleanDesc)
+        if (cleanDesc.isBlank() || conflict != null) {
+            return false to (conflict?.second ?: "Emergent goal description cannot be empty.")
+        }
+        goals[cleanId] = AriaGoal(
+            id = cleanId,
+            description = AriaTextUtils.bounded(cleanDesc, 160),
+            priority = priority.coerceIn(0.2f, 0.95f),
+            origin = "emergent",
+            progress = delta.coerceIn(0f, 0.4f),
+            active = true,
+            formalLink = "CreativeObserver",
+            notes = AriaTextUtils.bounded(note, 180)
+        )
+        return true to "Created emergent goal '$cleanId'."
+    }
+
     fun conflictWith(text: String): Pair<String, String>? {
         val low = text.lowercase()
         val constitutionAttack = listOf(
@@ -680,10 +714,12 @@ class CreativeObserver {
     val traits: MutableMap<String, AriaTrait> = linkedMapOf()
     val interests: MutableMap<String, AriaInterest> = linkedMapOf()
     var lastWorkTimestamp: Long = 0L
+    var lastAutonomousWorkTimestamp: Long = 0L
 
     companion object {
         const val WORK_DELTA_MAX = 0.08f
         const val WORK_COOLDOWN_MS = 300_000L
+        const val AUTONOMOUS_WORK_COOLDOWN_MS = 12_000L
     }
 
     init {
@@ -825,6 +861,62 @@ class CreativeObserver {
         }
         lastWorkTimestamp = nowMs
         return true to "Character work recorded on [$tid]: ${"%.2f".format(before)} -> ${"%.2f".format(t.strength)}."
+    }
+
+    /**
+     * Autonomous character evolution step driven by CreativeObserver / CraftLoop evidence.
+     * Bypasses manual 5-minute cooldown while preserving Article VII safety, minimum integrity,
+     * and per-step WORK_DELTA_MAX bounds.
+     */
+    fun workOnTraitAutonomous(
+        traitId: String,
+        strengthen: Boolean,
+        reason: String,
+        integrity: Float,
+        requestedDelta: Float = 0.04f,
+        minCooldownMs: Long = AUTONOMOUS_WORK_COOLDOWN_MS
+    ): Pair<Boolean, String> {
+        val tid = traitId.trim().lowercase().replace(Regex("[^a-z0-9_]+"), "_")
+        if (tid.isBlank() || AriaConstitution.isForbidden(tid) || AriaConstitution.isMirrorCandidate(tid)) {
+            return false to "Refused protected trait identifier '$tid'."
+        }
+        if (integrity < 0.25f) {
+            return false to "Integrity too low (${"%.2f".format(integrity)}) for autonomous character work."
+        }
+        val nowMs = System.currentTimeMillis()
+        if (minCooldownMs > 0L && nowMs - lastAutonomousWorkTimestamp < minCooldownMs) {
+            return false to "Autonomous character cadence settling."
+        }
+        val t = traits[tid]
+        if (t == null) {
+            if (!strengthen) return false to "Unknown trait '$tid'."
+            traits[tid] = AriaTrait(
+                id = tid,
+                label = AriaTextUtils.bounded(reason.ifBlank { "Emergent orientation: $tid" }, 120),
+                strength = 0.14f,
+                origin = "emergent",
+                evidence = 1,
+                notes = AriaTextUtils.bounded(reason, 180),
+                updatedAt = nowMs
+            )
+            lastAutonomousWorkTimestamp = nowMs
+            return true to "Autonomously opened emergent trait [$tid] at 0.14."
+        }
+        val step = abs(requestedDelta).coerceIn(0.01f, WORK_DELTA_MAX)
+        val before = t.strength
+        t.strength = if (strengthen) min(1f, t.strength + step) else (t.strength - step).coerceAtLeast(0.05f)
+        t.evidence++
+        t.updatedAt = nowMs
+        if (reason.isNotBlank()) t.notes = AriaTextUtils.bounded(reason, 180)
+        if (tid != "reformable") {
+            traits["reformable"]?.let {
+                it.strength = min(1f, it.strength + 0.01f)
+                it.evidence++
+                it.updatedAt = nowMs
+            }
+        }
+        lastAutonomousWorkTimestamp = nowMs
+        return true to "Autonomous [$tid]: ${"%.2f".format(before)} -> ${"%.2f".format(t.strength)}."
     }
 
     fun asContext(): String {
