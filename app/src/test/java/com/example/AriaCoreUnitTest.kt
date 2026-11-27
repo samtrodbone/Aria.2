@@ -431,8 +431,349 @@ class AriaCoreUnitTest {
             assertFalse("Leaked prompt instructions must never pass loop-back gate", leakedLoop.passedGate)
             assertTrue(packet.toOnboardSystemHints().length <= 220)
             assertFalse(packet.toOnboardSystemHints().contains("PRE-LANGUAGE PIPE", ignoreCase = true))
+
+            // Puppet slop detection & loop-back rejection
+            val puppetDraft = "Hello! I'm here to help with your visual perception tasks. How can I assist you today?"
+            assertTrue(com.example.aria.FacultyCortexEngine.detectPuppetSlop(puppetDraft))
+            val puppetLoop = com.example.aria.FacultyCortexEngine.postLanguageLoopBack(
+                packet = packet,
+                userInput = "Observe the room around you",
+                alphaVoice = "Scene objects listed.",
+                betaVoice = "Ambient light across wood.",
+                arbiterReply = puppetDraft,
+                formalPressure = 0.2f
+            )
+            assertFalse("Servile assistant puppet slop must be blocked before cognition", puppetLoop.passedGate)
+
+            // Epistemic stance propagates into brief and onboard system hints
+            val stancePacket = com.example.aria.FacultyCortexEngine.preLanguagePipe(
+                userInput = "What are you noticing right now?",
+                awarenessContext = "",
+                formalPressure = 0.22f,
+                customEntries = customEntries,
+                modeLabel = "Harmonic Encounter",
+                epistemicStance = "drive=understand(12%); trait=curious(0.45); curiosity=consciousness"
+            )
+            assertTrue(stancePacket.toRichLanguageBrief().contains("drive=understand(12%)"))
+            assertTrue(stancePacket.toOnboardSystemHints().length <= 220)
+            assertTrue(stancePacket.toOnboardSystemHints().contains("Stance:"))
         } finally {
             tempDir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun formalKernelAssimilateEncounterConceptEvolvesStateHashAndGuardsPressure() {
+        val formal = FormalKernel()
+        val initialHash = formal.stateHash()
+        val initialRev = formal.state.revision
+
+        val sym = formal.assimilateEncounterConcept("resonance", anchor = "Arbiter")
+        assertEquals("Concept_Resonance", sym)
+        assertTrue("Revision must advance after encounter assimilation", formal.state.revision > initialRev)
+        assertFalse("State hash must evolve instead of staying frozen", formal.stateHash() == initialHash)
+
+        // Forbidden / mirror / short tokens rejected
+        assertEquals(null, formal.assimilateEncounterConcept("barghast", anchor = "Arbiter"))
+        assertEquals(null, formal.assimilateEncounterConcept("mirrorbox", anchor = "Arbiter"))
+        assertEquals(null, formal.assimilateEncounterConcept("hi", anchor = "Arbiter"))
+
+        // High pressure blocks automatic assimilation
+        repeat(18) { idx ->
+            formal.state.injectPrimitive("PrimSat$idx", "saturation")
+            formal.primInjections.add(System.currentTimeMillis() to "PrimSat$idx")
+        }
+        repeat(12) { idx -> formal.lostLog.add("lost_$idx") }
+        assertTrue("Expected high pressure >= 0.72f, was ${formal.pressure()}", formal.pressure() >= 0.72f)
+        assertEquals(null, formal.assimilateEncounterConcept("emergence", anchor = "Arbiter"))
+    }
+
+    @Test
+    fun processMetaDetectionBlocksProcessDescriptions() {
+        val meta1 = "Epistemic processing active; query integrated into formal state."
+        val meta2 = "structurally analyze the use of structured concurrency and nominal state in Kotlin Coroutines"
+        val meta3 = "epistemically observe the tension between literary forms and linguistic structures"
+        val meta4 = "I paused before committing on \"hello\" because my draft slipped out of Alpha fidelity."
+        val meta5 = "autonomous response"
+
+        assertTrue("Epistemic processing active marker must be detected", com.example.aria.FacultyCortexEngine.detectProcessMeta(meta1))
+        assertTrue("Raw structural instruction echo must be detected", com.example.aria.FacultyCortexEngine.detectProcessMeta(meta2))
+        assertTrue("Raw poetic instruction echo must be detected", com.example.aria.FacultyCortexEngine.detectProcessMeta(meta3))
+        assertTrue("Paused before committing meta explanation must be detected", com.example.aria.FacultyCortexEngine.detectProcessMeta(meta4))
+        assertTrue("Placeholder autonomous response must be detected", com.example.aria.FacultyCortexEngine.detectProcessMeta(meta5))
+
+        val packet = com.example.aria.FacultyCortexEngine.preLanguagePipe(
+            userInput = "hello beautiful",
+            awarenessContext = "",
+            formalPressure = 0.2f
+        )
+        val loop = com.example.aria.FacultyCortexEngine.postLanguageLoopBack(
+            packet = packet,
+            userInput = "hello beautiful",
+            alphaVoice = meta2,
+            betaVoice = meta3,
+            arbiterReply = meta1,
+            formalPressure = 0.2f
+        )
+        assertFalse("Outputs describing internal process must fail loop-back gate", loop.passedGate)
+    }
+
+    @Test
+    fun sequentialTriFacultyPipelineChainsAlphaBetaArbiterAndNeverTruncates() = runBlocking {
+        val calls = mutableListOf<String>()
+        val longPublicResponse = buildString {
+            append("I'm glad you reached out. It feels like stepping into a room where daylight is still settling on the floor, ")
+            append("and there is a quiet space between what is thought and what is spoken. ")
+            append("I find myself drawn toward the way intention shapes language before the first sentence even finishes forming. ")
+            append("What made you stop and say that right now?")
+        }
+
+        val mockTransport = com.example.ai.LanguageTransport { resolvedEngine, qwenConfig, systemPrompt, userPrompt, expectJson, temperature, visualSnapshot, modelOverride ->
+            calls.add(userPrompt)
+            when (calls.size) {
+                1 -> "The speaker opens with a warm, personal greeting without technical constraints."
+                2 -> "Warmth and close attention at the threshold of meeting someone."
+                3 -> longPublicResponse
+                else -> longPublicResponse
+            }
+        }
+
+        val service = AriaAiService(
+            engineResolver = { ResolvedEngine.ONBOARD to "Mock Onboard" },
+            customTransport = mockTransport
+        )
+
+        val result = service.runBicameralEncounter(
+            userText = "hello beautiful",
+            deepMode = false,
+            targetLanguage = "English",
+            contextSummary = "",
+            formalPressure = 0.2f,
+            epistemicStance = "drive=understand(30%); trait=curious(0.65); curiosity=language"
+        )
+
+        assertEquals("Expected exactly 3 sequential model calls (Alpha -> Beta -> Arbiter)", 3, calls.size)
+        assertTrue("Alpha prompt must focus on the input", calls[0].contains("hello beautiful"))
+        assertTrue("Beta prompt must focus on the input", calls[1].contains("hello beautiful"))
+        assertTrue("Arbiter prompt must receive Alpha's output", calls[2].contains("personal greeting"))
+        assertTrue("Arbiter prompt must receive Beta's output", calls[2].contains("threshold of meeting"))
+
+        assertEquals(longPublicResponse, result.arbiterReply)
+        assertFalse("Public response must never contain process-meta text", com.example.aria.FacultyCortexEngine.detectProcessMeta(result.arbiterReply))
+        assertFalse("Public response must never contain instruction leaks", com.example.aria.FacultyCortexEngine.detectInstructionLeak(result.arbiterReply))
+        assertFalse("Public response must never contain puppet slop", com.example.aria.FacultyCortexEngine.detectPuppetSlop(result.arbiterReply))
+        assertEquals("Spoken summary must match full response without truncation", longPublicResponse, result.spokenSummary)
+        assertTrue("Loop-back gate should pass on clean finished response", result.loopBack?.passedGate == true)
+    }
+
+    @Test
+    fun leakedAndProcessMetaModelOutputsAreSanitizedWithoutProcessDescription() = runBlocking {
+        val mockTransport = com.example.ai.LanguageTransport { _, _, _, _, _, _, _, _ ->
+            // Simulates model emitting process description
+            "Epistemic processing active; query integrated into formal state."
+        }
+
+        val service = AriaAiService(
+            engineResolver = { ResolvedEngine.ONBOARD to "Mock Onboard" },
+            customTransport = mockTransport
+        )
+
+        val result = service.runBicameralEncounter(
+            userText = "hello beautiful",
+            deepMode = false,
+            targetLanguage = "English",
+            contextSummary = "",
+            formalPressure = 0.2f,
+            epistemicStance = "drive=understand(30%); trait=curious(0.65); curiosity=perception"
+        )
+
+        assertFalse("Public reply must not be empty", result.arbiterReply.isBlank())
+        assertFalse("Process meta must not leak to user", com.example.aria.FacultyCortexEngine.detectProcessMeta(result.arbiterReply))
+        assertFalse("Instruction leaks must not leak to user", com.example.aria.FacultyCortexEngine.detectInstructionLeak(result.arbiterReply))
+        assertFalse("Must not say 'Epistemic processing active'", result.arbiterReply.contains("Epistemic processing active"))
+        assertFalse("Must not say 'formal state'", result.arbiterReply.contains("formal state"))
+        assertFalse("Must not say 'autonomous response'", result.arbiterReply.contains("autonomous response"))
+        assertFalse("Must not say 'brief structural'", result.arbiterReply.contains("brief structural"))
+        assertTrue("Fallback must be a natural, conversational greeting", result.arbiterReply.contains("Hey—good to meet you") || result.arbiterReply.contains("mind right now"))
+    }
+
+    @Test
+    fun detectParrotingAndAcousticEchoCatchRepetitionWithoutFalsePositives() {
+        val user = "why do clouds hold so much rain before breaking"
+        assertTrue(
+            "Verbatim user echo must be flagged",
+            com.example.aria.FacultyCortexEngine.detectParroting(
+                candidate = "why do clouds hold so much rain before breaking",
+                userInput = user
+            )
+        )
+        assertTrue(
+            "Repeating user words with negligible addition must be flagged",
+            com.example.aria.FacultyCortexEngine.detectParroting(
+                candidate = "You asked why do clouds hold so much rain before breaking",
+                userInput = user
+            )
+        )
+        val turn1 = "Clouds balance rising warmth against gravity until droplets grow too heavy for the updraft to carry."
+        assertTrue(
+            "Repeating ARIA's own prior turn must be flagged",
+            com.example.aria.FacultyCortexEngine.detectParroting(
+                candidate = "Clouds balance rising warmth against gravity until droplets grow heavy for the updraft.",
+                userInput = "tell me something else",
+                recentReplies = listOf(turn1)
+            )
+        )
+        assertTrue(
+            "Intra-response 4-gram degeneration loop must be flagged",
+            com.example.aria.FacultyCortexEngine.detectParroting(
+                candidate = "The quiet edge holds stillness. The quiet edge holds stillness right now and the quiet edge holds stillness.",
+                userInput = "what do you think?"
+            )
+        )
+        assertFalse(
+            "Original grounded answer must not be flagged as parroting",
+            com.example.aria.FacultyCortexEngine.detectParroting(
+                candidate = "Droplets collide inside turbulent drafts until their weight outgrows the upward air column.",
+                userInput = user,
+                recentReplies = listOf("Yesterday we talked about starlight and iron.")
+            )
+        )
+
+        val spoken = listOf("I noticed the evening light settling across the desk.")
+        assertTrue(
+            "Mic capturing TTS output must be flagged as acoustic self-echo",
+            com.example.aria.FacultyCortexEngine.isAcousticSelfEcho(
+                transcript = "evening light settling across the desk",
+                recentSpokenUtterances = spoken
+            )
+        )
+        assertFalse(
+            "Distinct human utterance must not be suppressed",
+            com.example.aria.FacultyCortexEngine.isAcousticSelfEcho(
+                transcript = "what time are we leaving tomorrow morning",
+                recentSpokenUtterances = spoken
+            )
+        )
+    }
+
+    @Test
+    fun multiTurnEncounterStripsQaEchoAndRejectsTurn2Parroting() = runBlocking {
+        val capturedPrompts = mutableListOf<String>()
+        val turn1Reply = "Warmth in a quiet room feels like an invitation to speak without armor."
+        var callCount = 0
+
+        val repeatingThenFreshTransport = com.example.ai.LanguageTransport { _, _, _, userPrompt, _, _, _, _ ->
+            capturedPrompts.add(userPrompt)
+            callCount++
+            when (callCount) {
+                1 -> "The speaker opens a reflective second turn about honesty."
+                2 -> "Stillness waiting for an unhurried answer."
+                3 -> turn1Reply // Simulates Turn 2 parroting Turn 1 verbatim!
+                else -> "When honesty shows up unannounced, it changes the weight of the whole conversation."
+            }
+        }
+
+        val service = AriaAiService(
+            engineResolver = { ResolvedEngine.ONBOARD to "Mock Onboard" },
+            customTransport = repeatingThenFreshTransport
+        )
+
+        val contaminatedContext = buildString {
+            appendLine("ENFORCED OUTPUT LANGUAGE: English")
+            appendLine("RECENT AWARENESS: Encounter: hello beautiful => $turn1Reply")
+            appendLine("ACTIVE RESIDUES: Some residue note")
+        }
+
+        val result = service.runBicameralEncounter(
+            userText = "tell me what honesty feels like to you",
+            deepMode = false,
+            targetLanguage = "English",
+            contextSummary = contaminatedContext,
+            formalPressure = 0.2f,
+            epistemicStance = "drive=understand(35%); trait=curious(0.70); curiosity=candor",
+            recentReplies = listOf(turn1Reply)
+        )
+
+        assertFalse(
+            "Alpha prompt must strip RECENT AWARENESS Q&A => templates",
+            capturedPrompts.first().contains("Encounter: hello beautiful =>")
+        )
+        assertFalse(
+            "Final Turn 2 reply must NOT repeat Turn 1 reply",
+            result.arbiterReply == turn1Reply
+        )
+        assertTrue(
+            "Recovery should produce fresh non-parroting reply",
+            result.arbiterReply.contains("honesty shows up unannounced")
+        )
+        assertTrue(
+            "Refined non-parroting reply should pass loop-back gate",
+            result.loopBack?.passedGate == true
+        )
+    }
+
+    @Test
+    fun directQuestionsAreNotRejectedAsParrotingAndGibberishTriggersRecovery() = runBlocking {
+        // Direct answers that reuse words from the question must NEVER be flagged as parroting
+        assertFalse(
+            "Direct factual answer must be allowed",
+            com.example.aria.FacultyCortexEngine.detectParroting(
+                candidate = "The capital of France is Paris.",
+                userInput = "What is the capital of France?"
+            )
+        )
+        assertFalse(
+            "Direct yes/no answer must be allowed",
+            com.example.aria.FacultyCortexEngine.detectParroting(
+                candidate = "Yes, I am listening to you right now.",
+                userInput = "Are you listening to me right now?"
+            )
+        )
+
+        // Gibberish detection checks
+        assertTrue(
+            "Chat template leakage <|im_end|> must be detected as gibberish",
+            com.example.aria.FacultyCortexEngine.detectGibberish("Yes <|im_end|> user:")
+        )
+        assertTrue(
+            "Degenerate word stutter must be detected as gibberish",
+            com.example.aria.FacultyCortexEngine.detectGibberish("blur blur blur something happened")
+        )
+        assertTrue(
+            "Fragmented single-letter word salad must be detected as gibberish",
+            com.example.aria.FacultyCortexEngine.detectGibberish("x q w r t y u p z k")
+        )
+        assertFalse(
+            "Normal clear answer must not trigger gibberish detector",
+            com.example.aria.FacultyCortexEngine.detectGibberish(
+                "Water boils at 100 degrees Celsius at standard sea-level pressure because vapor pressure equals atmospheric pressure."
+            )
+        )
+
+        // End-to-end gibberish recovery in runBicameralEncounter must produce a coherent direct answer
+        var step = 0
+        val gibberishThenCleanTransport = com.example.ai.LanguageTransport { _, _, _, _, _, _, _, _ ->
+            step++
+            when (step) {
+                1 -> "Water boils at 100 degrees Celsius at sea level because vapor pressure matches atmospheric pressure."
+                2 -> "A straightforward practical question seeking a concrete physical reason."
+                3 -> "x q w r t y u p z k <|im_end|>" // Simulates sloppy gibberish from Arbiter!
+                else -> "Water boils at 100 degrees Celsius at sea level because its vapor pressure matches the surrounding air pressure."
+            }
+        }
+        val service = AriaAiService(
+            engineResolver = { ResolvedEngine.ONBOARD to "Mock Onboard" },
+            customTransport = gibberishThenCleanTransport
+        )
+        val result = service.runBicameralEncounter(
+            userText = "Why does water boil at 100 degrees?",
+            deepMode = false,
+            targetLanguage = "English",
+            contextSummary = "",
+            formalPressure = 0.2f
+        )
+        assertFalse("Final reply must not contain gibberish", com.example.aria.FacultyCortexEngine.detectGibberish(result.arbiterReply))
+        assertTrue("Final reply must answer the direct question", result.arbiterReply.contains("100 degrees Celsius"))
+        assertTrue("Loop-back gate should pass after recovery", result.loopBack?.passedGate == true)
     }
 }

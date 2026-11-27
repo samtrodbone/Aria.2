@@ -488,6 +488,32 @@ class FormalKernel {
         }
     }
 
+    /**
+     * Crystallizes a salient non-cyclic concept into FormalState from a verified encounter
+     * so K=(S,H) stateHash evolves with genuine epistemic learning under safe formal pressure.
+     */
+    fun assimilateEncounterConcept(
+        rawConcept: String,
+        anchor: String = "ARIA"
+    ): String? {
+        if (pressure() >= 0.72f) return null
+        val cleanedToken = rawConcept.trim()
+            .replace(Regex("[^A-Za-z0-9_]"), "")
+            .take(22)
+        if (cleanedToken.length < 4) return null
+        if (AriaConstitution.isForbidden(cleanedToken) || AriaConstitution.isMirrorCandidate(cleanedToken)) {
+            return null
+        }
+        val symName = "Concept_${cleanedToken.replaceFirstChar { it.uppercase() }}"
+        if (state.symbols.containsKey(symName) && state.symbols[symName]?.origin != "derived") {
+            return null
+        }
+        val safeAnchor = if (state.symbols.containsKey(anchor)) anchor else "ARIA"
+        val expr = "$safeAnchor inquiry linking $cleanedToken"
+        val (ok, _) = state.enforceDefinition(symName, expr)
+        return if (ok) symName else null
+    }
+
     fun lost(): List<String> = lostLog.toList()
 
     fun seedEstimate(): Int = state.prim().size

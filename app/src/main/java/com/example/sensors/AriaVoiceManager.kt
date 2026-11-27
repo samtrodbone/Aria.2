@@ -17,10 +17,11 @@ class AriaVoiceManager(
     context: Context,
     private val onSpeakingChanged: (Boolean) -> Unit
 ) : TextToSpeech.OnInitListener {
-
     private var tts: TextToSpeech? = TextToSpeech(context.applicationContext, this)
     private var isReady = false
     private var pendingUtterance: Triple<String, String, Boolean>? = null
+    private val utteranceLock = Any()
+    private val activeUtteranceIds = LinkedHashSet<String>()
 
     private val _isSpeaking = MutableStateFlow(false)
     val isSpeaking: StateFlow<Boolean> = _isSpeaking.asStateFlow()
@@ -37,25 +38,41 @@ class AriaVoiceManager(
                 }
 
                 override fun onDone(utteranceId: String?) {
-                    _isSpeaking.value = false
-                    onSpeakingChanged(false)
+                    markUtteranceFinished(utteranceId)
                 }
 
                 @Deprecated("Deprecated in Java")
                 override fun onError(utteranceId: String?) {
-                    _isSpeaking.value = false
-                    onSpeakingChanged(false)
+                    markUtteranceFinished(utteranceId)
                 }
 
                 override fun onError(utteranceId: String?, errorCode: Int) {
-                    _isSpeaking.value = false
-                    onSpeakingChanged(false)
+                    markUtteranceFinished(utteranceId)
+                }
+
+                override fun onStop(utteranceId: String?, interrupted: Boolean) {
+                    markUtteranceFinished(utteranceId)
                 }
             })
             pendingUtterance?.let { (text, lang, flush) ->
                 pendingUtterance = null
                 speak(text, lang, flush)
             }
+        }
+    }
+
+    private fun markUtteranceFinished(utteranceId: String?) {
+        val remainingEmpty = synchronized(utteranceLock) {
+            if (utteranceId != null) {
+                activeUtteranceIds.remove(utteranceId)
+            } else {
+                activeUtteranceIds.clear()
+            }
+            activeUtteranceIds.isEmpty()
+        }
+        if (remainingEmpty) {
+            _isSpeaking.value = false
+            onSpeakingChanged(false)
         }
     }
 
@@ -73,16 +90,72 @@ class AriaVoiceManager(
         } else {
             tts?.language = Locale.US
         }
-        val mode = if (flushQueue) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
-        val rc = tts?.speak(clean, mode, null, UUID.randomUUID().toString())
-        if (rc == TextToSpeech.ERROR) {
-            _isSpeaking.value = false
-            onSpeakingChanged(false)
+
+        val maxChunk = runCatching { TextToSpeech.getMaxSpeechInputLength() }.getOrDefault(3800).coerceIn(1000, 3800) - 100
+        val chunks = splitIntoSpokenChunks(clean, maxChunk)
+        if (chunks.isEmpty()) return
+
+        val chunkIds = chunks.map { UUID.randomUUID().toString() }
+        synchronized(utteranceLock) {
+            if (flushQueue) {
+                activeUtteranceIds.clear()
+            }
+            activeUtteranceIds.addAll(chunkIds)
         }
+        _isSpeaking.value = true
+        onSpeakingChanged(true)
+
+        chunks.forEachIndexed { index, chunk ->
+            val mode = if (index == 0 && flushQueue) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+            val id = chunkIds[index]
+            val rc = tts?.speak(chunk, mode, null, id)
+            if (rc == TextToSpeech.ERROR) {
+                markUtteranceFinished(id)
+            }
+        }
+    }
+
+    private fun splitIntoSpokenChunks(text: String, maxChunkSize: Int): List<String> {
+        if (text.length <= maxChunkSize) return listOf(text)
+        val chunks = mutableListOf<String>()
+        val sentences = text.split(Regex("(?<=[.!?\\n])\\s+"))
+        var current = StringBuilder()
+        for (sentence in sentences) {
+            if (current.length + sentence.length + 1 <= maxChunkSize) {
+                if (current.isNotEmpty()) current.append(" ")
+                current.append(sentence)
+            } else {
+                if (current.isNotEmpty()) {
+                    chunks.add(current.toString().trim())
+                    current = StringBuilder()
+                }
+                if (sentence.length > maxChunkSize) {
+                    val words = sentence.split(" ")
+                    for (word in words) {
+                        if (current.length + word.length + 1 <= maxChunkSize) {
+                            if (current.isNotEmpty()) current.append(" ")
+                            current.append(word)
+                        } else {
+                            if (current.isNotEmpty()) chunks.add(current.toString().trim())
+                            current = StringBuilder(word)
+                        }
+                    }
+                } else {
+                    current.append(sentence)
+                }
+            }
+        }
+        if (current.isNotEmpty()) {
+            chunks.add(current.toString().trim())
+        }
+        return chunks.filter { it.isNotBlank() }
     }
 
     fun stop() {
         pendingUtterance = null
+        synchronized(utteranceLock) {
+            activeUtteranceIds.clear()
+        }
         tts?.stop()
         _isSpeaking.value = false
         onSpeakingChanged(false)

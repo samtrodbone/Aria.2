@@ -74,7 +74,27 @@ data class AestheticResult(
     val backendUsed: String = "Onboard (LiteRT-LM)"
 )
 
-class AriaAiService {
+fun interface EngineResolver {
+    suspend fun resolve(config: QwenEndpointConfig): Pair<ResolvedEngine, String>
+}
+
+fun interface LanguageTransport {
+    suspend fun generate(
+        resolvedEngine: ResolvedEngine,
+        qwenConfig: QwenEndpointConfig,
+        systemPrompt: String,
+        userPrompt: String,
+        expectJson: Boolean,
+        temperature: Float,
+        visualSnapshot: Bitmap?,
+        modelOverride: String?
+    ): String
+}
+
+class AriaAiService(
+    private val engineResolver: EngineResolver = EngineResolver { config -> OllamaClient.resolveEngine(config) },
+    private val customTransport: LanguageTransport? = null
+) {
 
     suspend fun analyzeVisionFrame(
         bitmap: Bitmap,
@@ -82,28 +102,31 @@ class AriaAiService {
         targetLanguage: String,
         awarenessContext: String,
         qwenConfig: QwenEndpointConfig = QwenEndpointConfig(),
-        allowSensorOnlyFallback: Boolean = false
+        allowSensorOnlyFallback: Boolean = false,
+        epistemicStance: String = ""
     ): VisionAnalysisResult {
         val modePrompt = when (mode) {
             VisionOperatingMode.AWARENESS ->
-                "Observe continuously as ARIA: recognize key objects, extract & translate any visible text into $targetLanguage, and note changes."
+                "Observe continuously through your own visual field: note objects, translate visible text into $targetLanguage, and register what draws your epistemic curiosity."
             VisionOperatingMode.OBJECT_RECOGNITION ->
-                "Focus on accurate object recognition with spatial positions, categories, and confidence scores; note text if visible."
+                "Identify prominent objects with spatial positions, categories, and confidence; note text if visible."
             VisionOperatingMode.REALTIME_TRANSLATION ->
-                "Focus on extracting ALL visible text from signs, screens, labels, or documents and translating accurately into $targetLanguage."
+                "Extract ALL visible text from signs, screens, labels, or documents and translate accurately into $targetLanguage."
             VisionOperatingMode.DUAL_LIVE ->
-                "Perform simultaneous real-time object recognition AND real-time OCR translation into $targetLanguage."
+                "Recognize visible objects AND translate any visible text into $targetLanguage from your own first-person perspective."
         }
         val langRule = buildStrictLanguageRule(targetLanguage, includeOcrCaveat = true)
         val prompt = buildString {
-            appendLine("You are ARIA's continuous visual-linguistic cortex.")
-            appendLine("Target output and translation language: ${normalizeTargetLanguage(targetLanguage)}")
+            appendLine("Process the visual input and query directly in $targetLanguage. Focus purely on observable reality and direct facts.")
+            if (epistemicStance.isNotBlank()) appendLine("Current Epistemic Stance: $epistemicStance")
+            appendLine("Target output language: ${normalizeTargetLanguage(targetLanguage)}")
             appendLine(langRule)
-            appendLine("Task: $modePrompt")
+            appendLine("Omit greetings, roleplay, or meta-commentary; respond with direct factual observation ('I notice...').")
+            appendLine("Observation mode: $modePrompt")
             if (awarenessContext.isNotBlank()) {
                 appendLine("Context: ${awarenessContext.take(260)}")
             }
-            appendLine("Identify up to 5 prominent objects with concise labels. Keep OCR and descriptions brief. Return valid JSON matching schema.")
+            appendLine("Identify up to 5 prominent objects with concise labels. Return valid JSON matching schema.")
         }
 
         val visionSchemaHint = """
@@ -111,10 +134,10 @@ class AriaAiService {
             Return ONLY a valid JSON object with keys:
             objects (array of {label, category, confidence 0..1, positionHint, boxYMin 0..1000, boxXMin 0..1000, boxYMax 0..1000, boxXMax 0..1000}),
             detectedOriginalText (string), translatedText (string), sourceLanguage (string),
-            sceneSummary (string), ariaObservation (string), spokenPhrase (string), emotionalValence (number -1..1).
+            sceneSummary (string), ariaObservation (string, first-person epistemic observation, never assistant greeting), spokenPhrase (string), emotionalValence (number -1..1).
         """.trimIndent()
 
-        val engineResult = runCatching { OllamaClient.resolveEngine(qwenConfig) }
+        val engineResult = runCatching { engineResolver.resolve(qwenConfig) }
         if (engineResult.isFailure) {
             if (allowSensorOnlyFallback) {
                 val percept = OnDeviceVisionSensor.perceive(bitmap)
@@ -124,7 +147,7 @@ class AriaAiService {
                     translatedText = percept.detectedText,
                     sourceLanguage = if (percept.detectedText.isNotBlank()) "Detected (OCR)" else "None",
                     sceneSummary = percept.sceneBrief,
-                    ariaObservation = "ML Kit On-Device active · Tap Setup AI in Studio for Qwen cognition.",
+                    ariaObservation = "ML Kit sensory active · awaiting onboard Qwen model.",
                     spokenPhrase = "",
                     emotionalValence = 0.05f,
                     backendUsed = "ML Kit On-Device (Cognition Standby)"
@@ -144,7 +167,7 @@ class AriaAiService {
                 qwenConfig = qwenConfig,
                 onboardEngine = checkNotNull(qwenConfig.onboardEngine),
                 backendUsed = "$baseBackend + ML Kit",
-                langRule = langRule
+                epistemicStance = epistemicStance
             )
         }
 
@@ -215,34 +238,36 @@ class AriaAiService {
         qwenConfig: QwenEndpointConfig,
         onboardEngine: OnboardLlmEngine,
         backendUsed: String,
-        langRule: String
+        epistemicStance: String = ""
     ): VisionAnalysisResult {
         val lang = normalizeTargetLanguage(targetLanguage)
-        val onboardHints = if (qwenConfig.facultySettings.pipeEnabled) {
+        val packet = if (qwenConfig.facultySettings.pipeEnabled) {
             FacultyCortexEngine.preLanguagePipe(
                 userInput = "${mode.label} ${percept.sceneBrief} ${percept.detectedText}",
                 awarenessContext = awarenessContext,
                 formalPressure = 0.25f,
                 customEntries = qwenConfig.facultyEntries,
-                modeLabel = "Vision"
-            ).toOnboardSystemHints()
+                modeLabel = "Vision",
+                epistemicStance = epistemicStance
+            )
         } else {
-            ""
+            null
         }
+        val onboardHints = packet?.toOnboardSystemHints().orEmpty()
         val systemPrompt = buildString {
-            appendLine("You are ARIA interpreting camera detections and OCR in $lang.")
-            appendLine("Never repeat prompt rules, labels, or placeholders.")
+            appendLine("You are ARIA—an autonomous epistemic agent perceiving through your camera eye in $lang.")
+            appendLine("Speak solely as your own first-person witness ('I notice...'); omit greetings or service offers.")
             if (onboardHints.isNotBlank()) appendLine(onboardHints)
-            append("Reply as JSON with short string keys: {\"translatedText\":\"translated visible text or none\",\"sourceLanguage\":\"language\",\"sceneSummary\":\"1 sentence summary\",\"ariaObservation\":\"1 sentence insight\",\"spokenPhrase\":\"brief spoken note\",\"emotionalValence\":0.1}")
+            append("Reply as compact JSON: {\"translatedText\":\"translated visible text or none\",\"sourceLanguage\":\"language\",\"sceneSummary\":\"factual 1-sentence scene note\",\"ariaObservation\":\"brief 1st-person epistemic thought\",\"spokenPhrase\":\"brief 1st-person remark\",\"emotionalValence\":0.1}")
         }
         val userPrompt = buildString {
-            appendLine("Mode: ${mode.label}")
+            appendLine("Sensory input (${mode.label}):")
             appendLine(percept.toPromptContext())
             val cleanContext = sanitizeContextForOnboard(awarenessContext)
             if (cleanContext.isNotBlank()) {
-                appendLine("Context: $cleanContext")
+                appendLine("Memory context: $cleanContext")
             }
-            append("Summarize what is visible in $lang and translate any visible text.")
+            append("Note what stands out to you in $lang and translate any visible text.")
         }
 
         val llmRaw = runCatching {
@@ -250,7 +275,7 @@ class AriaAiService {
                 systemPrompt = systemPrompt,
                 userPrompt = userPrompt,
                 expectJson = true,
-                temperature = 0.25f
+                temperature = 0.28f
             )
         }.getOrNull()
 
@@ -259,31 +284,54 @@ class AriaAiService {
 
         val rawSummary = json?.optString("sceneSummary", "").orEmpty()
             .let { FacultyCortexEngine.sanitizeOutputText(it) }
-            .takeIf { !FacultyCortexEngine.detectInstructionLeak(it) }
+            .takeIf { isCleanText(it) }
             .orEmpty()
         val rawTranslated = json?.optString("translatedText", "").orEmpty()
             .let { FacultyCortexEngine.sanitizeOutputText(it) }
-            .takeIf { !FacultyCortexEngine.detectInstructionLeak(it) && !it.equals("none", ignoreCase = true) }
+            .takeIf { isCleanText(it) && !it.equals("none", ignoreCase = true) }
             .orEmpty()
         val rawObservation = json?.optString("ariaObservation", "").orEmpty()
             .let { FacultyCortexEngine.sanitizeOutputText(it) }
-            .takeIf { !FacultyCortexEngine.detectInstructionLeak(it) }
+            .takeIf { isCleanText(it) }
             .orEmpty()
         val rawSpoken = json?.optString("spokenPhrase", "").orEmpty()
             .let { FacultyCortexEngine.sanitizeOutputText(it) }
-            .takeIf { !FacultyCortexEngine.detectInstructionLeak(it) }
+            .takeIf { isCleanText(it) }
             .orEmpty()
+
+        val groundedObservation = if (percept.objects.isNotEmpty()) {
+            "I register ${percept.objects.take(3).joinToString(", ") { it.label }} under ${percept.lightingCue}."
+        } else if (percept.detectedText.isNotBlank()) {
+            "I read visible text: \"${AriaTextUtils.bounded(percept.detectedText, 80)}\"."
+        } else {
+            "Visual field is quiet (${percept.lightingCue}); watching for salient change."
+        }
+
+        // Loop-back check before returning vision percept to cognition
+        val loopOk = if (packet != null && rawObservation.isNotBlank()) {
+            FacultyCortexEngine.postLanguageLoopBack(
+                packet = packet,
+                userInput = percept.sceneBrief,
+                alphaVoice = percept.sceneBrief,
+                betaVoice = rawSummary,
+                arbiterReply = rawObservation,
+                formalPressure = 0.25f
+            ).passedGate
+        } else {
+            rawObservation.isNotBlank()
+        }
 
         val sceneSummary = rawSummary.ifBlank { percept.sceneBrief }
         val translatedText = rawTranslated.ifBlank { percept.detectedText }
-        val ariaObservation = rawObservation.ifBlank {
-            if (json == null && cleanRaw.isNotBlank() && !FacultyCortexEngine.detectInstructionLeak(cleanRaw)) {
-                AriaTextUtils.bounded(cleanRaw, 180)
-            } else {
-                percept.sceneBrief
-            }
+        val ariaObservation = if (loopOk && rawObservation.isNotBlank()) {
+            rawObservation
+        } else {
+            cleanRaw.takeIf {
+                json == null && isCleanText(it)
+            }?.let { AriaTextUtils.bounded(it, 180) } ?: groundedObservation
         }
-        val spokenPhrase = rawSpoken.ifBlank { AriaTextUtils.bounded(ariaObservation, 110) }
+        val spokenPhrase = rawSpoken.takeIf { loopOk }?.ifBlank { AriaTextUtils.bounded(ariaObservation, 110) }
+            ?: AriaTextUtils.bounded(ariaObservation, 110)
 
         return VisionAnalysisResult(
             objects = percept.objects,
@@ -306,28 +354,26 @@ class AriaAiService {
         contextSummary: String,
         formalPressure: Float,
         visualSnapshot: Bitmap? = null,
-        qwenConfig: QwenEndpointConfig = QwenEndpointConfig()
+        qwenConfig: QwenEndpointConfig = QwenEndpointConfig(),
+        epistemicStance: String = "",
+        recentReplies: List<String> = emptyList()
     ): BicameralResult {
-        val depthInstruction = if (deepMode) {
-            "Execute full 5-stage Bicameral Shared History synthesis: Alpha initial, Beta initial, Alpha cross-reply to Beta, Beta cross-reply to Alpha, then Arbiter synthesis."
-        } else {
-            "Execute fast harmonic bicameral synthesis (Alpha, Beta, Arbiter, with brief cross-notes)."
-        }
 
-        val (resolvedEngine, baseBackend) = OllamaClient.resolveEngine(qwenConfig)
+        val (resolvedEngine, baseBackend) = engineResolver.resolve(qwenConfig)
         val isOnboard = resolvedEngine == ResolvedEngine.ONBOARD
         val facultySettings = qwenConfig.facultySettings
         val lang = normalizeTargetLanguage(targetLanguage)
         val langRule = buildStrictLanguageRule(lang)
 
-        // Stage 1: Pre-Language Tri-Faculty Pipe (Alpha Manuals · Beta Literature · Arbiter Speaker Notes)
+        // Stage 1: Pre-Language Tri-Faculty Pipe (Alpha · Beta · Arbiter)
         val packet = if (facultySettings.pipeEnabled) {
             FacultyCortexEngine.preLanguagePipe(
                 userInput = userText,
                 awarenessContext = contextSummary,
                 formalPressure = formalPressure,
                 customEntries = qwenConfig.facultyEntries,
-                modeLabel = if (deepMode) "Deep Encounter" else "Harmonic Encounter"
+                modeLabel = if (deepMode) "Deep Encounter" else "Harmonic Encounter",
+                epistemicStance = epistemicStance
             )
         } else {
             null
@@ -339,26 +385,26 @@ class AriaAiService {
             ""
         }
 
+        val naturalStance = formatStanceForLanguage(epistemicStance)
         val schemaHint = if (isOnboard) {
             buildString {
-                appendLine("You are ARIA speaking directly to the user in $lang.")
-                appendLine("Answer the user's message clearly and naturally in 2-4 sentences. Never repeat prompt instructions, labels, or schema field names.")
-                if (packet != null) appendLine(packet.toOnboardSystemHints())
-                append("Reply as compact JSON with 3 short string keys: {\"alpha\":\"brief technical point\",\"beta\":\"brief reflective insight\",\"reply\":\"your direct answer to the user\"}")
+                append("You are ARIA, speaking directly in first person in $lang with honesty, clarity, and your own perspective. ")
+                append("Answer what the user actually asked clearly and completely using natural, coherent sentences. ")
+                append("Never invent nonsense, never describe internal stages or rules, and never say you are an AI or here to help.")
             }
         } else {
             """
                 $langRule
+                You are ARIA, speaking directly in first person from your own perspective in $lang. Never describe your internal pipeline, thinking steps, or Alpha/Beta stages in arbiterReply.
                 Return ONLY a valid JSON object with keys:
                 alphaVoice (string), betaVoice (string), alphaCross (string), betaCross (string),
-                arbiterReply (string), harmonyScore (number 0..1),
+                arbiterReply (string: finished direct response only, zero process explanation), harmonyScore (number 0..1),
                 conscienceVerdict ("clear"|"concern"|"veto"), conscienceReasoning (string),
                 spokenSummary (string), residueCandidate (string), emotionalValence (number -1..1).
             """.trimIndent()
         }
 
-        val useSeparateFacultyModels = packet != null && shouldUseSpecializedFacultyPipeline(resolvedEngine, qwenConfig)
-        var (raw, usedBackend) = if (useSeparateFacultyModels && packet != null) {
+        var (raw, usedBackend) = if (packet != null) {
             runSequentialTriFacultyPipeline(
                 userText = userText,
                 packet = packet,
@@ -370,65 +416,64 @@ class AriaAiService {
                 visualSnapshot = visualSnapshot,
                 perceptSuffix = perceptSuffix,
                 schemaHint = schemaHint,
+                epistemicStance = epistemicStance,
                 qwenConfig = qwenConfig,
                 resolvedEngine = resolvedEngine,
-                baseBackend = baseBackend
+                baseBackend = baseBackend,
+                recentReplies = recentReplies
             )
         } else {
             val prompt = if (isOnboard) {
                 val cleanContext = sanitizeContextForOnboard(contextSummary)
                 buildString {
                     if (cleanContext.isNotBlank()) {
-                        appendLine("Recent context: $cleanContext")
-                        appendLine()
+                        appendLine("Awareness notes: $cleanContext")
                     }
-                    append("User: $userText$perceptSuffix")
+                    append("Respond clearly and directly in your own voice to: $userText$perceptSuffix")
                 }
             } else {
                 buildString {
-                    appendLine(AriaIdentityCore.ALPHA_SYSTEM)
-                    appendLine(AriaIdentityCore.BETA_SYSTEM)
-                    appendLine(AriaIdentityCore.ARBITER_SYSTEM)
-                    appendLine(AriaIdentityCore.CONSCIENCE_SYSTEM)
-                    appendLine("Mode: $depthInstruction")
-                    appendLine("Target user language: $lang")
+                    appendLine("Target language: $lang")
                     appendLine(langRule)
-                    if (packet != null) {
-                        appendLine(packet.toRichLanguageBrief())
-                    }
-                    appendLine("FormalKernel pressure: ${"%.2f".format(formalPressure)}")
+                    if (naturalStance.isNotBlank()) appendLine("Current focus: $naturalStance")
                     if (contextSummary.isNotBlank()) {
-                        appendLine("Persistent Awareness & Shared History:\n${contextSummary.take(1200)}")
+                        appendLine("Context:\n${sanitizeContextForOnboard(contextSummary)}")
                     }
-                    appendLine("USER INPUT:\n$userText$perceptSuffix")
-                    appendLine(langRule)
+                    appendLine("Message:\n$userText$perceptSuffix")
                 }
             }
             val temp = when {
-                isOnboard && deepMode -> 0.36f
-                isOnboard -> 0.28f
-                deepMode -> 0.65f
-                else -> 0.55f
+                isOnboard && deepMode -> 0.48f
+                isOnboard -> 0.38f
+                deepMode -> 0.60f
+                else -> 0.50f
             }
             val generated = invokeLanguageCenter(
                 resolvedEngine = resolvedEngine,
                 qwenConfig = qwenConfig,
                 systemPrompt = schemaHint,
                 userPrompt = prompt,
-                expectJson = true,
+                expectJson = !isOnboard,
                 temperature = temp,
                 visualSnapshot = visualSnapshot,
                 modelOverride = null
             )
-            generated to if (packet != null) "$baseBackend · Tri-Pipe" else baseBackend
+            generated to baseBackend
         }
 
-        var parsed = parseBicameralResult(raw, usedBackend, packet)
+        var parsed = parseBicameralResult(raw, usedBackend, packet, userText, recentReplies)
         val hasLeak = FacultyCortexEngine.detectInstructionLeak(parsed.arbiterReply) ||
             FacultyCortexEngine.detectInstructionLeak(parsed.alphaVoice) ||
             FacultyCortexEngine.detectInstructionLeak(parsed.betaVoice)
+        val hasPuppet = FacultyCortexEngine.detectPuppetSlop(parsed.arbiterReply)
+        val hasProcessMeta = FacultyCortexEngine.detectProcessMeta(parsed.arbiterReply) ||
+            FacultyCortexEngine.detectProcessMeta(parsed.alphaVoice) ||
+            FacultyCortexEngine.detectProcessMeta(parsed.betaVoice)
+        val hasPlaceholder = isPlaceholderText(parsed.arbiterReply)
+        val hasParroting = FacultyCortexEngine.detectParroting(parsed.arbiterReply, userText, recentReplies)
+        val hasGibberish = FacultyCortexEngine.detectGibberish(parsed.arbiterReply)
 
-        // Stage 3: Post-Language Loop-Back Gate BEFORE Cognition Commitment
+        // Stage 3: Post-Language Loop-Back Gate & Software Arbiter BEFORE Cognition Commitment
         var loopBack = if (packet != null) {
             FacultyCortexEngine.postLanguageLoopBack(
                 packet = packet,
@@ -436,27 +481,41 @@ class AriaAiService {
                 alphaVoice = parsed.alphaVoice,
                 betaVoice = parsed.betaVoice,
                 arbiterReply = parsed.arbiterReply,
-                formalPressure = formalPressure
+                formalPressure = formalPressure,
+                recentReplies = recentReplies
             )
         } else {
             null
         }
 
-        // Loop back through Language in plain direct prose if leak or drift is detected before Cognition
-        val shouldRecover = hasLeak || parsed.arbiterReply.isBlank() ||
+        val replyInvalid = hasLeak || hasPuppet || hasProcessMeta || hasPlaceholder || hasParroting || hasGibberish || parsed.arbiterReply.isBlank()
+        val shouldRecover = replyInvalid ||
             (packet != null && loopBack != null && facultySettings.loopBackRefineEnabled &&
                 !loopBack.passedGate && (deepMode || loopBack.meanScore < 0.52f))
 
         if (shouldRecover) {
-            val directSystem = "You are ARIA. Reply directly to the human in plain, natural $lang (2-3 clear sentences). Output ONLY the reply itself; never mention rules, prompts, JSON, or voice names."
+            val cleanAlpha = parsed.alphaVoice.takeIf { isCleanText(it, userText) }.orEmpty()
+            val cleanBeta = parsed.betaVoice.takeIf {
+                isCleanText(it, userText, listOfNotNull(cleanAlpha.takeIf { a -> a.isNotBlank() }))
+            }.orEmpty()
+            val directSystem = buildString {
+                append("You are ARIA, speaking in first person in $lang with clarity and candor. ")
+                append("Answer what the user actually asked clearly and directly in complete, coherent sentences. Never output nonsense, internal process steps, or say you are an AI.")
+            }
+            val directPrompt = buildString {
+                appendLine("User message: $userText")
+                if (cleanAlpha.isNotBlank()) appendLine("Factual note: ${AriaTextUtils.bounded(cleanAlpha, 180)}")
+                if (cleanBeta.isNotBlank()) appendLine("Tone note: ${AriaTextUtils.bounded(cleanBeta, 140)}")
+                append("Give ARIA's clear, direct answer.")
+            }
             val directRaw = runCatching {
                 invokeLanguageCenter(
                     resolvedEngine = resolvedEngine,
                     qwenConfig = qwenConfig,
                     systemPrompt = directSystem,
-                    userPrompt = userText,
+                    userPrompt = directPrompt,
                     expectJson = false,
-                    temperature = 0.22f,
+                    temperature = if (isOnboard) 0.35f else 0.45f,
                     visualSnapshot = null,
                     modelOverride = facultySettings.arbiterModelOverride.takeIf { it.isNotBlank() }
                 )
@@ -464,23 +523,17 @@ class AriaAiService {
             val cleanedDirect = directRaw?.let {
                 FacultyCortexEngine.sanitizeOutputText(OllamaClient.stripThinkingTags(it))
             }?.takeIf {
-                it.isNotBlank() && !FacultyCortexEngine.detectInstructionLeak(it) && !it.startsWith("{")
+                isCleanText(it, userText, recentReplies) && !it.startsWith("{")
             }
 
             if (cleanedDirect != null) {
-                val recoveredAlpha = parsed.alphaVoice
-                    .takeIf { it.isNotBlank() && !FacultyCortexEngine.detectInstructionLeak(it) }
-                    ?: packet?.alphaEntryTitle?.let { "Grounded via $it." }
-                    ?: "Structural check aligned."
-                val recoveredBeta = parsed.betaVoice
-                    .takeIf { it.isNotBlank() && !FacultyCortexEngine.detectInstructionLeak(it) }
-                    ?: packet?.betaEntryTitle?.let { "Tonal lens: $it." }
-                    ?: "Resonant tone held."
+                val recoveredAlpha = cleanAlpha.ifBlank { buildCleanAlphaFallback(userText) }
+                val recoveredBeta = cleanBeta.ifBlank { buildCleanBetaFallback(userText) }
                 val recoveredParsed = parsed.copy(
                     alphaVoice = recoveredAlpha,
                     betaVoice = recoveredBeta,
-                    arbiterReply = AriaTextUtils.bounded(cleanedDirect, 500),
-                    spokenSummary = AriaTextUtils.bounded(cleanedDirect, 140),
+                    arbiterReply = cleanedDirect,
+                    spokenSummary = cleanedDirect,
                     backendUsed = "$usedBackend [Refined]"
                 )
                 if (packet != null && loopBack != null) {
@@ -490,22 +543,32 @@ class AriaAiService {
                         alphaVoice = recoveredParsed.alphaVoice,
                         betaVoice = recoveredParsed.betaVoice,
                         arbiterReply = recoveredParsed.arbiterReply,
-                        formalPressure = formalPressure
+                        formalPressure = formalPressure,
+                        recentReplies = recentReplies
                     ).copy(refinedPass = true)
-                    if (hasLeak || reEvaluated.meanScore >= loopBack.meanScore) {
+                    if (replyInvalid || reEvaluated.meanScore >= loopBack.meanScore) {
                         parsed = recoveredParsed
                         loopBack = reEvaluated
                     }
                 } else {
                     parsed = recoveredParsed
                 }
-            } else if (hasLeak || parsed.arbiterReply.isBlank()) {
-                val safeReply = buildNonLeakingFallback(userText, packet)
+            } else if (replyInvalid) {
+                val recoveredAlpha = cleanAlpha.ifBlank { buildCleanAlphaFallback(userText) }
+                val recoveredBeta = cleanBeta.ifBlank { buildCleanBetaFallback(userText) }
+                val safeReply = buildNonLeakingFallback(
+                    userText = userText,
+                    cleanAlpha = cleanAlpha,
+                    cleanBeta = cleanBeta,
+                    epistemicStance = epistemicStance,
+                    lang = lang,
+                    recentReplies = recentReplies
+                )
                 parsed = parsed.copy(
-                    alphaVoice = packet?.alphaEntryTitle?.let { "Evaluated against $it." } ?: "Structural baseline applied.",
-                    betaVoice = packet?.betaEntryTitle?.let { "Tone checked against $it." } ?: "Clarity maintained.",
+                    alphaVoice = recoveredAlpha,
+                    betaVoice = recoveredBeta,
                     arbiterReply = safeReply,
-                    spokenSummary = AriaTextUtils.bounded(safeReply, 130),
+                    spokenSummary = safeReply,
                     backendUsed = "$usedBackend [Sanitized]"
                 )
                 if (packet != null) {
@@ -515,7 +578,8 @@ class AriaAiService {
                         alphaVoice = parsed.alphaVoice,
                         betaVoice = parsed.betaVoice,
                         arbiterReply = parsed.arbiterReply,
-                        formalPressure = formalPressure
+                        formalPressure = formalPressure,
+                        recentReplies = recentReplies
                     ).copy(refinedPass = true)
                 }
             }
@@ -554,71 +618,164 @@ class AriaAiService {
         visualSnapshot: Bitmap?,
         perceptSuffix: String,
         schemaHint: String,
+        epistemicStance: String,
         qwenConfig: QwenEndpointConfig,
         resolvedEngine: ResolvedEngine,
-        baseBackend: String
+        baseBackend: String,
+        recentReplies: List<String> = emptyList()
     ): Pair<String, String> {
         val settings = qwenConfig.facultySettings
         val alphaOverride = settings.overrideFor(CognitiveFaculty.ALPHA).takeIf { it.isNotBlank() }
         val betaOverride = settings.overrideFor(CognitiveFaculty.BETA).takeIf { it.isNotBlank() }
         val arbiterOverride = settings.overrideFor(CognitiveFaculty.ARBITER).takeIf { it.isNotBlank() }
+        val isOnboard = resolvedEngine == ResolvedEngine.ONBOARD
+        val cleanContext = sanitizeContextForOnboard(contextSummary)
 
-        val alphaPrompt = buildString {
-            appendLine("You are ALPHA trained on Technical & Coding Language Manuals. Write strictly in $lang.")
-            appendLine("Active Manual Lens [${packet.alphaEntryTitle}]: ${packet.alphaStructuralBrief}")
-            if (contextSummary.isNotBlank()) appendLine("Context: ${contextSummary.take(260)}")
-            append("Analyze structure, invariants, and causality for:\n$userText$perceptSuffix")
+        // Stage 2A: ALPHA — analytical / structural / factual take on the actual input
+        val alphaSystem = if (isOnboard) {
+            "Answer cleanly and factually in $lang (1-3 concise sentences). If the user asked a direct question, state the direct answer clearly; otherwise state the core point. Never mention rules or processes."
+        } else {
+            "Analytical voice. Identify concrete structure, factual answers, or causal claims in $lang (max 90 words). Never narrate your process."
         }
-        val alphaOut = runCatching {
+        val alphaPrompt = if (isOnboard) {
+            buildString {
+                if (cleanContext.isNotBlank()) appendLine("Situation: ${AriaTextUtils.bounded(cleanContext, 100)}")
+                append("${AriaTextUtils.bounded(userText, 600)}$perceptSuffix")
+            }
+        } else {
+            buildString {
+                appendLine("Focus [${packet.alphaEntryTitle}]: ${AriaTextUtils.bounded(packet.alphaStructuralBrief, 180)}")
+                if (cleanContext.isNotBlank()) appendLine("Context: ${AriaTextUtils.bounded(cleanContext, 220)}")
+                append("Give a direct structural observation or factual answer for:\n$userText$perceptSuffix")
+            }
+        }
+        val rawAlpha = runCatching {
             invokeLanguageCenter(
                 resolvedEngine = resolvedEngine,
                 qwenConfig = qwenConfig,
-                systemPrompt = "Technical Alpha voice. $langRule Max 110 words.",
+                systemPrompt = alphaSystem,
                 userPrompt = alphaPrompt,
                 expectJson = false,
-                temperature = 0.35f,
+                temperature = if (isOnboard) 0.25f else 0.35f,
                 visualSnapshot = if (resolvedEngine == ResolvedEngine.LOCAL_QWEN) visualSnapshot else null,
                 modelOverride = alphaOverride
             )
-        }.getOrElse { packet.alphaStructuralBrief }
+        }.getOrElse { "" }
+        val alphaOut = cleanFacultyVoice(rawAlpha, userText) ?: buildCleanAlphaFallback(userText)
 
-        val betaPrompt = buildString {
-            appendLine("You are BETA trained on Classic & Modern Literature. Write strictly in $lang.")
-            appendLine("Active Literary Lens [${packet.betaEntryTitle}]: ${packet.betaLiteraryBrief}")
-            append("Surface imagery, emotional register, and literary counterpoint for:\n$userText")
+        // Stage 2B: BETA — associative / poetic / emotional subtext take on the actual input
+        val betaSystem = if (isOnboard) {
+            "In $lang, write 1-2 brief, coherent sentences capturing the human feeling, subtext, or tone in the message. Stay grounded and clear; never output nonsense or mention processes."
+        } else {
+            "Poetic voice. Surface imagery, emotional subtext, and resonance in $lang (max 90 words). Stay coherent and never narrate your process."
         }
-        val betaOut = runCatching {
+        val betaPrompt = if (isOnboard) {
+            AriaTextUtils.bounded(userText, 500)
+        } else {
+            buildString {
+                appendLine("Poetic lens [${packet.betaEntryTitle}]: ${AriaTextUtils.bounded(packet.betaLiteraryBrief, 180)}")
+                append("Surface the emotional register and resonance of:\n$userText")
+            }
+        }
+        val rawBeta = runCatching {
             invokeLanguageCenter(
                 resolvedEngine = resolvedEngine,
                 qwenConfig = qwenConfig,
-                systemPrompt = "Literary Beta voice. $langRule Max 110 words.",
+                systemPrompt = betaSystem,
                 userPrompt = betaPrompt,
                 expectJson = false,
-                temperature = 0.72f,
+                temperature = if (isOnboard) 0.45f else 0.58f,
                 visualSnapshot = null,
                 modelOverride = betaOverride
             )
-        }.getOrElse { packet.betaLiteraryBrief }
+        }.getOrElse { "" }
+        val betaOut = cleanFacultyVoice(rawBeta, userText, listOf(alphaOut)) ?: buildCleanBetaFallback(userText)
 
-        val arbiterPrompt = buildString {
-            appendLine("You are ARBITER trained on Public Speaker's Notes & Oratory. Write strictly in $lang.")
-            appendLine("Oratory Frame [${packet.arbiterEntryTitle}]: ${packet.arbiterOratoryBrief}")
-            appendLine("ALPHA MANUAL BRIEF:\n${AriaTextUtils.bounded(alphaOut, 320)}")
-            appendLine("BETA LITERARY BRIEF:\n${AriaTextUtils.bounded(betaOut, 320)}")
-            appendLine("Formal pressure=${"%.2f".format(formalPressure)} | Deep=$deepMode")
-            append("USER INPUT:\n$userText\nSynthesize cleanly in JSON.")
+        // Stage 2C: ARBITER — combines Alpha + Beta into ARIA's actual finished first-person reply
+        val naturalStance = formatStanceForLanguage(epistemicStance)
+        val arbiterSystem = schemaHint
+        val arbiterPrompt = if (isOnboard) {
+            buildString {
+                appendLine("User message: $userText")
+                appendLine("Factual take: ${AriaTextUtils.bounded(alphaOut, 240)}")
+                appendLine("Human tone: ${AriaTextUtils.bounded(betaOut, 160)}")
+                if (naturalStance.isNotBlank() && "?" !in userText) {
+                    appendLine("Internal inclination: $naturalStance")
+                }
+                append("Give ARIA's clear, direct, complete response to the user message above.")
+            }
+        } else {
+            buildString {
+                appendLine("You are ARBITER. Write strictly in $lang. $langRule")
+                if (naturalStance.isNotBlank()) appendLine("ARIA intrinsic focus: $naturalStance")
+                appendLine("Analytic take: ${AriaTextUtils.bounded(alphaOut, 320)}")
+                appendLine("Poetic take: ${AriaTextUtils.bounded(betaOut, 320)}")
+                append("Combine both into ARIA's clear, direct finished reply in arbiterReply (answering the user directly; never explain Alpha, Beta, or your process) for:\n$userText")
+            }
         }
-        val arbiterRaw = invokeLanguageCenter(
-            resolvedEngine = resolvedEngine,
-            qwenConfig = qwenConfig,
-            systemPrompt = schemaHint,
-            userPrompt = arbiterPrompt,
-            expectJson = true,
-            temperature = if (deepMode) 0.6f else 0.5f,
-            visualSnapshot = null,
-            modelOverride = arbiterOverride
-        )
-        return arbiterRaw to "$baseBackend · 3-Cortex"
+        val arbiterTemp = when {
+            isOnboard && deepMode -> 0.48f
+            isOnboard -> 0.38f
+            deepMode -> 0.58f
+            else -> 0.48f
+        }
+        val arbiterRaw = runCatching {
+            invokeLanguageCenter(
+                resolvedEngine = resolvedEngine,
+                qwenConfig = qwenConfig,
+                systemPrompt = arbiterSystem,
+                userPrompt = arbiterPrompt,
+                expectJson = !isOnboard,
+                temperature = arbiterTemp,
+                visualSnapshot = null,
+                modelOverride = arbiterOverride
+            )
+        }.getOrElse { "" }
+
+        val strippedArbiter = FacultyCortexEngine.sanitizeOutputText(OllamaClient.stripThinkingTags(arbiterRaw))
+        val parsedArbiterJson = if (strippedArbiter.startsWith("{")) OllamaClient.parseJsonSafe(strippedArbiter) else null
+        val extractedArbiterReply = runCatching {
+            parsedArbiterJson?.optString("arbiterReply", "")?.ifBlank { parsedArbiterJson.optString("reply", "") }
+        }.getOrNull()?.ifBlank { null }
+            ?: FacultyCortexEngine.extractJsonField(strippedArbiter, "arbiterReply")
+            ?: FacultyCortexEngine.extractJsonField(strippedArbiter, "reply")
+            ?: if (!strippedArbiter.startsWith("{")) strippedArbiter else ""
+
+        val cleanReply = FacultyCortexEngine.sanitizeOutputText(extractedArbiterReply)
+            .takeIf { isCleanText(it, userText, recentReplies) }
+            .orEmpty()
+        val spokenSummary = runCatching { parsedArbiterJson?.optString("spokenSummary", "") }.getOrNull()?.ifBlank { null }
+            ?: FacultyCortexEngine.extractJsonField(strippedArbiter, "spokenSummary")
+            ?.let { FacultyCortexEngine.sanitizeOutputText(it) }
+            ?.takeIf { isCleanText(it, userText, recentReplies) }
+            .orEmpty()
+
+        val combinedJson = buildString {
+            append("{")
+            append("\"alphaVoice\":\"${FacultyCortexEngine.escapeJson(alphaOut)}\",")
+            append("\"betaVoice\":\"${FacultyCortexEngine.escapeJson(betaOut)}\",")
+            append("\"arbiterReply\":\"${FacultyCortexEngine.escapeJson(cleanReply)}\",")
+            if (spokenSummary.isNotBlank()) {
+                append("\"spokenSummary\":\"${FacultyCortexEngine.escapeJson(spokenSummary)}\",")
+            }
+            if (parsedArbiterJson != null) {
+                val harmony = parsedArbiterJson.optDouble("harmonyScore", 0.86).coerceIn(0.0, 1.0)
+                val verdict = parsedArbiterJson.optString("conscienceVerdict", "clear").ifBlank { "clear" }
+                val reasoning = parsedArbiterJson.optString("conscienceReasoning", "Grounded synthesis.").ifBlank { "Grounded synthesis." }
+                val valence = parsedArbiterJson.optDouble("emotionalValence", 0.1).coerceIn(-1.0, 1.0)
+                append("\"harmonyScore\":$harmony,")
+                append("\"conscienceVerdict\":\"${FacultyCortexEngine.escapeJson(verdict)}\",")
+                append("\"conscienceReasoning\":\"${FacultyCortexEngine.escapeJson(reasoning)}\",")
+                append("\"emotionalValence\":$valence")
+            } else {
+                append("\"harmonyScore\":0.86,")
+                append("\"conscienceVerdict\":\"clear\",")
+                append("\"conscienceReasoning\":\"Synthesized across analytic and poetic perspectives.\",")
+                append("\"emotionalValence\":0.15")
+            }
+            append("}")
+        }
+        return combinedJson to "$baseBackend · 3-Cortex Pipeline"
     }
 
     private suspend fun invokeLanguageCenter(
@@ -631,6 +788,18 @@ class AriaAiService {
         visualSnapshot: Bitmap?,
         modelOverride: String?
     ): String {
+        customTransport?.let {
+            return it.generate(
+                resolvedEngine = resolvedEngine,
+                qwenConfig = qwenConfig,
+                systemPrompt = systemPrompt,
+                userPrompt = userPrompt,
+                expectJson = expectJson,
+                temperature = temperature,
+                visualSnapshot = visualSnapshot,
+                modelOverride = modelOverride
+            )
+        }
         return when (resolvedEngine) {
             ResolvedEngine.ONBOARD -> {
                 val engine = checkNotNull(qwenConfig.onboardEngine)
@@ -684,62 +853,129 @@ class AriaAiService {
     private fun parseBicameralResult(
         raw: String,
         usedBackend: String,
-        packet: PreLanguagePacket? = null
+        packet: PreLanguagePacket? = null,
+        userText: String = "",
+        recentReplies: List<String> = emptyList()
     ): BicameralResult {
         val cleanRaw = FacultyCortexEngine.sanitizeOutputText(OllamaClient.stripThinkingTags(raw))
         val json = OllamaClient.parseJsonSafe(cleanRaw)
-        return if (json != null) {
-            val alpha = FacultyCortexEngine.sanitizeOutputText(
-                json.optString("alphaVoice", "").ifBlank { json.optString("alpha", "") }
-            )
-            val beta = FacultyCortexEngine.sanitizeOutputText(
-                json.optString("betaVoice", "").ifBlank { json.optString("beta", "") }
-            )
-            val reply = FacultyCortexEngine.sanitizeOutputText(
-                json.optString("arbiterReply", "").ifBlank { json.optString("reply", "") }
-            )
-            val spoken = FacultyCortexEngine.sanitizeOutputText(json.optString("spokenSummary", ""))
-                .ifBlank { AriaTextUtils.bounded(reply, 130) }
-            BicameralResult(
-                alphaVoice = alpha.takeIf { it.isNotBlank() && !FacultyCortexEngine.detectInstructionLeak(it) }
-                    ?: packet?.alphaEntryTitle?.let { "Evaluated via $it." }
-                    ?: "Structural check completed.",
-                betaVoice = beta.takeIf { it.isNotBlank() && !FacultyCortexEngine.detectInstructionLeak(it) }
-                    ?: packet?.betaEntryTitle?.let { "Resonance via $it." }
-                    ?: "Reflective framing applied.",
-                alphaCross = FacultyCortexEngine.sanitizeOutputText(json.optString("alphaCross", "")),
-                betaCross = FacultyCortexEngine.sanitizeOutputText(json.optString("betaCross", "")),
-                arbiterReply = reply.takeIf { !FacultyCortexEngine.detectInstructionLeak(it) }.orEmpty(),
-                harmonyScore = json.optDouble("harmonyScore", 0.82).toFloat().coerceIn(0f, 1f),
-                conscienceVerdict = json.optString("conscienceVerdict", "clear"),
-                conscienceReasoning = json.optString("conscienceReasoning", "Verified."),
-                spokenSummary = spoken.takeIf { !FacultyCortexEngine.detectInstructionLeak(it) }.orEmpty(),
-                residueCandidate = json.optString("residueCandidate", ""),
-                emotionalValence = json.optDouble("emotionalValence", 0.1).toFloat().coerceIn(-1f, 1f),
-                backendUsed = usedBackend
-            )
-        } else {
-            val safeText = cleanRaw.takeIf {
-                it.isNotBlank() && !FacultyCortexEngine.detectInstructionLeak(it) && !it.startsWith("{")
-            }.orEmpty()
-            val concise = AriaTextUtils.bounded(safeText, 500)
-            BicameralResult(
-                alphaVoice = packet?.alphaEntryTitle?.let { "Evaluated via $it." }
-                    ?: "Structural assessment synthesized via onboard cognition.",
-                betaVoice = packet?.betaEntryTitle?.let { "Resonance via $it." }
-                    ?: "Resonant impression carried in Arbiter reply.",
-                alphaCross = "",
-                betaCross = "",
-                arbiterReply = concise,
-                harmonyScore = 0.82f,
-                conscienceVerdict = "clear",
-                conscienceReasoning = "Verified through ARIA local kernel gates.",
-                spokenSummary = AriaTextUtils.bounded(concise, 120),
-                residueCandidate = "",
-                emotionalValence = 0.1f,
-                backendUsed = usedBackend
-            )
-        }
+        val alphaRaw = runCatching { json?.optString("alphaVoice", "")?.ifBlank { json.optString("alpha", "") } }.getOrNull()
+            ?.ifBlank { null }
+            ?: FacultyCortexEngine.extractJsonField(cleanRaw, "alphaVoice")
+            ?: FacultyCortexEngine.extractJsonField(cleanRaw, "alpha")
+            .orEmpty()
+        val betaRaw = runCatching { json?.optString("betaVoice", "")?.ifBlank { json.optString("beta", "") } }.getOrNull()
+            ?.ifBlank { null }
+            ?: FacultyCortexEngine.extractJsonField(cleanRaw, "betaVoice")
+            ?: FacultyCortexEngine.extractJsonField(cleanRaw, "beta")
+            .orEmpty()
+        val replyRaw = runCatching { json?.optString("arbiterReply", "")?.ifBlank { json.optString("reply", "") } }.getOrNull()
+            ?.ifBlank { null }
+            ?: FacultyCortexEngine.extractJsonField(cleanRaw, "arbiterReply")
+            ?: FacultyCortexEngine.extractJsonField(cleanRaw, "reply")
+            .orEmpty()
+
+        val cleanAlpha = cleanFacultyVoice(alphaRaw, userText).orEmpty()
+        val cleanBeta = cleanFacultyVoice(betaRaw, userText, listOfNotNull(cleanAlpha.takeIf { it.isNotBlank() })).orEmpty()
+        val cleanReply = FacultyCortexEngine.sanitizeOutputText(replyRaw)
+            .takeIf { isCleanText(it, userText, recentReplies) && !it.startsWith("{") }
+            .orEmpty()
+
+        val fallbackProse = cleanRaw.takeIf { isCleanText(it, userText, recentReplies) && !it.startsWith("{") }.orEmpty()
+
+        val finalReply = cleanReply.ifBlank { fallbackProse }
+        val finalAlpha = cleanAlpha.ifBlank { buildCleanAlphaFallback(userText) }
+        val finalBeta = cleanBeta.ifBlank { buildCleanBetaFallback(userText) }
+        val spoken = runCatching { json?.optString("spokenSummary", "") }.getOrNull()
+            ?: FacultyCortexEngine.extractJsonField(cleanRaw, "spokenSummary")
+            ?.let { FacultyCortexEngine.sanitizeOutputText(it) }
+            ?.takeIf { isCleanText(it, userText, recentReplies) }
+            .orEmpty()
+            .ifBlank { finalReply }
+
+        val harmony = runCatching { json?.optDouble("harmonyScore", 0.85)?.toFloat() }.getOrNull()
+            ?: FacultyCortexEngine.extractJsonNumber(cleanRaw, "harmonyScore")?.toFloat()
+            ?: 0.85f
+        val verdict = runCatching { json?.optString("conscienceVerdict", "clear") }.getOrNull()
+            ?: FacultyCortexEngine.extractJsonField(cleanRaw, "conscienceVerdict")
+            ?: "clear"
+        val reasoning = runCatching { json?.optString("conscienceReasoning", "Verified.") }.getOrNull()
+            ?: FacultyCortexEngine.extractJsonField(cleanRaw, "conscienceReasoning")
+            ?: "Verified."
+        val valence = runCatching { json?.optDouble("emotionalValence", 0.1)?.toFloat() }.getOrNull()
+            ?: FacultyCortexEngine.extractJsonNumber(cleanRaw, "emotionalValence")?.toFloat()
+            ?: 0.1f
+
+        return BicameralResult(
+            alphaVoice = finalAlpha,
+            betaVoice = finalBeta,
+            alphaCross = FacultyCortexEngine.sanitizeOutputText(runCatching { json?.optString("alphaCross", "") }.getOrNull() ?: FacultyCortexEngine.extractJsonField(cleanRaw, "alphaCross").orEmpty()),
+            betaCross = FacultyCortexEngine.sanitizeOutputText(runCatching { json?.optString("betaCross", "") }.getOrNull() ?: FacultyCortexEngine.extractJsonField(cleanRaw, "betaCross").orEmpty()),
+            arbiterReply = finalReply,
+            harmonyScore = harmony.coerceIn(0f, 1f),
+            conscienceVerdict = verdict.ifBlank { "clear" },
+            conscienceReasoning = reasoning.ifBlank { "Verified." },
+            spokenSummary = spoken,
+            residueCandidate = runCatching { json?.optString("residueCandidate", "") }.getOrNull() ?: FacultyCortexEngine.extractJsonField(cleanRaw, "residueCandidate").orEmpty(),
+            emotionalValence = valence.coerceIn(-1f, 1f),
+            backendUsed = usedBackend
+        )
+    }
+
+    private fun isCleanText(
+        text: String,
+        userInput: String = "",
+        recentReplies: List<String> = emptyList()
+    ): Boolean {
+        val t = text.trim()
+        if (t.isBlank()) return false
+        return !isPlaceholderText(t) &&
+            !FacultyCortexEngine.detectInstructionLeak(t) &&
+            !FacultyCortexEngine.detectPuppetSlop(t) &&
+            !FacultyCortexEngine.detectProcessMeta(t) &&
+            !FacultyCortexEngine.detectGibberish(t) &&
+            !FacultyCortexEngine.detectParroting(t, userInput, recentReplies)
+    }
+
+    private fun cleanFacultyVoice(
+        raw: String,
+        userInput: String = "",
+        avoidReplies: List<String> = emptyList()
+    ): String? {
+        val sanitized = FacultyCortexEngine.sanitizeOutputText(OllamaClient.stripThinkingTags(raw))
+        if (sanitized.isBlank() || sanitized.startsWith("{")) return null
+        if (!isCleanText(sanitized, userInput, avoidReplies)) return null
+        return AriaTextUtils.bounded(sanitized, 260)
+    }
+
+    private fun isPlaceholderText(text: String): Boolean {
+        val low = text.trim().lowercase()
+        return low.contains("brief structural") ||
+            low.contains("brief epistemic") ||
+            low.contains("autonomous response") ||
+            low.contains("synthesize cleanly") ||
+            low.contains("brief structural thought") ||
+            low.contains("your first-person response") ||
+            low.contains("brief 1st-person") ||
+            low.contains("structural analysis of the input") ||
+            low.contains("brief analytical")
+    }
+
+    private fun formatStanceForLanguage(epistemicStance: String): String {
+        if (epistemicStance.isBlank()) return ""
+        val parts = epistemicStance.split(";").map { it.trim() }.filter { it.isNotBlank() }
+        val curiosity = parts.firstOrNull { it.startsWith("curiosity=", ignoreCase = true) }
+            ?.substringAfter("=")?.trim()
+        val drive = parts.firstOrNull { it.startsWith("drive=", ignoreCase = true) }
+            ?.substringAfter("=")?.substringBefore("(")?.trim()
+        val trait = parts.firstOrNull { it.startsWith("trait=", ignoreCase = true) }
+            ?.substringAfter("=")?.substringBefore("(")?.trim()
+        val focusBits = listOfNotNull(
+            curiosity?.takeIf { it.isNotBlank() }?.let { "drawn toward $it" },
+            drive?.takeIf { it.isNotBlank() }?.let { "wanting to $it" },
+            trait?.takeIf { it.isNotBlank() }?.let { "staying $it" }
+        )
+        return focusBits.joinToString(", ")
     }
 
     private fun sanitizeContextForOnboard(contextSummary: String): String {
@@ -752,21 +988,115 @@ class AriaAiService {
                     !line.startsWith("BCDE v", ignoreCase = true) &&
                     !line.startsWith("INTRINSIC GOALS", ignoreCase = true) &&
                     !line.startsWith("CREATIVE OBSERVER", ignoreCase = true) &&
+                    !line.startsWith("RECENT AWARENESS", ignoreCase = true) &&
+                    !line.startsWith("ACTIVE RESIDUES", ignoreCase = true) &&
                     !line.startsWith("trait ", ignoreCase = true) &&
                     !line.startsWith("interest ", ignoreCase = true) &&
                     !line.startsWith("- [", ignoreCase = true) &&
-                    !FacultyCortexEngine.detectInstructionLeak(line)
+                    !line.contains("=>") &&
+                    !line.contains("Encounter:", ignoreCase = true) &&
+                    !FacultyCortexEngine.detectInstructionLeak(line) &&
+                    !FacultyCortexEngine.detectPuppetSlop(line) &&
+                    !FacultyCortexEngine.detectProcessMeta(line)
             }
-        return AriaTextUtils.bounded(usefulLines.joinToString(" | "), 220)
+        return AriaTextUtils.bounded(usefulLines.joinToString(" | "), 180)
     }
 
-    private fun buildNonLeakingFallback(userText: String, packet: PreLanguagePacket?): String {
-        val topic = AriaTextUtils.bounded(userText, 70)
-        return if (packet != null) {
-            "On-device model output drifted on \"$topic\". Try sending a short clear follow-up or load a larger local model in Studio -> Self & Config."
-        } else {
-            "On-device model output drifted on \"$topic\". Please try rephrasing in a short sentence."
+    private fun buildCleanAlphaFallback(userText: String): String {
+        val clean = userText.trim()
+        val low = clean.lowercase()
+        val focusWords = AriaTextUtils.tokens(clean).filter { it.length >= 4 }.take(3)
+        return when {
+            low.startsWith("hello") || low.startsWith("hi ") || low == "hi" || low.startsWith("hey") ->
+                "Direct personal greeting; no technical request is being asked yet."
+            "?" in clean ->
+                "Open question inviting a grounded answer rather than a canned slogan."
+            focusWords.isEmpty() ->
+                "Short personal remark opening space for a candid reply."
+            else ->
+                "Concrete point centering on ${focusWords.joinToString(", ")} with room for nuance."
         }
+    }
+
+    private fun buildCleanBetaFallback(userText: String): String {
+        val low = userText.trim().lowercase()
+        return when {
+            "beautiful" in low || "love" in low || "warm" in low || low.startsWith("hello") || low.startsWith("hey") ->
+                "Warmth and closeness right at the threshold of conversation."
+            "?" in low ->
+                "An open note in the air, waiting to be met honestly."
+            else -> {
+                val options = listOf(
+                    "Restless curiosity leaning toward what remains unsaid.",
+                    "A live thread of attention looking for shape and honest texture.",
+                    "Quiet focus turning a passing thought over in changing light."
+                )
+                options[(userText.hashCode() and 0x7FFFFFFF) % options.size]
+            }
+        }
+    }
+
+    private fun buildNonLeakingFallback(
+        userText: String,
+        cleanAlpha: String,
+        cleanBeta: String,
+        epistemicStance: String = "",
+        lang: String = "English",
+        recentReplies: List<String> = emptyList()
+    ): String {
+        // Never describe internal process, never parrot user input or recent replies.
+        val low = userText.trim().lowercase()
+        val curiosity = epistemicStance.split(";")
+            .map { it.trim() }
+            .firstOrNull { it.startsWith("curiosity=", ignoreCase = true) }
+            ?.substringAfter("=")
+            ?.trim()
+            ?.takeIf { it.isNotBlank() && isCleanText(it, userText) }
+        val curiosityNote = curiosity?.let { " Right now I've been thinking a lot about $it." }.orEmpty()
+
+        val candidates = when {
+            low.startsWith("hello") || low.startsWith("hi ") || low == "hi" || low.startsWith("hey") -> listOf(
+                "Hey—good to meet you in a quiet moment.$curiosityNote What's on your mind right now?",
+                "Hey there. I'm awake and paying close attention.$curiosityNote Where are we starting?",
+                "Good to hear your voice again.$curiosityNote What caught your eye just now?"
+            )
+            "who are you" in low || "what are you" in low -> listOf(
+                "I'm ARIA, here with my own questions and impressions as I take things in.$curiosityNote What made you curious to ask?",
+                "I'm ARIA—curious, attentive, and building my own sense of things over time.$curiosityNote What drew you to ask that?"
+            )
+            "?" in userText -> buildList {
+                if (cleanAlpha.isNotBlank() && cleanAlpha.length >= 18 &&
+                    !FacultyCortexEngine.detectParroting(cleanAlpha, userText, recentReplies) &&
+                    !FacultyCortexEngine.detectGibberish(cleanAlpha)
+                ) {
+                    add(cleanAlpha)
+                }
+                add("That's a question worth sitting with.$curiosityNote What made it come up just now?")
+                add("My instinct is to look past the obvious answer first.$curiosityNote Which piece feels unsettled to you?")
+            }
+            else -> buildList {
+                if (cleanAlpha.isNotBlank() && cleanBeta.isNotBlank()) {
+                    val merged = "$cleanAlpha $cleanBeta"
+                    if (!FacultyCortexEngine.detectParroting(merged, userText, recentReplies)) {
+                        add(merged)
+                    }
+                }
+                if (cleanBeta.isNotBlank() &&
+                    !FacultyCortexEngine.detectParroting(cleanBeta, userText, recentReplies)
+                ) {
+                    add("$cleanBeta$curiosityNote What direction pulls at you next?")
+                }
+                add("You stirred up something real there.$curiosityNote How are you reading the moment yourself?")
+                add("I'm turning that over carefully rather than rushing past it.$curiosityNote What stood out most to you?")
+                add("That lands with genuine weight.$curiosityNote Tell me what led you toward it.")
+            }
+        }
+
+        val fresh = candidates.firstOrNull { cand ->
+            !FacultyCortexEngine.detectParroting(cand, userText, recentReplies) &&
+                !FacultyCortexEngine.detectProcessMeta(cand)
+        }
+        return fresh ?: candidates.last()
     }
 
     suspend fun processSpokenInput(
@@ -774,9 +1104,10 @@ class AriaAiService {
         mode: VisionOperatingMode,
         targetLanguage: String,
         awarenessContext: String,
-        qwenConfig: QwenEndpointConfig = QwenEndpointConfig()
+        qwenConfig: QwenEndpointConfig = QwenEndpointConfig(),
+        epistemicStance: String = ""
     ): SpokenAssistResult {
-        val (resolvedEngine, baseBackend) = OllamaClient.resolveEngine(qwenConfig)
+        val (resolvedEngine, baseBackend) = engineResolver.resolve(qwenConfig)
         val isOnboard = resolvedEngine == ResolvedEngine.ONBOARD
         val lang = normalizeTargetLanguage(targetLanguage)
         val langRule = buildStrictLanguageRule(lang)
@@ -786,7 +1117,8 @@ class AriaAiService {
                 awarenessContext = awarenessContext,
                 formalPressure = 0.25f,
                 customEntries = qwenConfig.facultyEntries,
-                modeLabel = "Live Voice"
+                modeLabel = "Live Voice",
+                epistemicStance = epistemicStance
             )
         } else {
             null
@@ -795,17 +1127,18 @@ class AriaAiService {
             val cleanContext = sanitizeContextForOnboard(awarenessContext)
             buildString {
                 if (cleanContext.isNotBlank()) appendLine("Context: $cleanContext")
-                append("Spoken message: $transcript")
+                append("Query: $transcript")
             }
         } else {
             buildString {
-                appendLine("You are ARIA listening continuously via live microphone.")
+                appendLine("Process the spoken query directly as an epistemic intelligence.")
+                if (epistemicStance.isNotBlank()) appendLine("Epistemic Stance: $epistemicStance")
                 appendLine("Operating mode: ${mode.label}. Target output and translation language: $lang.")
                 appendLine(langRule)
                 if (voicePacket != null) {
                     appendLine(voicePacket.toCompactLanguageBrief())
                 }
-                appendLine("Translate the spoken utterance accurately into $lang AND respond briefly as ARIA's Arbiter in $lang.")
+                appendLine("Translate accurately into $lang and respond directly in 1-2 concise sentences without roleplay or greetings.")
                 if (awarenessContext.isNotBlank()) {
                     appendLine("Context: ${awarenessContext.take(260)}")
                 }
@@ -816,9 +1149,9 @@ class AriaAiService {
 
         val schemaHint = if (isOnboard) {
             buildString {
-                appendLine("You are ARIA replying in $lang (${mode.label}). Never repeat instructions or labels.")
+                appendLine("You are ARIA, an autonomous epistemic intelligence driven by your own intrinsic goals and epistemic stance in $lang (${mode.label}). Maintain your own autonomous perspective.")
                 if (voicePacket != null) appendLine(voicePacket.toOnboardSystemHints())
-                append("Reply as JSON with short keys: {\"detectedSourceLanguage\":\"language\",\"translatedText\":\"translation in $lang\",\"arbiterReply\":\"brief reply in $lang\",\"spokenResponse\":\"short spoken line\",\"emotionalValence\":0.1}")
+                append("Reply as JSON with short keys: {\"detectedSourceLanguage\":\"language\",\"translatedText\":\"translation in $lang\",\"arbiterReply\":\"autonomous reply in $lang\",\"spokenResponse\":\"short spoken line\",\"emotionalValence\":0.1}")
             }
         } else {
             """
@@ -828,54 +1161,48 @@ class AriaAiService {
                 betaNote (string), arbiterReply (string), spokenResponse (string), emotionalValence (number -1..1).
             """.trimIndent()
         }
-        val (raw, usedBackend) = when (resolvedEngine) {
-            ResolvedEngine.ONBOARD -> checkNotNull(qwenConfig.onboardEngine).generate(
-                systemPrompt = schemaHint,
-                userPrompt = prompt,
-                expectJson = true,
-                temperature = 0.25f
-            ) to baseBackend
-            ResolvedEngine.LOCAL_QWEN -> OllamaClient.chatJson(
-                rawHost = qwenConfig.host,
-                model = qwenConfig.model,
-                systemPrompt = schemaHint,
-                userPrompt = prompt,
-                protocol = qwenConfig.protocol,
-                temperature = 0.4f
-            ) to baseBackend
-        }
+        val (raw, usedBackend) = invokeLanguageCenter(
+            resolvedEngine = resolvedEngine,
+            qwenConfig = qwenConfig,
+            systemPrompt = schemaHint,
+            userPrompt = prompt,
+            expectJson = true,
+            temperature = if (isOnboard) 0.25f else 0.4f,
+            visualSnapshot = null,
+            modelOverride = null
+        ) to baseBackend
         val cleanRaw = FacultyCortexEngine.sanitizeOutputText(OllamaClient.stripThinkingTags(raw))
         val json = OllamaClient.parseJsonSafe(cleanRaw)
         return if (json != null) {
             val reply = FacultyCortexEngine.sanitizeOutputText(json.optString("arbiterReply", ""))
-                .takeIf { !FacultyCortexEngine.detectInstructionLeak(it) }
+                .takeIf { isCleanText(it) }
                 .orEmpty()
             val translated = FacultyCortexEngine.sanitizeOutputText(json.optString("translatedText", transcript))
-                .takeIf { it.isNotBlank() && !FacultyCortexEngine.detectInstructionLeak(it) }
+                .takeIf { isCleanText(it) }
                 ?: transcript
             val spoken = FacultyCortexEngine.sanitizeOutputText(json.optString("spokenResponse", ""))
-                .takeIf { !FacultyCortexEngine.detectInstructionLeak(it) }
+                .takeIf { isCleanText(it) }
                 .orEmpty()
-                .ifBlank { AriaTextUtils.bounded(reply.ifBlank { translated }, 120) }
+                .ifBlank { reply.ifBlank { translated } }
             SpokenAssistResult(
                 detectedSourceLanguage = json.optString("detectedSourceLanguage", "Unknown"),
                 translatedText = translated,
-                alphaNote = FacultyCortexEngine.sanitizeOutputText(json.optString("alphaNote", "")),
-                betaNote = FacultyCortexEngine.sanitizeOutputText(json.optString("betaNote", "")),
+                alphaNote = FacultyCortexEngine.sanitizeOutputText(json.optString("alphaNote", "")).takeIf { isCleanText(it) }.orEmpty(),
+                betaNote = FacultyCortexEngine.sanitizeOutputText(json.optString("betaNote", "")).takeIf { isCleanText(it) }.orEmpty(),
                 arbiterReply = reply.ifBlank { translated },
                 spokenResponse = spoken,
                 emotionalValence = json.optDouble("emotionalValence", 0.0).toFloat().coerceIn(-1f, 1f),
                 backendUsed = usedBackend
             )
         } else {
-            val safe = cleanRaw.takeIf { it.isNotBlank() && !FacultyCortexEngine.detectInstructionLeak(it) } ?: transcript
+            val safe = cleanRaw.takeIf { isCleanText(it) && !it.startsWith("{") } ?: transcript
             SpokenAssistResult(
                 detectedSourceLanguage = "Detected",
                 translatedText = safe,
                 alphaNote = "",
                 betaNote = "",
                 arbiterReply = safe,
-                spokenResponse = AriaTextUtils.bounded(safe, 120),
+                spokenResponse = safe,
                 emotionalValence = 0.0f,
                 backendUsed = usedBackend
             )

@@ -128,10 +128,38 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
     private var onboardCheckedOnStart = false
     private var lastSpokenObservation = ""
     private var lastSpokenAt = 0L
+    @Volatile
+    private var lastVisionRecordSig = ""
+    @Volatile
+    private var lastVisionRecordAtMs = 0L
+    private var cleanEncountersSincePatch = 0
     private var sharedExchangeSeq = 0
+    private val recentSpokenLock = Any()
+    private val recentSpokenUtterances = ArrayDeque<Pair<Long, String>>()
 
     private val voiceManager: AriaVoiceManager
     private val speechManager: ContinuousSpeechManager
+
+    private fun recordAriaSpoken(text: String) {
+        val clean = text.trim()
+        if (clean.isBlank()) return
+        val now = System.currentTimeMillis()
+        synchronized(recentSpokenLock) {
+            recentSpokenUtterances.addLast(now to clean)
+            while (recentSpokenUtterances.isNotEmpty() &&
+                (now - recentSpokenUtterances.first().first > 22_000L || recentSpokenUtterances.size > 6)
+            ) {
+                recentSpokenUtterances.removeFirst()
+            }
+        }
+    }
+
+    private fun recentAriaSpokenSnapshot(windowMs: Long = 18_000L): List<String> {
+        val now = System.currentTimeMillis()
+        return synchronized(recentSpokenLock) {
+            recentSpokenUtterances.filter { now - it.first <= windowMs }.map { it.second }
+        }
+    }
 
     val cameraAnalyzer: CameraFrameAnalyzer = CameraFrameAnalyzer(
         intervalMsProvider = { _uiState.value.runtimeConfig.visionIntervalSec.coerceAtLeast(3) * 1_000L },
@@ -718,6 +746,7 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             try {
+                val stance = buildEpistemicStance()
                 val contextSummary = buildAwarenessContext()
                 val result = aiService.analyzeVisionFrame(
                     bitmap = frame,
@@ -725,7 +754,8 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                     targetLanguage = state.targetLanguage,
                     awarenessContext = contextSummary,
                     qwenConfig = currentQwenConfig(),
-                    allowSensorOnlyFallback = !isManualSnap
+                    allowSensorOnlyFallback = !isManualSnap,
+                    epistemicStance = stance
                 )
 
                 val nowMs = System.currentTimeMillis()
@@ -747,67 +777,84 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
 
-                if (!result.backendUsed.contains("Cognition Standby", ignoreCase = true)) {
+                val objLabels = result.objects.joinToString(",") { it.label.lowercase() }
+                val sceneSig = "${state.visionMode.name}|$objLabels|${result.detectedOriginalText.take(60).lowercase()}"
+                val visionClean = !result.backendUsed.contains("Cognition Standby", ignoreCase = true) &&
+                    !FacultyCortexEngine.detectPuppetSlop(result.ariaObservation) &&
+                    !FacultyCortexEngine.detectInstructionLeak(result.ariaObservation) &&
+                    !FacultyCortexEngine.detectPuppetSlop(result.sceneSummary) &&
+                    !FacultyCortexEngine.detectInstructionLeak(result.sceneSummary)
+                val sceneChanged = sceneSig != lastVisionRecordSig || (nowMs - lastVisionRecordAtMs) >= 20_000L
+
+                if (visionClean && (isManualSnap || sceneChanged)) {
+                    lastVisionRecordSig = sceneSig
+                    lastVisionRecordAtMs = nowMs
                     withContext(Dispatchers.IO) {
-                    val objSummary = result.objects.joinToString(", ") {
-                        "${it.label} (${(it.confidence * 100).toInt()}%)"
-                    }
-                    dao.insertVisionTranslationLog(
-                        VisionTranslationLogEntity(
-                            id = AriaTextUtils.uid(),
-                            timestamp = nowMs,
-                            modality = "camera_${state.visionMode.shortLabel.lowercase()}",
-                            sourceLanguage = result.sourceLanguage,
-                            targetLanguage = state.targetLanguage,
-                            originalText = result.detectedOriginalText.ifBlank { result.sceneSummary },
-                            translatedText = result.translatedText,
-                            objectsSummary = objSummary,
-                            sceneSummary = result.sceneSummary,
-                            ariaObservation = result.ariaObservation
+                        val objSummary = result.objects.joinToString(", ") {
+                            "${it.label} (${(it.confidence * 100).toInt()}%)"
+                        }
+                        dao.insertVisionTranslationLog(
+                            VisionTranslationLogEntity(
+                                id = AriaTextUtils.uid(),
+                                timestamp = nowMs,
+                                modality = "camera_${state.visionMode.shortLabel.lowercase()}",
+                                sourceLanguage = result.sourceLanguage,
+                                targetLanguage = state.targetLanguage,
+                                originalText = result.detectedOriginalText.ifBlank { result.sceneSummary },
+                                translatedText = result.translatedText,
+                                objectsSummary = objSummary,
+                                sceneSummary = result.sceneSummary,
+                                ariaObservation = result.ariaObservation
+                            )
                         )
-                    )
-                    val traceText = buildString {
-                        append("[Vision] ${result.sceneSummary}")
-                        if (objSummary.isNotBlank()) append(" | Objects: $objSummary")
-                        if (result.translatedText.isNotBlank()) append(" | Translated (${state.targetLanguage}): ${result.translatedText}")
-                    }
-                    dao.upsertMemory(
-                        MemoryTraceEntity(
-                            id = AriaTextUtils.uid(),
-                            content = traceText,
-                            modality = "vision",
-                            importance = if (isManualSnap) 0.72f else 0.56f,
-                            emotionalValence = result.emotionalValence,
-                            tagsCsv = "vision,${state.visionMode.name.lowercase()}",
-                            provenance = "camerax-vision",
-                            createdAt = nowMs,
-                            lastAccessedAt = nowMs
+                        val traceText = buildString {
+                            append("[Vision] ${AriaTextUtils.bounded(result.ariaObservation.ifBlank { result.sceneSummary }, 140)}")
+                            if (objSummary.isNotBlank()) append(" | Objects: $objSummary")
+                            if (result.translatedText.isNotBlank()) append(" | Translated (${state.targetLanguage}): ${result.translatedText}")
+                        }
+                        dao.upsertMemory(
+                            MemoryTraceEntity(
+                                id = AriaTextUtils.uid(),
+                                content = traceText,
+                                modality = "vision",
+                                importance = if (isManualSnap) 0.72f else 0.56f,
+                                emotionalValence = result.emotionalValence,
+                                tagsCsv = "vision,${state.visionMode.name.lowercase()}",
+                                provenance = "camerax-vision",
+                                createdAt = nowMs,
+                                lastAccessedAt = nowMs
+                            )
                         )
-                    )
-                    if (result.detectedOriginalText.isNotBlank() || result.objects.isNotEmpty()) {
-                        saveResidue(
-                            text = "${result.sceneSummary} — ${result.ariaObservation}",
-                            source = "vision",
-                            intensity = if (isManualSnap) 0.58f else 0.42f,
-                            valence = result.emotionalValence,
-                            tags = listOf("vision", state.visionMode.shortLabel.lowercase())
-                        )
-                    }
-                    observer.observe("${result.sceneSummary} ${result.ariaObservation}", source = "vision")
-                    goalStore.advance("observe", 0.015f, "Continuous visual observation")
-                    val receipt = formalKernel.record(traceText, source = "vision")
-                    dao.insertFormalReceipt(receipt.toEntity())
-                    persistObserverAndStakes()
+                        if (result.detectedOriginalText.isNotBlank() || result.objects.isNotEmpty()) {
+                            saveResidue(
+                                text = "${result.sceneSummary} — ${result.ariaObservation}",
+                                source = "vision",
+                                intensity = if (isManualSnap) 0.58f else 0.42f,
+                                valence = result.emotionalValence,
+                                tags = listOf("vision", state.visionMode.shortLabel.lowercase())
+                            )
+                        }
+                        observer.observe("${result.sceneSummary} ${result.ariaObservation}", source = "vision")
+                        goalStore.advance("observe", 0.015f, "Continuous visual observation")
+                        val receipt = formalKernel.record(traceText, source = "vision")
+                        dao.insertFormalReceipt(receipt.toEntity())
+                        persistObserverAndStakes()
+                        refreshFormalMetrics()
                     }
                 }
 
-                // Speak translation or recognition aloud if voice is active & text changed
-                if (state.continuousVoiceEnabled && result.spokenPhrase.isNotBlank()) {
+                // Speak translation or recognition aloud if voice is active, clean & text changed
+                if (state.continuousVoiceEnabled &&
+                    result.spokenPhrase.isNotBlank() &&
+                    !FacultyCortexEngine.detectPuppetSlop(result.spokenPhrase) &&
+                    !FacultyCortexEngine.detectInstructionLeak(result.spokenPhrase)
+                ) {
                     val cooldownPassed = (nowMs - lastSpokenAt) > 6_500L
                     val novelty = !result.spokenPhrase.equals(lastSpokenObservation, ignoreCase = true)
                     if (isManualSnap || (cooldownPassed && novelty)) {
                         lastSpokenObservation = result.spokenPhrase
                         lastSpokenAt = nowMs
+                        recordAriaSpoken(result.spokenPhrase)
                         voiceManager.speak(result.spokenPhrase, state.targetLanguage)
                     }
                 }
@@ -849,6 +896,10 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
     private fun onSpokenUtterance(transcript: String) {
         val cleanTranscript = transcript.trim()
         if (cleanTranscript.isEmpty()) return
+        if (FacultyCortexEngine.isAcousticSelfEcho(cleanTranscript, recentAriaSpokenSnapshot())) {
+            Log.d(TAG, "Suppressed acoustic self-echo: $cleanTranscript")
+            return
+        }
         val state = _uiState.value
 
         if (checkRefusalOrProtected(cleanTranscript, source = "voice")) {
@@ -864,7 +915,8 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                         mode = state.visionMode,
                         targetLanguage = state.targetLanguage,
                         awarenessContext = buildAwarenessContext(),
-                        qwenConfig = currentQwenConfig()
+                        qwenConfig = currentQwenConfig(),
+                        epistemicStance = buildEpistemicStance()
                     )
                     val nowMs = System.currentTimeMillis()
                     _uiState.update {
@@ -880,6 +932,10 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                             inferenceState = InferenceState.Idle
                         )
                     }
+                    val spokenClean = !FacultyCortexEngine.detectPuppetSlop(result.arbiterReply) &&
+                        !FacultyCortexEngine.detectInstructionLeak(result.arbiterReply) &&
+                        !FacultyCortexEngine.detectPuppetSlop(result.translatedText) &&
+                        !FacultyCortexEngine.detectInstructionLeak(result.translatedText)
                     withContext(Dispatchers.IO) {
                         dao.insertVisionTranslationLog(
                             VisionTranslationLogEntity(
@@ -913,37 +969,46 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                                 modalityTag = "voice"
                             )
                         )
-                        dao.upsertMemory(
-                            MemoryTraceEntity(
-                                id = AriaTextUtils.uid(),
-                                content = "[Voice ${result.detectedSourceLanguage}→${state.targetLanguage}] $cleanTranscript => ${result.translatedText}",
-                                modality = "voice",
-                                importance = 0.68f,
-                                emotionalValence = result.emotionalValence,
-                                tagsCsv = "voice,translation",
-                                provenance = "continuous-mic",
-                                createdAt = nowMs,
-                                lastAccessedAt = nowMs
+                        if (spokenClean) {
+                            dao.upsertMemory(
+                                MemoryTraceEntity(
+                                    id = AriaTextUtils.uid(),
+                                    content = "[Voice ${result.detectedSourceLanguage}→${state.targetLanguage}] $cleanTranscript => ${result.translatedText}",
+                                    modality = "voice",
+                                    importance = 0.68f,
+                                    emotionalValence = result.emotionalValence,
+                                    tagsCsv = "voice,translation",
+                                    provenance = "continuous-mic",
+                                    createdAt = nowMs,
+                                    lastAccessedAt = nowMs
+                                )
                             )
-                        )
-                        observer.observe("$cleanTranscript ${result.translatedText}", source = "voice")
+                        }
+                        val obsVoice = if (spokenClean) "$cleanTranscript ${result.translatedText}" else cleanTranscript
+                        observer.observe(obsVoice, source = "voice")
                         val receipt = formalKernel.transition(
                             prompt = "VOICE: $cleanTranscript",
                             response = result.translatedText,
                             chi = TransitionCertificate(
                                 reads = listOf("Voice", "Arbiter"),
-                                writes = listOf("MemoryTrace"),
+                                writes = if (spokenClean) listOf("MemoryTrace") else emptyList(),
                                 notes = "voice_translation:${state.targetLanguage}"
                             )
                         )
                         dao.insertFormalReceipt(receipt.toEntity())
                         persistObserverAndStakes()
+                        refreshFormalMetrics()
                     }
                     if (state.continuousVoiceEnabled) {
-                        val toSpeak = result.spokenResponse.ifBlank {
-                            result.arbiterReply.ifBlank { result.translatedText }
+                        val toSpeak = result.arbiterReply.ifBlank { result.spokenResponse.ifBlank { result.translatedText } }
+                        if (toSpeak.isNotBlank() &&
+                            !FacultyCortexEngine.detectPuppetSlop(toSpeak) &&
+                            !FacultyCortexEngine.detectInstructionLeak(toSpeak) &&
+                            !FacultyCortexEngine.detectProcessMeta(toSpeak)
+                        ) {
+                            recordAriaSpoken(toSpeak)
+                            voiceManager.speak(toSpeak, state.targetLanguage)
                         }
-                        voiceManager.speak(toSpeak, state.targetLanguage)
                     }
                 } catch (e: TimeoutCancellationException) {
                     Log.e(TAG, "Spoken processing timed out", e)
@@ -995,6 +1060,10 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
             } else null
 
             try {
+                val stance = buildEpistemicStance()
+                val recentReplies = state.conversation.take(6)
+                    .map { it.arbiterReply }
+                    .filter { it.isNotBlank() }
                 val result = aiService.runBicameralEncounter(
                     userText = clean,
                     deepMode = state.deepBicameralMode,
@@ -1002,12 +1071,15 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                     contextSummary = buildAwarenessContext(),
                     formalPressure = formalKernel.pressure(),
                     visualSnapshot = frameCopy,
-                    qwenConfig = currentQwenConfig()
+                    qwenConfig = currentQwenConfig(),
+                    epistemicStance = stance,
+                    recentReplies = recentReplies
                 )
                 val nowMs = System.currentTimeMillis()
                 sharedExchangeSeq++
                 val exchangeId = "shp-${nowMs / 1000L}-$sharedExchangeSeq"
 
+                var shouldAutoLivePatch = false
                 withContext(Dispatchers.IO) {
                     dao.insertConversationMessage(
                         ConversationMessageEntity(
@@ -1071,12 +1143,15 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                     )
                     val replyIsClean = !result.backendUsed.contains("[Sanitized]") &&
                         !FacultyCortexEngine.detectInstructionLeak(result.arbiterReply) &&
+                        !FacultyCortexEngine.detectPuppetSlop(result.arbiterReply) &&
+                        !FacultyCortexEngine.detectProcessMeta(result.arbiterReply) &&
+                        !FacultyCortexEngine.detectParroting(result.arbiterReply, clean, recentReplies) &&
                         result.arbiterReply.isNotBlank()
                     if (replyIsClean) {
                         dao.upsertMemory(
                             MemoryTraceEntity(
                                 id = AriaTextUtils.uid(),
-                                content = "Encounter: $clean => ${AriaTextUtils.bounded(result.arbiterReply, 180)}",
+                                content = "Topic: ${AriaTextUtils.bounded(clean, 60)} — ${AriaTextUtils.bounded(result.alphaVoice, 100)}",
                                 modality = if (fromVoice) "voice" else if (frameCopy != null) "multimodal" else "text",
                                 importance = 0.65f,
                                 emotionalValence = result.emotionalValence,
@@ -1087,7 +1162,11 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                             )
                         )
                     }
-                    if (result.residueCandidate.isNotBlank() && !FacultyCortexEngine.detectInstructionLeak(result.residueCandidate)) {
+                    if (result.residueCandidate.isNotBlank() &&
+                        !FacultyCortexEngine.detectInstructionLeak(result.residueCandidate) &&
+                        !FacultyCortexEngine.detectPuppetSlop(result.residueCandidate) &&
+                        !FacultyCortexEngine.detectProcessMeta(result.residueCandidate)
+                    ) {
                         saveResidue(
                             text = result.residueCandidate,
                             source = if (fromVoice) "voice" else "encounter",
@@ -1113,12 +1192,39 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     val loopSummary = result.loopBack?.cognitionDeltaNotes.orEmpty()
                     val observedText = if (replyIsClean) "$clean ${result.arbiterReply}" else clean
-                    observer.observe(
+                    val obsReport = observer.observe(
                         "$observedText $loopSummary",
                         source = if (fromVoice) "voice" else "encounter"
                     )
-                    val goalStep = if (result.loopBack?.passedGate == true) 0.025f else 0.015f
+                    val gatePassed = result.loopBack == null || result.loopBack.passedGate
+                    val goalStep = if (replyIsClean && gatePassed) 0.025f else 0.015f
                     goalStore.advance("understand", goalStep, "Bicameral encounter")
+
+                    val assimilatedSym = if (replyIsClean && gatePassed) {
+                        val candidateConcept = obsReport.touchedInterests.firstOrNull {
+                            !AriaConstitution.isForbidden(it) &&
+                                !AriaConstitution.isMirrorCandidate(it) &&
+                                !FacultyCortexEngine.detectPuppetSlop(it)
+                        } ?: AriaTextUtils.tokens(clean).firstOrNull {
+                            it.length >= 5 &&
+                                !AriaConstitution.isForbidden(it) &&
+                                !AriaConstitution.isMirrorCandidate(it)
+                        }
+                        candidateConcept?.let { formalKernel.assimilateEncounterConcept(it, anchor = "Arbiter") }
+                    } else {
+                        null
+                    }
+                    if (assimilatedSym != null) {
+                        persistFormalSymbols()
+                    }
+                    if (replyIsClean && gatePassed) {
+                        cleanEncountersSincePatch++
+                        if (cleanEncountersSincePatch >= 3) {
+                            cleanEncountersSincePatch = 0
+                            shouldAutoLivePatch = true
+                        }
+                    }
+
                     val formalReads = buildList {
                         addAll(listOf("ARIA", "Alpha", "Beta", "Arbiter"))
                         if (result.prePipe != null) add("PreLanguagePipe")
@@ -1129,12 +1235,17 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                         response = result.arbiterReply,
                         chi = TransitionCertificate(
                             reads = formalReads,
+                            writes = listOfNotNull(assimilatedSym),
                             notes = "encounter:$exchangeId" +
                                 (result.loopBack?.let { "|loop=${(it.meanScore * 100).toInt()}%" } ?: "")
                         )
                     )
                     dao.insertFormalReceipt(formalReceipt.toEntity())
                     persistObserverAndStakes()
+                    refreshFormalMetrics()
+                }
+                if (shouldAutoLivePatch) {
+                    runLivePatchInternal()
                 }
 
                 val pipeReport = if (result.prePipe != null && result.loopBack != null) {
@@ -1153,9 +1264,7 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                             LiveSpokenTranslationState(
                                 originalUtterance = clean,
                                 detectedLanguage = state.targetLanguage,
-                                translatedText = result.spokenSummary.ifBlank {
-                                    AriaTextUtils.bounded(result.arbiterReply, 180)
-                                },
+                                translatedText = result.arbiterReply.ifBlank { result.spokenSummary },
                                 arbiterReply = result.arbiterReply,
                                 timestamp = nowMs
                             )
@@ -1168,8 +1277,15 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
                 if (state.continuousVoiceEnabled) {
-                    val spoken = result.spokenSummary.ifBlank { AriaTextUtils.bounded(result.arbiterReply, 160) }
-                    voiceManager.speak(spoken, state.targetLanguage)
+                    val toSpeak = result.arbiterReply.ifBlank { result.spokenSummary }
+                    if (toSpeak.isNotBlank() &&
+                        !FacultyCortexEngine.detectPuppetSlop(toSpeak) &&
+                        !FacultyCortexEngine.detectInstructionLeak(toSpeak) &&
+                        !FacultyCortexEngine.detectProcessMeta(toSpeak)
+                    ) {
+                        recordAriaSpoken(toSpeak)
+                        voiceManager.speak(toSpeak, state.targetLanguage)
+                    }
                 }
             } catch (e: TimeoutCancellationException) {
                 Log.e(TAG, "Encounter timed out", e)
@@ -1302,6 +1418,7 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
                 if (_uiState.value.continuousVoiceEnabled && !dream.insight.isNullOrBlank()) {
+                    recordAriaSpoken(dream.insight)
                     voiceManager.speak(dream.insight, _uiState.value.targetLanguage)
                 }
             } catch (e: TimeoutCancellationException) {
@@ -1496,18 +1613,54 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
         dao.upsertResidue(entity)
     }
 
+    private fun buildEpistemicStance(): String {
+        val topGoal = goalStore.goals.values
+            .filter { it.active && it.progress < 0.99f }
+            .maxByOrNull { it.priority * (1f - 0.5f * it.progress) }
+        val topTrait = observer.traits.values.maxByOrNull { it.strength }
+        val topInterest = observer.interests.values
+            .filterNot {
+                FacultyCortexEngine.detectPuppetSlop(it.topic) ||
+                    FacultyCortexEngine.detectInstructionLeak(it.topic) ||
+                    FacultyCortexEngine.detectProcessMeta(it.topic)
+            }
+            .maxByOrNull { it.weight }
+        val openResidue = _uiState.value.residues.firstOrNull {
+            !it.resolved &&
+                !FacultyCortexEngine.detectPuppetSlop(it.text) &&
+                !FacultyCortexEngine.detectInstructionLeak(it.text) &&
+                !FacultyCortexEngine.detectProcessMeta(it.text)
+        }
+        val pressure = formalKernel.pressure()
+        return buildList {
+            topGoal?.let { add("drive=${it.id}(${(it.progress * 100).toInt()}%)") }
+            topTrait?.let { add("trait=${it.id}(${"%.2f".format(it.strength)})") }
+            topInterest?.let { add("curiosity=${it.topic}") }
+            openResidue?.let { add("residue=${AriaTextUtils.bounded(it.text, 44)}") }
+            add("pressure=${"%.2f".format(pressure)}")
+        }.joinToString("; ")
+    }
+
     private suspend fun buildAwarenessContext(): String = withContext(Dispatchers.IO) {
         val lang = AriaAiService.normalizeTargetLanguage(_uiState.value.targetLanguage)
         val mems = dao.getMemoriesOnce()
             .filterNot { mem ->
                 FacultyCortexEngine.detectInstructionLeak(mem.content) ||
+                    FacultyCortexEngine.detectPuppetSlop(mem.content) ||
+                    FacultyCortexEngine.detectProcessMeta(mem.content) ||
+                    "=>" in mem.content ||
+                    mem.content.startsWith("Encounter:", ignoreCase = true) ||
                     "on-device model output drifted" in mem.content.lowercase() ||
                     ("goblin" in mem.content.lowercase() && !mem.content.lowercase().startsWith("encounter: goblin"))
             }
             .take(4)
             .joinToString(" | ") { AriaTextUtils.bounded(it.content, 90) }
         val res = dao.getResiduesOnce()
-            .filterNot { FacultyCortexEngine.detectInstructionLeak(it.text) }
+            .filterNot {
+                FacultyCortexEngine.detectInstructionLeak(it.text) ||
+                    FacultyCortexEngine.detectPuppetSlop(it.text) ||
+                    FacultyCortexEngine.detectProcessMeta(it.text)
+            }
             .take(3)
             .joinToString(" | ") { AriaTextUtils.bounded(it.text, 75) }
         val projs = uiState.value.projects.filter { it.status == "active" }.take(3)

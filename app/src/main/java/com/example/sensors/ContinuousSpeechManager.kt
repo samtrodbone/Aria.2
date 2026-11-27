@@ -97,7 +97,7 @@ class ContinuousSpeechManager(
                 mainHandler.removeCallbacks(restartRunnable)
                 stopListeningInternal()
             } else if (desiredContinuous) {
-                scheduleRestart(350L)
+                scheduleRestart(800L)
             }
         }
     }

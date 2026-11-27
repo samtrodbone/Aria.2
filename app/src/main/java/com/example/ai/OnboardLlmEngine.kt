@@ -2,6 +2,7 @@ package com.example.ai
 
 import android.content.Context
 import android.net.Uri
+import android.os.Build
 import android.provider.OpenableColumns
 import android.util.Log
 import com.google.ai.edge.litertlm.Backend
@@ -243,10 +244,14 @@ class OnboardLlmEngine(context: Context) {
                 )
                 val isQwen3 = "qwen3" in _state.value.loadedModelName.lowercase()
                 val effectiveUserPrompt = if (isQwen3) "$boundedUser\n/no_think" else boundedUser
+                val freshSeed = ((System.nanoTime() xor System.currentTimeMillis()) and 0x7FFFFFFFL)
+                    .toInt()
+                    .coerceAtLeast(1)
                 val sampler = SamplerConfig(
-                    topK = 16,
-                    topP = 0.85,
-                    temperature = temperature.toDouble().coerceIn(0.05, 0.75)
+                    topK = 20,
+                    topP = 0.86,
+                    temperature = temperature.toDouble().coerceIn(0.20, 0.58),
+                    seed = freshSeed
                 )
 
                 var pass1Error: Throwable? = null
@@ -364,6 +369,7 @@ class OnboardLlmEngine(context: Context) {
     }
 
     private fun initializeEngineWithFallback(modelPath: String, backend: Backend): Engine {
+        ensureNativeLibraryLoaded()
         val candidates = listOf(4096, 2048, null)
         var lastError: Throwable? = null
         for (maxTokens in candidates) {
@@ -609,6 +615,23 @@ class OnboardLlmEngine(context: Context) {
     companion object {
         const val MAX_ONBOARD_SYSTEM_CHARS = 750
         const val MAX_ONBOARD_USER_CHARS = 1600
+
+        @Volatile
+        private var nativeLibLoaded = false
+
+        @Synchronized
+        fun ensureNativeLibraryLoaded(): Boolean {
+            if (nativeLibLoaded) return true
+            return try {
+                System.loadLibrary("litertlm_jni")
+                nativeLibLoaded = true
+                true
+            } catch (e: UnsatisfiedLinkError) {
+                val abis = runCatching { Build.SUPPORTED_ABIS?.joinToString(",") }.getOrNull().orEmpty()
+                Log.w(TAG, "Preload System.loadLibrary(litertlm_jni) skipped (ABIs=$abis): ${e.message}")
+                false
+            }
+        }
 
         fun resolveTextFromBuffers(mainRaw: String, thoughtRaw: String): String {
             val strippedMain = OllamaClient.stripThinkingTags(mainRaw)

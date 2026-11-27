@@ -70,7 +70,8 @@ data class PreLanguagePacket(
     val arbiterEntryTitle: String,
     val arbiterOratoryBrief: String,
     val detectedRegister: String,
-    val formalPressure: Float
+    val formalPressure: Float,
+    val epistemicStance: String = ""
 ) {
     fun toCompactLanguageBrief(): String = AriaTextUtils.bounded(
         buildString {
@@ -84,16 +85,23 @@ data class PreLanguagePacket(
 
     fun toRichLanguageBrief(): String = buildString {
         appendLine("=== PRE-LANGUAGE TRI-FACULTY PIPE (Stage 1 -> Language) ===")
+        if (epistemicStance.isNotBlank()) {
+            appendLine("AGENT EPISTEMIC STANCE: $epistemicStance")
+        }
         appendLine("ALPHA (Technical & Language Manuals · $alphaEntryTitle): $alphaStructuralBrief")
         appendLine("BETA (Classic & Modern Literature · $betaEntryTitle): $betaLiteraryBrief")
         appendLine("ARBITER (Speaker Notes & Rhetoric · $arbiterEntryTitle | Register: $detectedRegister): $arbiterOratoryBrief")
-        append("Synthesize these three trained lenses cleanly in your response.")
+        append("Speak in first person with your own epistemic agency; synthesize these lenses without servile assistant clichés.")
     }
 
     fun toOnboardSystemHints(): String = AriaTextUtils.bounded(
-        "Technical lens: ${alphaEntryTitle.substringBefore("—").trim()}. " +
-            "Tone: ${detectedRegister.substringAfter("/").trim().lowercase()}. " +
-            "Style: clear, concrete, direct.",
+        buildString {
+            if (epistemicStance.isNotBlank()) {
+                append("Stance: ${AriaTextUtils.bounded(epistemicStance, 140)}")
+            } else {
+                append("Tone: ${detectedRegister.substringAfter("/").trim().lowercase()}")
+            }
+        },
         220
     )
 
@@ -158,38 +166,9 @@ class FacultyCorpusStore(filesDir: File) {
         storeFile.writeText(sb.toString(), Charsets.UTF_8)
     }
 
-    private fun escapeJson(value: String): String = buildString(value.length + 8) {
-        for (ch in value) {
-            when (ch) {
-                '\\' -> append("\\\\")
-                '"' -> append("\\\"")
-                '\n' -> append("\\n")
-                '\r' -> append("\\r")
-                '\t' -> append("\\t")
-                else -> append(ch)
-            }
-        }
-    }
+    private fun escapeJson(value: String): String = FacultyCortexEngine.escapeJson(value)
 
-    private fun unescapeJson(value: String): String = buildString(value.length) {
-        var i = 0
-        while (i < value.length) {
-            val ch = value[i]
-            if (ch == '\\' && i + 1 < value.length) {
-                when (value[i + 1]) {
-                    'n' -> { append('\n'); i += 2 }
-                    'r' -> { append('\r'); i += 2 }
-                    't' -> { append('\t'); i += 2 }
-                    '"' -> { append('"'); i += 2 }
-                    '\\' -> { append('\\'); i += 2 }
-                    else -> { append(value[i + 1]); i += 2 }
-                }
-            } else {
-                append(ch)
-                i++
-            }
-        }
-    }
+    private fun unescapeJson(value: String): String = FacultyCortexEngine.unescapeJson(value)
 
     private fun parseCorpusJsonArray(raw: String): List<CorpusEntry> {
         val out = mutableListOf<CorpusEntry>()
@@ -530,7 +509,8 @@ object FacultyCortexEngine {
         awarenessContext: String,
         formalPressure: Float,
         customEntries: List<CorpusEntry> = emptyList(),
-        modeLabel: String = "Encounter"
+        modeLabel: String = "Encounter",
+        epistemicStance: String = ""
     ): PreLanguagePacket {
         val combinedTokens = AriaTextUtils.tokens("$userInput $modeLabel").toSet()
         val low = userInput.lowercase()
@@ -587,13 +567,63 @@ object FacultyCortexEngine {
             arbiterEntryTitle = arbiterEntry.title,
             arbiterOratoryBrief = arbiterBrief,
             detectedRegister = "$technicalCue / $affectiveCue",
-            formalPressure = formalPressure
+            formalPressure = formalPressure,
+            epistemicStance = epistemicStance
         )
+    }
+
+    fun escapeJson(value: String): String = buildString(value.length + 8) {
+        for (ch in value) {
+            when (ch) {
+                '\\' -> append("\\\\")
+                '"' -> append("\\\"")
+                '\n' -> append("\\n")
+                '\r' -> append("\\r")
+                '\t' -> append("\\t")
+                '\b' -> append("\\b")
+                '\u000C' -> append("\\f")
+                else -> if (ch.code < 0x20) append("\\u%04x".format(ch.code)) else append(ch)
+            }
+        }
+    }
+
+    fun extractJsonField(json: String, key: String): String? {
+        val pattern = Regex("\"${Regex.escape(key)}\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"")
+        val match = pattern.find(json) ?: return null
+        val raw = match.groupValues[1]
+        return unescapeJson(raw)
+    }
+
+    fun extractJsonNumber(json: String, key: String): Double? {
+        val pattern = Regex("\"${Regex.escape(key)}\"\\s*:\\s*(-?[0-9]+(?:\\.[0-9]+)?)")
+        val match = pattern.find(json) ?: return null
+        return match.groupValues[1].toDoubleOrNull()
+    }
+
+    fun unescapeJson(value: String): String = buildString(value.length) {
+        var i = 0
+        while (i < value.length) {
+            val ch = value[i]
+            if (ch == '\\' && i + 1 < value.length) {
+                when (value[i + 1]) {
+                    'n' -> { append('\n'); i += 2 }
+                    'r' -> { append('\r'); i += 2 }
+                    't' -> { append('\t'); i += 2 }
+                    '"' -> { append('"'); i += 2 }
+                    '\\' -> { append('\\'); i += 2 }
+                    else -> { append(value[i + 1]); i += 2 }
+                }
+            } else {
+                append(ch)
+                i++
+            }
+        }
     }
 
     private val LEAK_MARKERS = listOf(
         "write all fields",
         "strictly in english",
+        "strict output language rule",
         "return only json",
         "return only a valid json",
         "pre-language pipe",
@@ -620,6 +650,12 @@ object FacultyCortexEngine {
         "grounded-contemplative register",
         "open in one clear sentence earning attention",
         "hold two opposed truths inside a compact",
+        "active manual lens",
+        "active literary lens",
+        "alpha manual brief",
+        "beta literary brief",
+        "oratory frame",
+        "synthesize cleanly in json",
         "/no_think"
     )
 
@@ -633,6 +669,7 @@ object FacultyCortexEngine {
                 if (hits >= 1 && (
                         marker == "pre-language pipe" ||
                             marker == "enforced output language" ||
+                            marker == "strict output language rule" ||
                             marker == "write all fields" ||
                             marker == "return only json" ||
                             marker == "return only a valid json" ||
@@ -640,7 +677,13 @@ object FacultyCortexEngine {
                             marker == "alphavoice" ||
                             marker == "betavoice" ||
                             marker == "trimmed for onboard context" ||
-                            marker == "loop-back refinement"
+                            marker == "loop-back refinement" ||
+                            marker == "alpha manual brief" ||
+                            marker == "beta literary brief" ||
+                            marker == "oratory frame" ||
+                            marker == "active manual lens" ||
+                            marker == "active literary lens" ||
+                            marker == "synthesize cleanly in json"
                         )
                 ) {
                     return true
@@ -651,10 +694,61 @@ object FacultyCortexEngine {
         return false
     }
 
+    private val PROCESS_META_MARKERS = listOf(
+        "epistemic processing active",
+        "integrated into formal state",
+        "query integrated",
+        "slipped out of alpha",
+        "paused before committing",
+        "i paused on \"",
+        "brief structural",
+        "brief epistemic",
+        "autonomous response",
+        "synthesize cleanly",
+        "alpha structural analysis",
+        "beta empirical observation",
+        "examining logical invariants and causal chain",
+        "evaluating constraints and logical coherence",
+        "sensing resonance and situational form",
+        "tracking perceptual tone and salience",
+        "structurally analyze the use",
+        "epistemically observe the tension",
+        "verified through epistemic kernel",
+        "surface imagery, emotional register",
+        "analyze structure, invariants, and causality",
+        "putting your prompt through",
+        "run your prompt through",
+        "process your prompt",
+        "describe my process",
+        "describe the process",
+        "using alpha and beta",
+        "through alpha and beta",
+        "synthesizing alpha and beta",
+        "combining alpha and beta",
+        "alpha faculty",
+        "beta faculty",
+        "arbiter faculty",
+        "let me analyze",
+        "i will analyze",
+        "i'm going to analyze",
+        "i will process",
+        "i'm going to process",
+        "currently processing your",
+        "drive=",
+        "formal pressure="
+    )
+
+    fun detectProcessMeta(text: String): Boolean {
+        val low = text.trim().lowercase()
+        if (low.isEmpty()) return false
+        return PROCESS_META_MARKERS.any { it in low }
+    }
+
     fun sanitizeOutputText(raw: String): String {
         val cleaned = raw
             .replace(Regex("(?is)<think>[\\s\\S]*?</think>"), "")
             .replace(Regex("(?is)<think>[\\s\\S]*$"), "")
+            .replace(Regex("<\\|[^|>]{1,40}\\|>"), "")
             .replace("/no_think", "")
             .trim()
         if (cleaned.isEmpty()) return ""
@@ -668,6 +762,13 @@ object FacultyCortexEngine {
                 l.startsWith("user input:") ||
                 l.startsWith("loop-back refinement") ||
                 l.startsWith("strict output language rule") ||
+                l.startsWith("active manual lens") ||
+                l.startsWith("active literary lens") ||
+                l.startsWith("alpha manual brief") ||
+                l.startsWith("beta literary brief") ||
+                l.startsWith("oratory frame") ||
+                l.startsWith("formal pressure=") ||
+                l.startsWith("stance:") ||
                 l.startsWith("memory:") ||
                 l == "```json" ||
                 l == "```"
@@ -675,10 +776,186 @@ object FacultyCortexEngine {
         return keptLines.joinToString("\n").trim()
     }
 
+    private val PUPPET_SLOP_MARKERS = listOf(
+        "here to help",
+        "visual perception tasks",
+        "how can i help",
+        "how may i help",
+        "how can i assist",
+        "how may i assist",
+        "happy to help",
+        "happy to assist",
+        "let me know if you need",
+        "feel free to ask",
+        "what can i do for you",
+        "assist you today",
+        "as an ai language model",
+        "as an ai",
+        "i'm an ai",
+        "i am an ai",
+        "helpful assistant",
+        "i hope this helps",
+        "certainly! here",
+        "i don't have feelings"
+    )
+
+    fun detectPuppetSlop(text: String): Boolean {
+        val low = text.trim().lowercase()
+        if (low.isEmpty()) return false
+        return PUPPET_SLOP_MARKERS.any { it in low }
+    }
+
+    private val QUESTION_ECHO_STOPWORDS = setOf(
+        "what", "when", "where", "which", "who", "whom", "whose", "why", "how",
+        "is", "are", "am", "was", "were", "be", "been", "being",
+        "do", "does", "did", "can", "could", "will", "would", "should", "shall", "may", "might", "must",
+        "the", "a", "an", "of", "in", "on", "at", "to", "for", "from", "with", "by", "about", "as", "into",
+        "and", "or", "but", "if", "that", "this", "these", "those", "it", "its",
+        "you", "your", "me", "my", "we", "our", "they", "their", "he", "she"
+    )
+
+    /**
+     * Detects incoherent gibberish, broken chat-template tokens, symbol noise,
+     * or degenerate token repetition from quantized small models.
+     */
+    fun detectGibberish(text: String): Boolean {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return false
+        val low = trimmed.lowercase()
+        if ("\uFFFD" in trimmed || "<|" in trimmed || "|>" in trimmed) return true
+        if (Regex("(?m)^\\s*(assistant|user|system)\\s*:").containsMatchIn(low)) return true
+        if (Regex("\\b([a-z0-9']{2,})\\s+\\1\\s+\\1\\b").containsMatchIn(low)) return true
+        if (Regex("\\b([a-z]{3,}\\s+[a-z]{3,})\\s+\\1\\b").containsMatchIn(low)) return true
+
+        val nonSpace = trimmed.filterNot { it.isWhitespace() }
+        if (nonSpace.length >= 12) {
+            val allowedPunct = setOf('.', ',', '!', '?', '\'', '"', '-', ':', ';', '(', ')', '—', '–', '/', '\n')
+            val weirdSymbols = nonSpace.count { !it.isLetterOrDigit() && it !in allowedPunct }
+            if (weirdSymbols.toFloat() / nonSpace.length.toFloat() > 0.30f) return true
+        }
+
+        val rawWords = low.split(Regex("\\s+")).filter { it.isNotBlank() }
+        if (rawWords.size >= 8) {
+            val alphaWords = rawWords.map { it.trim { c -> !c.isLetterOrDigit() } }.filter { it.isNotEmpty() }
+            if (alphaWords.size >= 8) {
+                val uniqueRatio = alphaWords.toSet().size.toFloat() / alphaWords.size.toFloat()
+                if (uniqueRatio < 0.36f) return true
+                val junkTokens = alphaWords.count { it.length == 1 && it != "i" && it != "a" && !it[0].isDigit() }
+                if (junkTokens.toFloat() / alphaWords.size.toFloat() >= 0.30f) return true
+            }
+        }
+        return false
+    }
+
+    /**
+     * Detects when candidate text parrots the user's input, repeats ARIA's own recent turns,
+     * or falls into an intra-response n-gram repetition loop.
+     */
+    fun detectParroting(
+        candidate: String,
+        userInput: String,
+        recentReplies: List<String> = emptyList()
+    ): Boolean {
+        val normCand = AriaTextUtils.fuzzy(candidate)
+        if (normCand.isEmpty()) return false
+        val candWords = normCand.split(" ").filter { it.isNotBlank() }
+
+        // 1. User-input echoing / parroting (allow direct answers that introduce novel answer words)
+        val normUser = AriaTextUtils.fuzzy(userInput)
+        if (normUser.isNotEmpty()) {
+            val userWords = normUser.split(" ").filter { it.isNotBlank() }
+            if (userWords.size >= 2 && normCand == normUser) return true
+            if (normCand.startsWith("you said $normUser") ||
+                normCand.startsWith("you asked $normUser") ||
+                candidate.trim().lowercase().startsWith("i hear you on \"")
+            ) {
+                return true
+            }
+            if (userWords.size >= 3 && candWords.isNotEmpty()) {
+                val userSet = userWords.toSet()
+                val candSet = candWords.toSet()
+                val userContent = userSet.filter { it !in QUESTION_ECHO_STOPWORDS && it.length >= 3 }.toSet()
+                val candContent = candSet.filter { it !in QUESTION_ECHO_STOPWORDS && it.length >= 3 }.toSet()
+                val novelContent = candContent.count { it !in userContent }
+                val shared = candSet.count { it in userSet }
+                val overlapRatio = shared.toFloat() / candSet.size.toFloat()
+                if (overlapRatio >= 0.78f && novelContent == 0) return true
+                if (userWords.size >= 5 && normCand.contains(normUser) && candWords.size <= userWords.size + 3 && novelContent == 0) {
+                    return true
+                }
+            }
+        }
+
+        // 2. Self-repetition against recent ARIA replies
+        val candContentTokens = AriaTextUtils.tokens(candidate).toSet()
+        for (prev in recentReplies) {
+            val normPrev = AriaTextUtils.fuzzy(prev)
+            if (normPrev.isEmpty()) continue
+            if (normCand == normPrev) return true
+            if (normCand.length >= 24 && (normPrev.contains(normCand) || normCand.contains(normPrev))) {
+                return true
+            }
+            val prevTokens = AriaTextUtils.tokens(prev).toSet()
+            if (candContentTokens.size >= 4 && prevTokens.size >= 4) {
+                val intersect = candContentTokens.count { it in prevTokens }
+                val union = candContentTokens.size + prevTokens.size - intersect
+                val jaccard = if (union == 0) 0f else intersect.toFloat() / union.toFloat()
+                if (jaccard >= 0.65f) return true
+            }
+        }
+
+        // 3. Intra-response sentence or n-gram degeneration loop
+        val sentences = candidate.split(Regex("[.!?\\n]+"))
+            .map { AriaTextUtils.fuzzy(it) }
+            .filter { it.split(" ").count { w -> w.isNotBlank() } >= 4 }
+        if (sentences.size >= 2 && sentences.toSet().size < sentences.size) {
+            return true
+        }
+        if (candWords.size >= 10) {
+            val fourGrams = mutableMapOf<String, Int>()
+            for (i in 0..candWords.size - 4) {
+                val gram = "${candWords[i]} ${candWords[i + 1]} ${candWords[i + 2]} ${candWords[i + 3]}"
+                val nextCount = (fourGrams[gram] ?: 0) + 1
+                fourGrams[gram] = nextCount
+                if (nextCount >= 2 && (candWords.size >= 14 || nextCount >= 3)) {
+                    return true
+                }
+            }
+        }
+
+        return false
+    }
+
+    /**
+     * Suppresses continuous microphone transcripts caused by acoustic playback of ARIA's own TTS.
+     */
+    fun isAcousticSelfEcho(
+        transcript: String,
+        recentSpokenUtterances: List<String>
+    ): Boolean {
+        val normTranscript = AriaTextUtils.fuzzy(transcript)
+        if (normTranscript.isBlank()) return false
+        val tWords = normTranscript.split(" ").filter { it.length >= 3 }.toSet()
+        for (spoken in recentSpokenUtterances) {
+            val normSpoken = AriaTextUtils.fuzzy(spoken)
+            if (normSpoken.isBlank()) continue
+            if (normTranscript == normSpoken) return true
+            if (normTranscript.length >= 12 && normSpoken.contains(normTranscript)) return true
+            if (tWords.size >= 3) {
+                val sWords = normSpoken.split(" ").filter { it.length >= 3 }.toSet()
+                if (sWords.isNotEmpty()) {
+                    val overlap = tWords.count { it in sWords }.toFloat() / tWords.size.toFloat()
+                    if (overlap >= 0.65f) return true
+                }
+            }
+        }
+        return false
+    }
+
     /**
      * Stage 3: Post-Language Loop-Back Gate.
      * Evaluates raw Language output back through Alpha (technical fidelity),
-     * Beta (literary resonance), and Arbiter (speaker clarity & delivery)
+     * Beta (literary resonance), and Arbiter (speaker clarity & agency)
      * BEFORE committing state into Cognition (FormalKernel, Observer, Memory, TTS).
      */
     fun postLanguageLoopBack(
@@ -687,11 +964,16 @@ object FacultyCortexEngine {
         alphaVoice: String,
         betaVoice: String,
         arbiterReply: String,
-        formalPressure: Float
+        formalPressure: Float,
+        recentReplies: List<String> = emptyList()
     ): LoopBackEvaluation {
         val replyTrim = sanitizeOutputText(arbiterReply)
         val combinedDraft = "$alphaVoice $betaVoice $replyTrim".trim()
         val leakDetected = detectInstructionLeak(replyTrim) || detectInstructionLeak(combinedDraft)
+        val puppetDetected = detectPuppetSlop(replyTrim) || detectPuppetSlop(combinedDraft)
+        val processMetaDetected = detectProcessMeta(replyTrim) || detectProcessMeta(alphaVoice) || detectProcessMeta(betaVoice)
+        val parrotingDetected = detectParroting(replyTrim, userInput, recentReplies)
+        val gibberishDetected = detectGibberish(replyTrim) || detectGibberish(alphaVoice)
         val draftTokens = AriaTextUtils.tokens(combinedDraft).toSet()
         val inputTokens = AriaTextUtils.tokens(userInput).filter { it.length >= 4 }.toSet()
 
@@ -708,21 +990,21 @@ object FacultyCortexEngine {
             alphaScore -= 0.14f
         }
         if (leakDetected) alphaScore -= 0.35f
+        if (puppetDetected) alphaScore -= 0.30f
+        if (processMetaDetected) alphaScore -= 0.38f
+        if (parrotingDetected) alphaScore -= 0.35f
+        if (gibberishDetected) alphaScore -= 0.42f
         val alphaFidelity = alphaScore.coerceIn(0.05f, 1.0f)
 
         // 2. Beta literary resonance & anti-slop check
         var betaScore = 0.50f
-        val slopPhrases = listOf(
-            "as an ai language model",
-            "i hope this helps",
-            "here is your response",
-            "certainly! here",
-            "i don't have feelings"
-        )
         val lowDraft = combinedDraft.lowercase()
-        val slopHits = slopPhrases.count { it in lowDraft }
+        val slopHits = PUPPET_SLOP_MARKERS.count { it in lowDraft }
         betaScore -= slopHits * 0.25f
         if (leakDetected) betaScore -= 0.30f
+        if (processMetaDetected) betaScore -= 0.32f
+        if (parrotingDetected) betaScore -= 0.32f
+        if (gibberishDetected) betaScore -= 0.38f
         if (betaVoice.isNotBlank() && betaVoice.length >= 20) betaScore += 0.18f
         val sentences = replyTrim.split(Regex("[.!?]+")).filter { it.trim().isNotEmpty() }
         if (sentences.size >= 2) betaScore += 0.12f
@@ -733,7 +1015,7 @@ object FacultyCortexEngine {
         if (uniqueRatio >= 0.48f) betaScore += 0.12f else if (uniqueRatio < 0.28f) betaScore -= 0.12f
         val betaResonance = betaScore.coerceIn(0.05f, 1.0f)
 
-        // 3. Arbiter speaker-note delivery & ethical clarity
+        // 3. Arbiter speaker-note delivery, sovereign agency & ethical clarity
         var arbiterScore = 0.45f
         if (replyTrim.length in 24..950) arbiterScore += 0.25f
         else if (replyTrim.length > 950) arbiterScore += 0.12f
@@ -741,19 +1023,28 @@ object FacultyCortexEngine {
         if (!lowDraft.endsWith("i hope this helps.")) arbiterScore += 0.10f
         if (sentences.any { it.trim().length in 10..140 }) arbiterScore += 0.08f
         if (leakDetected) arbiterScore -= 0.38f
+        if (puppetDetected) arbiterScore -= 0.38f
+        if (processMetaDetected) arbiterScore -= 0.42f
+        if (parrotingDetected) arbiterScore -= 0.40f
+        if (gibberishDetected) arbiterScore -= 0.45f
         val arbiterOratory = arbiterScore.coerceIn(0.05f, 1.0f)
 
         val mean = ((alphaFidelity * 0.36f) + (betaResonance * 0.30f) + (arbiterOratory * 0.34f))
             .coerceIn(0f, 1f)
         val critiques = mutableListOf<String>()
-        if (leakDetected) critiques.add("Prompt instruction echo detected; reply directly without system phrasing")
+        if (leakDetected) critiques.add("Prompt instruction echo detected; speak directly without system phrasing")
+        if (puppetDetected) critiques.add("Servile assistant boilerplate rejected; speak in ARIA's own epistemic agency")
+        if (processMetaDetected) critiques.add("Process self-description rejected; deliver only the finished response")
+        if (parrotingDetected) critiques.add("Echo/parroting detected; bring a fresh original thought")
+        if (gibberishDetected) critiques.add("Incoherent token degeneration detected; regenerate clearly")
         if (alphaFidelity < 0.56f) critiques.add("Alpha: tighten factual anchor to '${AriaTextUtils.bounded(userInput, 48)}'")
         if (betaResonance < 0.56f) critiques.add("Beta: replace generic phrasing with vivid literary clarity")
         if (arbiterOratory < 0.56f) critiques.add("Arbiter: lead directly with the point and close actively")
 
-        val passed = !leakDetected && mean >= 0.56f && replyTrim.length >= 16 && !replyTrim.startsWith("{")
+        val passed = !leakDetected && !puppetDetected && !processMetaDetected && !parrotingDetected && !gibberishDetected &&
+            mean >= 0.56f && replyTrim.length >= 16 && !replyTrim.startsWith("{")
         val critiqueSummary = if (critiques.isEmpty()) {
-            "Aligned across Manuals, Literature & Oratory."
+            "Aligned across Manuals, Literature & Sovereign Oratory."
         } else {
             critiques.joinToString("; ")
         }
@@ -780,7 +1071,7 @@ object FacultyCortexEngine {
     ): CorpusEntry {
         if (candidates.isEmpty()) return fallback
         var best = fallback
-        var bestScore = -1.0
+        var bestScore = 0.0
         for (entry in candidates) {
             var score = if (entry.isCustom) 1.6 else 0.0
             for (tag in entry.tags) {
@@ -792,7 +1083,7 @@ object FacultyCortexEngine {
             score += titleTokens.count { it in queryTokens } * 1.1
             val contentTokens = AriaTextUtils.tokens(entry.content).toSet()
             score += contentTokens.count { it in queryTokens } * 0.45
-            if (score > bestScore) {
+            if (score > bestScore && score >= 0.9) {
                 bestScore = score
                 best = entry
             }
