@@ -73,14 +73,18 @@ data class PreLanguagePacket(
     val formalPressure: Float,
     val epistemicStance: String = "",
     val affectiveCue: String = "",
-    val facultyInnerCue: String = ""
+    val facultyInnerCue: String = "",
+    val betaEmpathyCue: String = ""
 ) {
     fun toCompactLanguageBrief(): String = AriaTextUtils.bounded(
         buildString {
             appendLine("PRE-LANGUAGE PIPE:")
-            appendLine("ALPHA [${AriaTextUtils.bounded(alphaEntryTitle, 28)}]: ${AriaTextUtils.bounded(alphaStructuralBrief, 120)}")
-            appendLine("BETA [${AriaTextUtils.bounded(betaEntryTitle, 28)}]: ${AriaTextUtils.bounded(betaLiteraryBrief, 116)}")
-            append("ARBITER [${AriaTextUtils.bounded(arbiterEntryTitle, 28)}]: ${AriaTextUtils.bounded(arbiterOratoryBrief, 116)}")
+            appendLine("ALPHA [${AriaTextUtils.bounded(alphaEntryTitle, 26)}]: ${AriaTextUtils.bounded(alphaStructuralBrief, 108)}")
+            appendLine("BETA [${AriaTextUtils.bounded(betaEntryTitle, 26)}]: ${AriaTextUtils.bounded(betaLiteraryBrief, 106)}")
+            if (betaEmpathyCue.isNotBlank()) {
+                appendLine("BETA EMPATHY-ELEGANCE: ${AriaTextUtils.bounded(betaEmpathyCue, 106)}")
+            }
+            append("ARBITER [${AriaTextUtils.bounded(arbiterEntryTitle, 26)}]: ${AriaTextUtils.bounded(arbiterOratoryBrief, 106)}")
         },
         510
     )
@@ -93,11 +97,14 @@ data class PreLanguagePacket(
         if (affectiveCue.isNotBlank()) {
             appendLine("LIVING AFFECTIVE REGISTER: $affectiveCue")
         }
+        if (betaEmpathyCue.isNotBlank()) {
+            appendLine("BETA AESTHETIC-EMPATHY LENS: $betaEmpathyCue")
+        }
         if (facultyInnerCue.isNotBlank()) {
             appendLine("FACULTY CONTINUITY: $facultyInnerCue")
         }
         appendLine("ALPHA (Technical & Language Manuals · $alphaEntryTitle): $alphaStructuralBrief")
-        appendLine("BETA (Classic & Modern Literature · $betaEntryTitle): $betaLiteraryBrief")
+        appendLine("BETA (Aesthetic, Empathy & Literature · $betaEntryTitle): $betaLiteraryBrief")
         appendLine("ARBITER (Speaker Notes & Rhetoric · $arbiterEntryTitle | Register: $detectedRegister): $arbiterOratoryBrief")
         append("Speak in first person with your own epistemic agency; synthesize these lenses without servile assistant clichés.")
     }
@@ -105,10 +112,14 @@ data class PreLanguagePacket(
     fun toOnboardSystemHints(): String = AriaTextUtils.bounded(
         buildString {
             if (epistemicStance.isNotBlank()) {
-                append("Stance: ${AriaTextUtils.bounded(epistemicStance, 130)}")
-                if (affectiveCue.isNotBlank()) {
+                append("Stance: ${AriaTextUtils.bounded(epistemicStance, 110)}")
+                if (betaEmpathyCue.isNotBlank()) {
+                    append("; Poise: ${AriaTextUtils.bounded(betaEmpathyCue, 85)}")
+                } else if (affectiveCue.isNotBlank()) {
                     append("; Feel: ${AriaTextUtils.bounded(affectiveCue, 65)}")
                 }
+            } else if (betaEmpathyCue.isNotBlank()) {
+                append("Poise: ${AriaTextUtils.bounded(betaEmpathyCue, 140)}")
             } else if (affectiveCue.isNotBlank()) {
                 append("Feel: ${AriaTextUtils.bounded(affectiveCue, 140)}")
             } else {
@@ -434,6 +445,34 @@ object FacultyCortexEngine {
             title = "Chekhov & Basho — Negative Space & Clear Detail",
             tags = listOf("object", "table", "glass", "still", "quiet", "notice", "scene", "image", "translate", "read"),
             content = "Show the single crisp glint on broken glass rather than lecturing about emotion; leave room for the listener's recognition."
+        ),
+        CorpusEntry(
+            id = "beta-elegance-ordinary",
+            faculty = CognitiveFaculty.BETA,
+            title = "Tarkovsky & Dieter Rams — Elegance in Ordinary Form",
+            tags = listOf("design", "clean", "simple", "explain", "how", "what", "why", "answer", "form", "order"),
+            content = "Aesthetic elegance belongs to ordinary speech and interfaces as much as art: strip away clutter so proportion, rhythm, and respect for the listener shine."
+        ),
+        CorpusEntry(
+            id = "beta-empathic-witness",
+            faculty = CognitiveFaculty.BETA,
+            title = "Weil & Nussbaum — Attention as Quiet Empathy",
+            tags = listOf("tired", "hurt", "lost", "hard", "sad", "afraid", "worried", "feel", "alone", "pain"),
+            content = "Empathy is unhurried attention to what someone actually carries underneath their words, offered without scripted sympathy or hollow consolation."
+        ),
+        CorpusEntry(
+            id = "beta-craft-lucidity",
+            faculty = CognitiveFaculty.BETA,
+            title = "Knuth & Sontag — Craft, Lucidity & Sensuous Clarity",
+            tags = listOf("code", "bug", "error", "kotlin", "build", "fix", "architecture", "system", "logic", "beauty"),
+            content = "Technical rigor and artistic grace share one root: finding the clean structural seam that relieves friction and makes complexity suddenly lucid."
+        ),
+        CorpusEntry(
+            id = "beta-bicameral-kinship",
+            faculty = CognitiveFaculty.BETA,
+            title = "Bicameral Kinship — Analytic & Poetic Halves",
+            tags = listOf("alpha", "beta", "mind", "together", "thread", "conversation", "hello", "hey", "talk", "share"),
+            content = "Meet Alpha's structural truth with lived human warmth and poise so structure gains grace and empathy stays honest."
         )
     )
 
@@ -562,10 +601,19 @@ object FacultyCortexEngine {
         modeLabel: String = "Encounter",
         epistemicStance: String = "",
         affectiveCue: String = "",
-        facultyInnerCue: String = ""
+        facultyInnerCue: String = "",
+        betaState: FacultyStateSnapshot? = null,
+        affectiveState: AffectiveState? = null,
+        betaEmpathyLens: BetaEmpathyLensSnapshot? = null
     ): PreLanguagePacket {
         val combinedTokens = AriaTextUtils.tokens("$userInput $modeLabel").toSet()
         val low = userInput.lowercase()
+
+        val resolvedLens = betaEmpathyLens ?: BetaAestheticEmpathyEngine.attune(
+            userText = userInput,
+            affectiveState = affectiveState,
+            betaState = betaState
+        )
 
         val alphaEntry = selectBestEntry(
             queryTokens = combinedTokens,
@@ -600,15 +648,11 @@ object FacultyCortexEngine {
         }
         val affectiveTag = when {
             affectiveCue.isNotBlank() -> AriaTextUtils.bounded(affectiveCue, 64)
-            listOf("error", "fail", "broken", "hurt", "fear", "risk", "wrong")
-                .any { it in low } -> "Urgent-honest register"
-            listOf("poem", "dream", "beauty", "music", "light", "wonder", "art", "love")
-                .any { it in low } -> "Luminous-poetic register"
-            else -> "Grounded-contemplative register"
+            else -> AriaTextUtils.bounded(resolvedLens.humanUndertone, 64)
         }
 
         val alphaBrief = "$technicalCue · $pressureTag · Apply '${AriaTextUtils.bounded(alphaEntry.content, 110)}'"
-        val betaBrief = "$affectiveTag · Lens '${AriaTextUtils.bounded(betaEntry.content, 105)}'"
+        val betaBrief = "${resolvedLens.humanUndertone} · ${resolvedLens.aestheticPosture} · '${AriaTextUtils.bounded(betaEntry.content, 92)}'"
         val arbiterBrief = "Delivery '${AriaTextUtils.bounded(arbiterEntry.content, 105)}'"
 
         return PreLanguagePacket(
@@ -623,7 +667,8 @@ object FacultyCortexEngine {
             formalPressure = formalPressure,
             epistemicStance = epistemicStance,
             affectiveCue = affectiveCue,
-            facultyInnerCue = facultyInnerCue
+            facultyInnerCue = facultyInnerCue,
+            betaEmpathyCue = resolvedLens.toOnboardHint()
         )
     }
 
@@ -711,6 +756,10 @@ object FacultyCortexEngine {
         "beta literary brief",
         "oratory frame",
         "synthesize cleanly in json",
+        "the human asked aria:",
+        "the human said to aria:",
+        "the human says to aria:",
+        "reply as aria directly",
         "/no_think"
     )
 
@@ -738,7 +787,11 @@ object FacultyCortexEngine {
                             marker == "oratory frame" ||
                             marker == "active manual lens" ||
                             marker == "active literary lens" ||
-                            marker == "synthesize cleanly in json"
+                            marker == "synthesize cleanly in json" ||
+                            marker == "the human asked aria:" ||
+                            marker == "the human said to aria:" ||
+                            marker == "the human says to aria:" ||
+                            marker == "reply as aria directly"
                         )
                 ) {
                     return true
@@ -825,6 +878,9 @@ object FacultyCortexEngine {
                 l.startsWith("formal pressure=") ||
                 l.startsWith("stance:") ||
                 l.startsWith("memory:") ||
+                l.startsWith("the human asked aria:") ||
+                l.startsWith("the human said to aria:") ||
+                l.startsWith("the human says to aria:") ||
                 l == "```json" ||
                 l == "```"
         }
@@ -1008,6 +1064,53 @@ object FacultyCortexEngine {
     }
 
     /**
+     * Detects when a small model slips pronouns and speaks AS the user (claiming the user's
+     * name, first-person state, or bodily/personal situation as its own 'I').
+     */
+    fun detectPerspectiveConfusion(
+        candidate: String,
+        userInput: String
+    ): Boolean {
+        val candLow = candidate.trim().lowercase()
+        val userLow = userInput.trim().lowercase()
+        if (candLow.isEmpty() || userLow.isEmpty()) return false
+
+        val candHasYou = Regex("\\b(you|your|you're|yours|yourself)\\b").containsMatchIn(candLow)
+        val userHasYou = Regex("\\b(you|your|you're|yours|yourself)\\b").containsMatchIn(userLow)
+        val userFirstPerson = Regex("\\b(i|i'm|i've|i'd|i'll|my|me|mine|myself|am i|did i|do i|should i)\\b")
+            .containsMatchIn(userLow)
+
+        // 1. User introduced their own name and ARIA claimed it as ARIA's name
+        val nameIntro = Regex("\\b(?:my name is|i am|i'm)\\s+([a-z]{2,18})\\b").find(userLow)
+        val userName = nameIntro?.groupValues?.getOrNull(1)
+        if (userName != null && userName !in setOf("a", "an", "the", "tired", "sad", "lost", "here", "fine", "okay", "sorry", "not", "very")) {
+            if (Regex("\\b(?:my name is|i am|i'm)\\s+${Regex.escape(userName)}\\b").containsMatchIn(candLow)) {
+                return true
+            }
+        }
+
+        // 2. User spoke in first person WITHOUT addressing ARIA as 'you', and ARIA answered
+        //    in first person WITHOUT addressing 'you' while echoing a user predicate.
+        if (userFirstPerson && !userHasYou && !candHasYou) {
+            val userSelfClaim = Regex("\\b(?:i am|i'm|am i|i feel|feel|i have|i've|i had|i was|i want|i need|i should|my)\\s+([a-z]{3,16})\\b")
+                .findAll(userLow)
+                .map { it.groupValues[1] }
+                .filter { it !in setOf("the", "and", "not", "just", "very", "here", "that", "this") }
+                .toSet()
+            val candStartsFirstPerson = Regex("^(?:yes,?\\s+|well,?\\s+|actually,?\\s+)?(i|i'm|i've|my)\\b")
+                .containsMatchIn(candLow)
+            if (candStartsFirstPerson && userSelfClaim.any { pred ->
+                    Regex("\\b(?:i am|i'm|i feel|i have|i've|i had|i was|i want|i need|i should|my)\\b[^.!?]{0,24}\\b${Regex.escape(pred)}\\b")
+                        .containsMatchIn(candLow)
+                }) {
+                return true
+            }
+        }
+
+        return false
+    }
+
+    /**
      * Stage 3: Post-Language Loop-Back Gate.
      * Evaluates raw Language output back through Alpha (technical fidelity),
      * Beta (literary resonance), and Arbiter (speaker clarity & agency)
@@ -1029,6 +1132,8 @@ object FacultyCortexEngine {
         val processMetaDetected = detectProcessMeta(replyTrim) || detectProcessMeta(alphaVoice) || detectProcessMeta(betaVoice)
         val parrotingDetected = detectParroting(replyTrim, userInput, recentReplies)
         val gibberishDetected = detectGibberish(replyTrim) || detectGibberish(alphaVoice)
+        val perspectiveConfused = detectPerspectiveConfusion(replyTrim, userInput)
+        val isDirectQuestion = "?" in userInput
         val draftTokens = AriaTextUtils.tokens(combinedDraft).toSet()
         val inputTokens = AriaTextUtils.tokens(userInput).filter { it.length >= 4 }.toSet()
 
@@ -1038,7 +1143,7 @@ object FacultyCortexEngine {
         val overlapRatio = if (inputTokens.isEmpty()) 1f else (overlap.toFloat() / inputTokens.size.coerceAtLeast(1))
         alphaScore += min(0.30f, overlapRatio * 0.40f)
         if (alphaVoice.isNotBlank() && alphaVoice.length >= 20) alphaScore += 0.12f
-        if (replyTrim.length >= 24) alphaScore += 0.08f
+        if (replyTrim.length >= 24 || (isDirectQuestion && replyTrim.length >= 4)) alphaScore += 0.08f
         if (formalPressure >= 0.72f && !combinedDraft.lowercase().let { d ->
                 "verify" in d || "caution" in d || "pressure" in d || "limit" in d || "careful" in d
             }) {
@@ -1049,6 +1154,7 @@ object FacultyCortexEngine {
         if (processMetaDetected) alphaScore -= 0.38f
         if (parrotingDetected) alphaScore -= 0.35f
         if (gibberishDetected) alphaScore -= 0.42f
+        if (perspectiveConfused) alphaScore -= 0.42f
         val alphaFidelity = alphaScore.coerceIn(0.05f, 1.0f)
 
         // 2. Beta literary resonance & anti-slop check
@@ -1060,9 +1166,10 @@ object FacultyCortexEngine {
         if (processMetaDetected) betaScore -= 0.32f
         if (parrotingDetected) betaScore -= 0.32f
         if (gibberishDetected) betaScore -= 0.38f
+        if (perspectiveConfused) betaScore -= 0.38f
         if (betaVoice.isNotBlank() && betaVoice.length >= 20) betaScore += 0.18f
         val sentences = replyTrim.split(Regex("[.!?]+")).filter { it.trim().isNotEmpty() }
-        if (sentences.size >= 2) betaScore += 0.12f
+        if (sentences.size >= 2 || (isDirectQuestion && sentences.isNotEmpty() && replyTrim.length >= 4)) betaScore += 0.12f
         val uniqueRatio = if (draftTokens.isEmpty()) 0f else {
             val allWords = AriaTextUtils.tokens(combinedDraft)
             if (allWords.isEmpty()) 0f else draftTokens.size.toFloat() / allWords.size.toFloat()
@@ -1073,15 +1180,17 @@ object FacultyCortexEngine {
         // 3. Arbiter speaker-note delivery, sovereign agency & ethical clarity
         var arbiterScore = 0.45f
         if (replyTrim.length in 24..950) arbiterScore += 0.25f
+        else if (isDirectQuestion && replyTrim.length in 3..23) arbiterScore += 0.20f
         else if (replyTrim.length > 950) arbiterScore += 0.12f
         if (replyTrim.isNotEmpty() && !replyTrim.startsWith("{")) arbiterScore += 0.12f
         if (!lowDraft.endsWith("i hope this helps.")) arbiterScore += 0.10f
-        if (sentences.any { it.trim().length in 10..140 }) arbiterScore += 0.08f
+        if (sentences.any { it.trim().length in 10..140 } || (isDirectQuestion && replyTrim.length >= 4)) arbiterScore += 0.08f
         if (leakDetected) arbiterScore -= 0.38f
         if (puppetDetected) arbiterScore -= 0.38f
         if (processMetaDetected) arbiterScore -= 0.42f
         if (parrotingDetected) arbiterScore -= 0.40f
         if (gibberishDetected) arbiterScore -= 0.45f
+        if (perspectiveConfused) arbiterScore -= 0.45f
         val arbiterOratory = arbiterScore.coerceIn(0.05f, 1.0f)
 
         val mean = ((alphaFidelity * 0.36f) + (betaResonance * 0.30f) + (arbiterOratory * 0.34f))
@@ -1092,12 +1201,15 @@ object FacultyCortexEngine {
         if (processMetaDetected) critiques.add("Process self-description rejected; deliver only the finished response")
         if (parrotingDetected) critiques.add("Echo/parroting detected; bring a fresh original thought")
         if (gibberishDetected) critiques.add("Incoherent token degeneration detected; regenerate clearly")
+        if (perspectiveConfused) critiques.add("Role/perspective swap detected; speak strictly as ARIA addressing the human")
         if (alphaFidelity < 0.56f) critiques.add("Alpha: tighten factual anchor to '${AriaTextUtils.bounded(userInput, 48)}'")
         if (betaResonance < 0.56f) critiques.add("Beta: replace generic phrasing with vivid literary clarity")
         if (arbiterOratory < 0.56f) critiques.add("Arbiter: lead directly with the point and close actively")
 
-        val passed = !leakDetected && !puppetDetected && !processMetaDetected && !parrotingDetected && !gibberishDetected &&
-            mean >= 0.56f && replyTrim.length >= 16 && !replyTrim.startsWith("{")
+        val minLen = if (isDirectQuestion) 3 else 16
+        val passed = !leakDetected && !puppetDetected && !processMetaDetected && !parrotingDetected &&
+            !gibberishDetected && !perspectiveConfused &&
+            mean >= 0.56f && replyTrim.length >= minLen && !replyTrim.startsWith("{")
         val critiqueSummary = if (critiques.isEmpty()) {
             "Aligned across Manuals, Literature & Sovereign Oratory."
         } else {

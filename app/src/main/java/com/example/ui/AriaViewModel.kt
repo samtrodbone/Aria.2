@@ -20,6 +20,7 @@ import com.example.aria.AriaIdentityCore
 import com.example.aria.AriaTestHarness
 import com.example.aria.AriaTextUtils
 import com.example.aria.AutonomousSelfhoodEngine
+import com.example.aria.BetaAestheticEmpathyEngine
 import com.example.aria.CognitiveFaculty
 import com.example.aria.CreativeObserver
 import com.example.aria.FacultyCorpusStore
@@ -30,6 +31,7 @@ import com.example.aria.FormalKernel
 import com.example.aria.GoalStore
 import com.example.aria.HistoryReceipt
 import com.example.aria.LivePatchEngine
+import com.example.aria.SharedThreadRecord
 import com.example.aria.Stakes
 import com.example.aria.TensionAndCraftEngine
 import com.example.aria.TransitionCertificate
@@ -48,6 +50,7 @@ import com.example.data.MemoryTraceEntity
 import com.example.data.ResidueEntity
 import com.example.data.ResidueHistoryEntity
 import com.example.data.SharedHistoryReceiptEntity
+import com.example.data.SharedThreadEntryEntity
 import com.example.data.TraitSnapshotEntity
 import com.example.data.TraitStateEntity
 import com.example.data.VisionOperatingMode
@@ -87,7 +90,7 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
     private val observer = CreativeObserver()
     private val stakes = Stakes()
     private val alphaFaculty = FacultyState("alpha", "structural / analytic / causal")
-    private val betaFaculty = FacultyState("beta", "associative / poetic / aesthetic")
+    private val betaFaculty = FacultyState("beta", "empathetic / aesthetic / poetic")
 
     private val _uiState = MutableStateFlow(AriaUiState())
     val uiState: StateFlow<AriaUiState> = _uiState.asStateFlow()
@@ -124,18 +127,40 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
             recomputeAffectiveState(if (risk > 0.6f) risk else 0f)
         },
         onFacultyExchangeFn = { sender, alphaMsg, betaMsg, arbiterMsg ->
+            val lens = BetaAestheticEmpathyEngine.attune("$alphaMsg $betaMsg", _uiState.value.affectiveState, betaFaculty.toSnapshot())
             if (sender == "beta") {
                 betaFaculty.updateFromExchange("Voluntary hub share", alphaMsg, "voluntary_share")
                 alphaFaculty.updateFromExchange("Reply to Beta", betaMsg, "voluntary_reply")
+                betaFaculty.updateIdentityFromCrossExchange(betaMsg, alphaMsg, lens.humanUndertone)
+                alphaFaculty.updateIdentityFromCrossExchange(alphaMsg, betaMsg)
             } else {
                 alphaFaculty.updateFromExchange("Voluntary hub share", alphaMsg, "voluntary_share")
                 betaFaculty.updateFromExchange("Reply to Alpha", betaMsg, "voluntary_reply")
+                alphaFaculty.updateIdentityFromCrossExchange(betaMsg, alphaMsg)
+                betaFaculty.updateIdentityFromCrossExchange(alphaMsg, betaMsg, lens.humanUndertone)
             }
             if (arbiterMsg.isNotBlank()) {
                 val note = "Hub closure: ${AriaTextUtils.bounded(arbiterMsg, 120)}"
                 alphaFaculty.appendSharedThread(note)
                 betaFaculty.appendSharedThread(note)
             }
+            val nowHub = System.currentTimeMillis()
+            dao.insertSharedThreadEntry(
+                SharedThreadRecord(
+                    exchangeId = "hub-${nowHub / 1000L}",
+                    timestamp = nowHub,
+                    promptPreview = if (sender == "autonomous") "Autonomous Hub Exchange" else "Voluntary ${sender.uppercase()} Share",
+                    alphaSummary = if (sender == "beta") betaMsg else alphaMsg,
+                    betaSummary = if (sender == "beta") alphaMsg else betaMsg,
+                    alphaCross = betaMsg.takeIf { sender != "beta" } ?: alphaMsg,
+                    betaCross = alphaMsg.takeIf { sender == "beta" } ?: betaMsg,
+                    arbiterSummary = arbiterMsg,
+                    empathyLens = lens.humanUndertone,
+                    harmonyScore = 0.86f,
+                    source = "shared_hub"
+                ).toEntity()
+            )
+            _uiState.update { it.copy(betaEmpathyLens = lens) }
             persistFacultyStates()
             recomputeAffectiveState()
         },
@@ -331,6 +356,7 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { dao.observeCapabilitySkills().collectLatest { l -> _uiState.update { it.copy(capabilitySkills = l) } } }
         viewModelScope.launch { dao.observeCraftLogs().collectLatest { l -> _uiState.update { it.copy(craftLogs = l) } } }
         viewModelScope.launch { dao.observeBookSessions().collectLatest { l -> _uiState.update { it.copy(bookSessions = l) } } }
+        viewModelScope.launch { dao.observeSharedThread().collectLatest { l -> _uiState.update { it.copy(sharedThread = l) } } }
     }
 
     private fun hydrateOrganismFromStorage() {
@@ -604,6 +630,19 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                                 tags = listOf("dream", "autonomous")
                             )
                             betaFaculty.appendSharedThread("Dream insight: ${AriaTextUtils.bounded(dream.insight, 110)}")
+                            dao.insertSharedThreadEntry(
+                                SharedThreadRecord(
+                                    exchangeId = "dream-${dreamTime / 1000L}",
+                                    timestamp = dreamTime,
+                                    promptPreview = "Autonomous Dream Incubation",
+                                    alphaSummary = "Structural residue weave",
+                                    betaSummary = AriaTextUtils.bounded(dream.dreamText, 180),
+                                    arbiterSummary = AriaTextUtils.bounded(dream.insight, 180),
+                                    empathyLens = "Luminous Aesthetic Resonance",
+                                    harmonyScore = 0.88f,
+                                    source = "autonomous_dream"
+                                ).toEntity()
+                            )
                             persistFacultyStates()
                         }
                     }
@@ -1259,9 +1298,9 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                         if (fromVoice) {
                             "Heard \"$clean\" — thinking…"
                         } else if (state.deepBicameralMode) {
-                            "Bicameral Cross-Exchange…"
+                            "Deep 5-Stage Cross-Exchange…"
                         } else {
-                            "Arbiter Synthesizing…"
+                            "Bicameral Cross-Exchange…"
                         }
                     )
                 )
@@ -1275,6 +1314,9 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                 val affSnapshot = _uiState.value.affectiveState
                 val alphaSnapshot = alphaFaculty.toSnapshot()
                 val betaSnapshot = betaFaculty.toSnapshot()
+                val betaLens = BetaAestheticEmpathyEngine.attune(clean, affSnapshot, betaSnapshot)
+                _uiState.update { it.copy(betaEmpathyLens = betaLens) }
+                val sharedRecords = state.sharedThread.take(6).reversed().map { SharedThreadRecord.fromEntity(it) }
                 val recentReplies = state.conversation.take(6)
                     .map { it.arbiterReply }
                     .filter { it.isNotBlank() }
@@ -1290,7 +1332,9 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                     recentReplies = recentReplies,
                     alphaState = alphaSnapshot,
                     betaState = betaSnapshot,
-                    affectiveState = affSnapshot
+                    affectiveState = affSnapshot,
+                    sharedThread = sharedRecords,
+                    betaEmpathyLens = betaLens
                 )
                 val nowMs = System.currentTimeMillis()
                 sharedExchangeSeq++
@@ -1363,6 +1407,7 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                         !FacultyCortexEngine.detectPuppetSlop(result.arbiterReply) &&
                         !FacultyCortexEngine.detectProcessMeta(result.arbiterReply) &&
                         !FacultyCortexEngine.detectParroting(result.arbiterReply, clean, recentReplies) &&
+                        !FacultyCortexEngine.detectPerspectiveConfusion(result.arbiterReply, clean) &&
                         result.arbiterReply.isNotBlank()
                     if (replyIsClean) {
                         dao.upsertMemory(
@@ -1459,20 +1504,47 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                     )
                     dao.insertFormalReceipt(formalReceipt.toEntity())
 
-                    // Update persistent Alpha & Beta FacultyState interiority
+                    // Update persistent Alpha & Beta individual half identities & unified shared thread
                     alphaFaculty.updateFromExchange(clean, result.alphaVoice, shiftNote = result.prePipe?.alphaEntryTitle.orEmpty())
                     if (result.alphaCross.isNotBlank()) {
                         alphaFaculty.updateFromExchange("Cross-response to Beta", result.alphaCross, shiftNote = "cross_exchange")
                     }
-                    betaFaculty.updateFromExchange(clean, result.betaVoice, shiftNote = result.prePipe?.betaEntryTitle.orEmpty())
+                    alphaFaculty.updateIdentityFromCrossExchange(
+                        siblingVoice = result.betaCross.ifBlank { result.betaVoice },
+                        ownCrossReply = result.alphaCross
+                    )
+
+                    val activeLens = BetaAestheticEmpathyEngine.attune(clean, affSnapshot, betaFaculty.toSnapshot())
+                    betaFaculty.updateFromExchange(clean, result.betaVoice, shiftNote = activeLens.humanUndertone)
                     if (result.betaCross.isNotBlank()) {
                         betaFaculty.updateFromExchange("Cross-response to Alpha", result.betaCross, shiftNote = "cross_exchange")
                     }
+                    betaFaculty.updateIdentityFromCrossExchange(
+                        siblingVoice = result.alphaCross.ifBlank { result.alphaVoice },
+                        ownCrossReply = result.betaCross,
+                        lensNote = "${activeLens.humanUndertone} · ${activeLens.aestheticPosture}"
+                    )
+
                     if (result.arbiterReply.isNotBlank()) {
                         val threadNote = "Arbiter: ${AriaTextUtils.bounded(result.arbiterReply, 115)}"
                         alphaFaculty.appendSharedThread(threadNote)
                         betaFaculty.appendSharedThread(threadNote)
                     }
+                    dao.insertSharedThreadEntry(
+                        SharedThreadRecord(
+                            exchangeId = exchangeId,
+                            timestamp = nowMs,
+                            promptPreview = clean,
+                            alphaSummary = result.alphaVoice,
+                            betaSummary = result.betaVoice,
+                            alphaCross = result.alphaCross,
+                            betaCross = result.betaCross,
+                            arbiterSummary = result.arbiterReply,
+                            empathyLens = activeLens.humanUndertone,
+                            harmonyScore = result.harmonyScore,
+                            source = if (fromVoice) "voice" else "encounter"
+                        ).toEntity()
+                    )
                     persistFacultyStates()
 
                     persistObserverAndStakes()
@@ -1933,7 +2005,7 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
 
     private suspend fun recomputeAffectiveState(tensionSeverity: Float = 0f) {
         val (residues, recentConv) = withContext(Dispatchers.IO) {
-            dao.getResiduesOnce() to dao.getConversationOnce().take(6)
+            dao.getResiduesOnce() to dao.getConversationOnce().takeLast(6)
         }
         val recentValences = recentConv.map { msg ->
             LivePatchEngine.estimateEmotionalValence("${msg.userPrompt} ${msg.arbiterReply}")

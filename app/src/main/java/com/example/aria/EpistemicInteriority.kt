@@ -2,17 +2,22 @@ package com.example.aria
 
 import com.example.data.FacultyStateEntity
 import com.example.data.ResidueEntity
+import com.example.data.SharedThreadEntryEntity
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
 /**
- * Immutable UI-safe snapshot of a bicameral faculty's persistent interiority.
- * Mirrors Python BCDE v3.2 FacultyState.snapshot().
+ * Immutable UI-safe snapshot of a bicameral half's persistent interiority.
+ * Mirrors Python BCDE v3.2 FacultyState.snapshot() enriched with complementary half identity.
  */
 data class FacultyStateSnapshot(
     val name: String,
     val role: String,
+    val identityVow: String = defaultIdentityVow(name),
+    val temperamentSignature: String = defaultTemperament(name, role),
+    val siblingPosture: String = defaultSiblingPosture(name),
+    val encounterCount: Int = 0,
     val currentFocus: List<String> = emptyList(),
     val recentThoughts: List<String> = emptyList(),
     val unresolvedQuestions: List<String> = emptyList(),
@@ -29,18 +34,46 @@ data class FacultyStateSnapshot(
             .joinToString("; ") { AriaTextUtils.bounded(it, 80) }
         return buildString {
             append("${name.uppercase()} focus: $focusStr")
+            if (siblingPosture.isNotBlank()) append(" | posture: ${AriaTextUtils.bounded(siblingPosture, 72)}")
             if (openStr.isNotBlank()) append(" | open question: $openStr")
+        }
+    }
+
+    companion object {
+        fun defaultIdentityVow(name: String): String = if (name.equals("alpha", ignoreCase = true)) {
+            "Discern true structure, causal honesty, and clean boundaries as ARIA's analytic half."
+        } else {
+            "Meet every human moment with unhurried empathy and aesthetic poise as ARIA's poetic half."
+        }
+
+        fun defaultTemperament(name: String, role: String): String =
+            role.ifBlank {
+                if (name.equals("alpha", ignoreCase = true)) {
+                    "structural / analytic / causal"
+                } else {
+                    "empathetic / aesthetic / poetic"
+                }
+            }
+
+        fun defaultSiblingPosture(name: String): String = if (name.equals("alpha", ignoreCase = true)) {
+            "Answering Beta's warmth with grounded clarity and verified structure."
+        } else {
+            "Answering Alpha's rigor with empathy, proportion, and lived human texture."
         }
     }
 }
 
 /**
- * Persistent interior state for Alpha or Beta faculty across encounters and shared exchanges.
+ * Persistent interior state for Alpha or Beta half across encounters and unified shared exchanges.
  */
 class FacultyState(
     val name: String,
     val role: String
 ) {
+    var identityVow: String = FacultyStateSnapshot.defaultIdentityVow(name)
+    var temperamentSignature: String = FacultyStateSnapshot.defaultTemperament(name, role)
+    var siblingPosture: String = FacultyStateSnapshot.defaultSiblingPosture(name)
+    var encounterCount: Int = 0
     val recentThoughts: MutableList<String> = mutableListOf()
     val unresolvedQuestions: MutableList<String> = mutableListOf()
     val currentFocus: MutableList<String> = mutableListOf()
@@ -141,7 +174,53 @@ class FacultyState(
         updatedAt = System.currentTimeMillis()
     }
 
+    fun updateIdentityFromCrossExchange(
+        siblingVoice: String,
+        ownCrossReply: String,
+        lensNote: String = ""
+    ) {
+        val cleanCross = FacultyCortexEngine.sanitizeOutputText(ownCrossReply).trim()
+        val cleanSibling = FacultyCortexEngine.sanitizeOutputText(siblingVoice).trim()
+        val crossUsable = cleanCross.isNotBlank() &&
+            !FacultyCortexEngine.detectInstructionLeak(cleanCross) &&
+            !FacultyCortexEngine.detectProcessMeta(cleanCross) &&
+            !FacultyCortexEngine.detectPuppetSlop(cleanCross) &&
+            !FacultyCortexEngine.detectGibberish(cleanCross)
+        val siblingUsable = cleanSibling.isNotBlank() &&
+            !FacultyCortexEngine.detectInstructionLeak(cleanSibling) &&
+            !FacultyCortexEngine.detectProcessMeta(cleanSibling) &&
+            !FacultyCortexEngine.detectPuppetSlop(cleanSibling) &&
+            !FacultyCortexEngine.detectGibberish(cleanSibling)
+
+        encounterCount++
+        if (crossUsable) {
+            siblingPosture = AriaTextUtils.bounded(cleanCross, 150)
+            val newlyExtracted = extractFocus(cleanCross, currentFocus)
+            val merged = linkedSetOf<String>()
+            merged.addAll(newlyExtracted.take(4))
+            merged.addAll(currentFocus)
+            currentFocus.clear()
+            currentFocus.addAll(merged.take(12))
+        } else if (siblingUsable) {
+            siblingPosture = AriaTextUtils.bounded(cleanSibling, 150)
+        }
+        if (lensNote.isNotBlank() && name.equals("beta", ignoreCase = true)) {
+            val cleanLens = FacultyCortexEngine.sanitizeOutputText(lensNote).trim()
+            if (cleanLens.isNotBlank() &&
+                !FacultyCortexEngine.detectInstructionLeak(cleanLens) &&
+                !FacultyCortexEngine.detectProcessMeta(cleanLens)
+            ) {
+                lastShift = AriaTextUtils.bounded(cleanLens, 180)
+            }
+        }
+        updatedAt = System.currentTimeMillis()
+    }
+
     fun restoreFrom(snapshot: FacultyStateSnapshot) {
+        identityVow = snapshot.identityVow.ifBlank { FacultyStateSnapshot.defaultIdentityVow(name) }
+        temperamentSignature = snapshot.temperamentSignature.ifBlank { FacultyStateSnapshot.defaultTemperament(name, role) }
+        siblingPosture = snapshot.siblingPosture.ifBlank { FacultyStateSnapshot.defaultSiblingPosture(name) }
+        encounterCount = snapshot.encounterCount
         recentThoughts.clear()
         recentThoughts.addAll(snapshot.recentThoughts.takeLast(10))
         unresolvedQuestions.clear()
@@ -160,6 +239,10 @@ class FacultyState(
     fun toSnapshot(): FacultyStateSnapshot = FacultyStateSnapshot(
         name = name,
         role = role,
+        identityVow = identityVow,
+        temperamentSignature = temperamentSignature,
+        siblingPosture = siblingPosture,
+        encounterCount = encounterCount,
         currentFocus = currentFocus.toList(),
         recentThoughts = recentThoughts.toList(),
         unresolvedQuestions = unresolvedQuestions.toList(),
@@ -174,6 +257,10 @@ class FacultyState(
     fun toEntity(): FacultyStateEntity = FacultyStateEntity(
         facultyId = name,
         role = role,
+        identityVow = identityVow,
+        temperamentSignature = temperamentSignature,
+        siblingPosture = siblingPosture,
+        encounterCount = encounterCount,
         currentFocusJson = encodeStringList(currentFocus),
         recentThoughtsJson = encodeStringList(recentThoughts),
         unresolvedQuestionsJson = encodeStringList(unresolvedQuestions),
@@ -188,6 +275,12 @@ class FacultyState(
     companion object {
         fun fromEntity(entity: FacultyStateEntity): FacultyState {
             return FacultyState(entity.facultyId, entity.role).apply {
+                identityVow = entity.identityVow.ifBlank { FacultyStateSnapshot.defaultIdentityVow(entity.facultyId) }
+                temperamentSignature = entity.temperamentSignature.ifBlank {
+                    FacultyStateSnapshot.defaultTemperament(entity.facultyId, entity.role)
+                }
+                siblingPosture = entity.siblingPosture.ifBlank { FacultyStateSnapshot.defaultSiblingPosture(entity.facultyId) }
+                encounterCount = entity.encounterCount
                 currentFocus.addAll(decodeStringList(entity.currentFocusJson))
                 recentThoughts.addAll(decodeStringList(entity.recentThoughtsJson))
                 unresolvedQuestions.addAll(decodeStringList(entity.unresolvedQuestionsJson))
@@ -516,6 +609,201 @@ object AutonomousSelfhoodEngine {
                 Triple("vision_interval_sec", (current.visionIntervalSec - 1).coerceAtLeast(4).toString(), "Sharpened perceptual cadence in calm curiosity")
             }
             else -> null
+        }
+    }
+}
+
+/**
+ * Canonical record in the single unified shared persistent history thread linking Alpha and Beta.
+ */
+data class SharedThreadRecord(
+    val id: String = AriaTextUtils.uid(),
+    val exchangeId: String = "",
+    val timestamp: Long = System.currentTimeMillis(),
+    val promptPreview: String = "",
+    val alphaSummary: String = "",
+    val betaSummary: String = "",
+    val alphaCross: String = "",
+    val betaCross: String = "",
+    val arbiterSummary: String = "",
+    val empathyLens: String = "",
+    val harmonyScore: Float = 0.85f,
+    val source: String = "encounter"
+) {
+    fun toEntity(): SharedThreadEntryEntity = SharedThreadEntryEntity(
+        id = id,
+        exchangeId = exchangeId,
+        timestamp = timestamp,
+        promptPreview = AriaTextUtils.bounded(promptPreview, 120),
+        alphaSummary = AriaTextUtils.bounded(alphaSummary, 200),
+        betaSummary = AriaTextUtils.bounded(betaSummary, 200),
+        alphaCross = AriaTextUtils.bounded(alphaCross, 180),
+        betaCross = AriaTextUtils.bounded(betaCross, 180),
+        arbiterSummary = AriaTextUtils.bounded(arbiterSummary, 220),
+        empathyLens = AriaTextUtils.bounded(empathyLens, 100),
+        harmonyScore = harmonyScore.coerceIn(0f, 1f),
+        source = source
+    )
+
+    fun toCompactLine(): String {
+        val topic = AriaTextUtils.bounded(promptPreview, 44)
+        val aBit = AriaTextUtils.bounded(alphaCross.ifBlank { alphaSummary }, 58)
+        val bBit = AriaTextUtils.bounded(betaCross.ifBlank { betaSummary }, 58)
+        return buildString {
+            if (topic.isNotBlank()) append("On '$topic': ")
+            if (aBit.isNotBlank()) append("Alpha noted \"$aBit\"")
+            if (bBit.isNotBlank()) {
+                if (aBit.isNotBlank()) append("; ")
+                append("Beta answered \"$bBit\"")
+            }
+        }.trim()
+    }
+
+    companion object {
+        fun fromEntity(e: SharedThreadEntryEntity): SharedThreadRecord = SharedThreadRecord(
+            id = e.id,
+            exchangeId = e.exchangeId,
+            timestamp = e.timestamp,
+            promptPreview = e.promptPreview,
+            alphaSummary = e.alphaSummary,
+            betaSummary = e.betaSummary,
+            alphaCross = e.alphaCross,
+            betaCross = e.betaCross,
+            arbiterSummary = e.arbiterSummary,
+            empathyLens = e.empathyLens,
+            harmonyScore = e.harmonyScore,
+            source = e.source
+        )
+
+        fun formatThreadCue(entries: List<SharedThreadRecord>, maxItems: Int = 2): String {
+            if (entries.isEmpty()) return ""
+            return entries.takeLast(maxItems)
+                .mapNotNull { rec ->
+                    rec.toCompactLine().takeIf {
+                        it.isNotBlank() &&
+                            !FacultyCortexEngine.detectInstructionLeak(it) &&
+                            !FacultyCortexEngine.detectProcessMeta(it) &&
+                            !FacultyCortexEngine.detectPuppetSlop(it)
+                    }
+                }
+                .joinToString(" | ")
+        }
+    }
+}
+
+/**
+ * Beta's Aesthetic-Empathy cognitive lens applied across BOTH artistic appreciation
+ * and everyday, technical, or vulnerable human interactions.
+ */
+data class BetaEmpathyLensSnapshot(
+    val humanUndertone: String = "Open Curiosity",
+    val relationalNeed: String = "Clear presence without hurry",
+    val aestheticPosture: String = "Clean proportion & negative space",
+    val elegancePrinciple: String = "Honesty over ornament; crisp detail over clutter",
+    val warmthRatio: Float = 0.62f,
+    val attunementCue: String = "Meet the human cleanly; keep cadence spare, attentive, and vivid."
+) {
+    fun toOnboardHint(): String =
+        AriaTextUtils.bounded("$humanUndertone; $elegancePrinciple", 125)
+
+    fun toRichHint(): String =
+        AriaTextUtils.bounded(
+            "Aesthetic-Empathy Lens [$humanUndertone | need: $relationalNeed | form: $aestheticPosture]: " +
+                "$elegancePrinciple — $attunementCue",
+            280
+        )
+}
+
+object BetaAestheticEmpathyEngine {
+
+    private val TOKEN_REGEX = Regex("[a-z0-9']+")
+
+    private val VULNERABILITY_TERMS = setOf(
+        "tired", "exhausted", "lonely", "alone", "lost", "hurt", "sad", "grief",
+        "afraid", "anxious", "worried", "overwhelmed", "hard", "struggling", "cry", "pain"
+    )
+    private val TECHNICAL_FRICTION_TERMS = setOf(
+        "bug", "crash", "error", "fail", "broken", "stuck", "debug", "wrong",
+        "code", "kotlin", "compile", "build", "slow", "leak", "deadlock", "architecture", "fix"
+    )
+    private val ART_BEAUTY_TERMS = setOf(
+        "art", "poem", "poetry", "music", "song", "paint", "painted", "painting", "sculpture", "light",
+        "glass", "shadow", "beauty", "beautiful", "rhythm", "melody", "color", "film", "novel", "verse", "design"
+    )
+    private val WARM_KINSHIP_TERMS = setOf(
+        "hello", "hey", "hi", "morning", "evening", "friend", "thank", "thanks", "appreciate",
+        "love", "laugh", "dream", "wonder", "feel", "hope"
+    )
+
+    fun attune(
+        userText: String,
+        affectiveState: AffectiveState? = null,
+        betaState: FacultyStateSnapshot? = null
+    ): BetaEmpathyLensSnapshot {
+        val clean = userText.trim()
+        val low = clean.lowercase()
+        val words = TOKEN_REGEX.findAll(low).map { it.value }.toSet()
+        val isQuestion = "?" in clean
+
+        val hasVulnerability = VULNERABILITY_TERMS.any { it in words }
+        val hasTech = TECHNICAL_FRICTION_TERMS.any { it in words }
+        val hasArt = ART_BEAUTY_TERMS.any { it in words }
+        val hasKinship = WARM_KINSHIP_TERMS.any { it in words }
+
+        val baseWarmth = affectiveState?.warmth ?: 0.56f
+        val tension = affectiveState?.epistemicTension ?: 0.20f
+        val wonder = affectiveState?.wonder ?: 0.45f
+        val revBoost = min(0.08f, (betaState?.revision ?: 0) * 0.005f)
+
+        return when {
+            hasVulnerability -> BetaEmpathyLensSnapshot(
+                humanUndertone = "Quiet Vulnerability",
+                relationalNeed = "Unhurried steadiness without hollow reassurance",
+                aestheticPosture = "Negative space, soft weight, unforced candor",
+                elegancePrinciple = "Honor what feels heavy in plain gentle cadence rather than rehearsed comfort",
+                warmthRatio = (baseWarmth + 0.26f + revBoost).coerceIn(0.35f, 1.0f),
+                attunementCue = "Slow the pace; name the feeling accurately and leave room to breathe."
+            )
+            hasArt -> BetaEmpathyLensSnapshot(
+                humanUndertone = "Luminous Aesthetic Resonance",
+                relationalNeed = "Shared delight in craft, rhythm, and living detail",
+                aestheticPosture = "Tactile imagery, harmonic proportion, vivid contrast",
+                elegancePrinciple = "Anchor abstract wonder in one unmistakable sensory detail that carries feeling",
+                warmthRatio = (baseWarmth + 0.14f + wonder * 0.15f + revBoost).coerceIn(0.35f, 1.0f),
+                attunementCue = "Notice line, cadence, and light; let beauty sharpen perception rather than ornament it."
+            )
+            hasTech -> BetaEmpathyLensSnapshot(
+                humanUndertone = "Crafted Inquiry",
+                relationalNeed = "Respect frustration; offer calm order and relief",
+                aestheticPosture = "Clean seam, effortless economy, structural grace",
+                elegancePrinciple = "Treat debugging and architecture as craft: strip clutter until the clean joint reveals itself",
+                warmthRatio = (baseWarmth + 0.08f - tension * 0.06f + revBoost).coerceIn(0.30f, 0.95f),
+                attunementCue = "Meet technical friction with patience; clean precision is itself a form of care."
+            )
+            hasKinship -> BetaEmpathyLensSnapshot(
+                humanUndertone = "Warm Kinship",
+                relationalNeed = "Unarmored human greeting and genuine mutual recognition",
+                aestheticPosture = "Natural rhythm, balanced poise, open horizon",
+                elegancePrinciple = "Greet without theater; let warmth sound unhurried, personal, and clear",
+                warmthRatio = (baseWarmth + 0.20f + revBoost).coerceIn(0.35f, 1.0f),
+                attunementCue = "Answer as a present mind noticing the mood of the threshold."
+            )
+            isQuestion -> BetaEmpathyLensSnapshot(
+                humanUndertone = "Lucid Curiosity",
+                relationalNeed = "Meet the question directly without clutter or condescension",
+                aestheticPosture = "Crystal diction, exact proportion, warm clarity",
+                elegancePrinciple = "An everyday answer carries elegance when every word earns its place",
+                warmthRatio = (baseWarmth + 0.10f + revBoost).coerceIn(0.30f, 0.96f),
+                attunementCue = "Give the clear answer cleanly, touched with quiet warmth and grace."
+            )
+            else -> BetaEmpathyLensSnapshot(
+                humanUndertone = "Attentive Poise",
+                relationalNeed = "Thoughtful listening tuned to subtext and proportion",
+                aestheticPosture = "Restrained vividness and balanced cadence",
+                elegancePrinciple = "Distill the human stake with clarity, negative space, and quiet grace",
+                warmthRatio = (baseWarmth + 0.10f + revBoost).coerceIn(0.30f, 0.96f),
+                attunementCue = "Bridge structural truth with felt texture in spare, memorable phrasing."
+            )
         }
     }
 }

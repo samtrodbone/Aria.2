@@ -9,6 +9,7 @@ import com.example.ai.QwenProtocol
 import com.example.ai.RecognizedObjectItem
 import com.example.ai.StochasticSwarmResult
 import com.example.aria.AffectiveState
+import com.example.aria.BetaEmpathyLensSnapshot
 import com.example.aria.CorpusEntry
 import com.example.aria.FacultyCortexSettings
 import com.example.aria.FacultyStateSnapshot
@@ -36,6 +37,7 @@ import com.example.data.ProjectEntity
 import com.example.data.ResidueEntity
 import com.example.data.SelfWriteProposalEntity
 import com.example.data.SharedHistoryReceiptEntity
+import com.example.data.SharedThreadEntryEntity
 import com.example.data.TraitSnapshotEntity
 import com.example.data.TraitStateEntity
 import com.example.data.VisionOperatingMode
@@ -200,7 +202,9 @@ data class AriaUiState(
 
     // Emergent Epistemic Interiority & Autonomous Selfhood (ARIA v3.2)
     val alphaFacultyState: FacultyStateSnapshot = FacultyStateSnapshot("alpha", "structural / analytic / causal"),
-    val betaFacultyState: FacultyStateSnapshot = FacultyStateSnapshot("beta", "associative / poetic / aesthetic"),
+    val betaFacultyState: FacultyStateSnapshot = FacultyStateSnapshot("beta", "empathetic / aesthetic / poetic"),
+    val sharedThread: List<SharedThreadEntryEntity> = emptyList(),
+    val betaEmpathyLens: BetaEmpathyLensSnapshot = BetaEmpathyLensSnapshot(),
     val affectiveState: AffectiveState = AffectiveState(),
     val lastAutonomousAction: String? = null
 )

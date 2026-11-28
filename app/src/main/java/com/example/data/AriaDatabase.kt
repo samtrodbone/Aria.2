@@ -29,9 +29,10 @@ import androidx.room.RoomDatabase
         CapabilitySkillEntity::class,
         CraftLogEntity::class,
         BookReadingSessionEntity::class,
-        FacultyStateEntity::class
+        FacultyStateEntity::class,
+        SharedThreadEntryEntity::class
     ],
-    version = 5,
+    version = 6,
     exportSchema = false
 )
 abstract class AriaDatabase : RoomDatabase() {

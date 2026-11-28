@@ -125,7 +125,7 @@ fun MindScreen(
                         color = MaterialTheme.colorScheme.onBackground
                     )
                     Text(
-                        text = "Alpha (Structural) · Beta (Poetic) · Arbiter",
+                        text = "Alpha (Analytic Half) · Beta (Empathic-Aesthetic Half) · Arbiter",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -135,7 +135,7 @@ fun MindScreen(
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Text(
-                        text = if (uiState.deepBicameralMode) "Deep 5-Stage" else "Fast Harmonic",
+                        text = if (uiState.deepBicameralMode) "Deep 5-Stage" else "Fast 5-Stage",
                         style = MaterialTheme.typography.labelMedium,
                         color = if (uiState.deepBicameralMode) BetaAmber else AlphaCyan
                     )
@@ -803,11 +803,11 @@ private fun BicameralMessageCard(msg: ConversationMessageEntity) {
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(modifier = Modifier.padding(10.dp)) {
-                            Text("ALPHA (Structural)", style = MaterialTheme.typography.labelMedium, color = AlphaCyan)
+                            Text("ALPHA (Analytic Half)", style = MaterialTheme.typography.labelMedium, color = AlphaCyan)
                             Text(msg.alphaVoice, style = MaterialTheme.typography.bodySmall)
                             if (msg.alphaCross.isNotBlank()) {
                                 Spacer(Modifier.height(4.dp))
-                                Text("Cross-reply: ${msg.alphaCross}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text("Cross-reply to Beta: ${msg.alphaCross}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
                     }
@@ -817,11 +817,11 @@ private fun BicameralMessageCard(msg: ConversationMessageEntity) {
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(modifier = Modifier.padding(10.dp)) {
-                            Text("BETA (Poetic)", style = MaterialTheme.typography.labelMedium, color = BetaAmber)
+                            Text("BETA (Empathic-Aesthetic Half)", style = MaterialTheme.typography.labelMedium, color = BetaAmber)
                             Text(msg.betaVoice, style = MaterialTheme.typography.bodySmall)
                             if (msg.betaCross.isNotBlank()) {
                                 Spacer(Modifier.height(4.dp))
-                                Text("Cross-reply: ${msg.betaCross}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text("Cross-reply to Alpha: ${msg.betaCross}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
                     }
@@ -842,6 +842,7 @@ private fun EpistemicPulseCard(uiState: AriaUiState) {
     val aff = uiState.affectiveState
     val alpha = uiState.alphaFacultyState
     val beta = uiState.betaFacultyState
+    val lens = uiState.betaEmpathyLens
 
     val moodColor = when (aff.dominantMood) {
         "Watchful Tension" -> ConscienceCoral
@@ -887,7 +888,7 @@ private fun EpistemicPulseCard(uiState: AriaUiState) {
                 }
                 Text(
                     text = buildString {
-                        append("W:${(aff.wonder * 100).toInt()}% V:${(aff.vigilance * 100).toInt()}%")
+                        append(lens.humanUndertone)
                         if (topFoci.isNotEmpty()) append(" · ${topFoci.joinToString(", ")}")
                         if (openQCount > 0) append(" · ?$openQCount")
                     },
@@ -922,6 +923,31 @@ private fun EpistemicPulseCard(uiState: AriaUiState) {
                         color = MaterialTheme.colorScheme.onSurface
                     )
 
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = BetaAmber.copy(alpha = 0.10f),
+                        border = BorderStroke(1.dp, BetaAmber.copy(alpha = 0.28f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = "BETA AESTHETIC-EMPATHY · ${lens.humanUndertone.uppercase()} (${(lens.warmthRatio * 100).toInt()}% warmth)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = BetaAmber
+                            )
+                            Text(
+                                text = "${lens.aestheticPosture} — ${lens.elegancePrinciple}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -937,30 +963,67 @@ private fun EpistemicPulseCard(uiState: AriaUiState) {
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         FacultyInteriorCard(
-                            title = "ALPHA (Rev ${alpha.revision})",
-                            focus = alpha.currentFocus.take(4),
+                            title = "ALPHA HALF · R${alpha.revision} · E${alpha.encounterCount}",
+                            vow = alpha.identityVow,
+                            siblingPosture = alpha.siblingPosture,
+                            focus = alpha.currentFocus.take(3),
                             unresolved = alpha.unresolvedQuestions.lastOrNull(),
                             accent = AlphaCyan,
                             modifier = Modifier.weight(1f)
                         )
                         FacultyInteriorCard(
-                            title = "BETA (Rev ${beta.revision})",
-                            focus = beta.currentFocus.take(4),
+                            title = "BETA HALF · R${beta.revision} · E${beta.encounterCount}",
+                            vow = beta.identityVow,
+                            siblingPosture = beta.siblingPosture,
+                            focus = beta.currentFocus.take(3),
                             unresolved = beta.unresolvedQuestions.lastOrNull(),
                             accent = BetaAmber,
                             modifier = Modifier.weight(1f)
                         )
                     }
 
-                    val latestThread = alpha.sharedThread.lastOrNull() ?: beta.sharedThread.lastOrNull()
-                    if (!latestThread.isNullOrBlank()) {
-                        Text(
-                            text = "Shared Thread: $latestThread",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                    val recentShared = uiState.sharedThread.take(2)
+                    if (recentShared.isNotEmpty()) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                            border = BorderStroke(1.dp, GlassBorder),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("unified_shared_thread_card")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = "UNIFIED SHARED HISTORY (${uiState.sharedThread.size} exchanges)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = ArbiterEmerald
+                                )
+                                recentShared.forEach { entry ->
+                                    val summaryBit = entry.betaCross.ifBlank { entry.alphaCross }.ifBlank { entry.arbiterSummary }
+                                    Text(
+                                        text = "${entry.promptPreview.take(46)} · [${entry.empathyLens}] → ${summaryBit.take(96)}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        val latestThread = alpha.sharedThread.lastOrNull() ?: beta.sharedThread.lastOrNull()
+                        if (!latestThread.isNullOrBlank()) {
+                            Text(
+                                text = "Shared Thread: $latestThread",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
 
                     uiState.lastAutonomousAction?.let { autoNote ->
@@ -1014,6 +1077,8 @@ private fun AffectiveMiniMeter(
 @Composable
 private fun FacultyInteriorCard(
     title: String,
+    vow: String,
+    siblingPosture: String,
     focus: List<String>,
     unresolved: String?,
     accent: Color,
@@ -1027,6 +1092,15 @@ private fun FacultyInteriorCard(
     ) {
         Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(title, style = MaterialTheme.typography.labelSmall, color = accent)
+            if (vow.isNotBlank()) {
+                Text(
+                    text = vow,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
             Text(
                 text = if (focus.isEmpty()) "Focus: forming" else focus.joinToString(" · "),
                 style = MaterialTheme.typography.bodySmall,
@@ -1034,6 +1108,15 @@ private fun FacultyInteriorCard(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
+            if (siblingPosture.isNotBlank()) {
+                Text(
+                    text = "Cross: $siblingPosture",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = accent.copy(alpha = 0.90f),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
             if (!unresolved.isNullOrBlank()) {
                 Text(
                     text = "? $unresolved",

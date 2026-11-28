@@ -284,6 +284,10 @@ data class BookReadingSessionEntity(
 data class FacultyStateEntity(
     @PrimaryKey val facultyId: String,
     val role: String,
+    val identityVow: String = "",
+    val temperamentSignature: String = "",
+    val siblingPosture: String = "",
+    val encounterCount: Int = 0,
     val currentFocusJson: String,
     val recentThoughtsJson: String,
     val unresolvedQuestionsJson: String,
@@ -293,5 +297,21 @@ data class FacultyStateEntity(
     val lastResponse: String,
     val revision: Int,
     val updatedAt: Long
+)
+
+@Entity(tableName = "shared_thread_entries")
+data class SharedThreadEntryEntity(
+    @PrimaryKey val id: String,
+    val exchangeId: String,
+    val timestamp: Long,
+    val promptPreview: String,
+    val alphaSummary: String,
+    val betaSummary: String,
+    val alphaCross: String,
+    val betaCross: String,
+    val arbiterSummary: String,
+    val empathyLens: String,
+    val harmonyScore: Float,
+    val source: String
 )
 

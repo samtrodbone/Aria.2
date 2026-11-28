@@ -214,5 +214,14 @@ interface AriaDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertFacultyState(item: FacultyStateEntity)
+
+    @Query("SELECT * FROM shared_thread_entries ORDER BY timestamp DESC LIMIT 60")
+    fun observeSharedThread(): Flow<List<SharedThreadEntryEntity>>
+
+    @Query("SELECT * FROM shared_thread_entries ORDER BY timestamp DESC LIMIT 30")
+    suspend fun getSharedThreadOnce(): List<SharedThreadEntryEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertSharedThreadEntry(item: SharedThreadEntryEntity)
 }
 

@@ -533,7 +533,9 @@ class AriaCoreUnitTest {
             when (calls.size) {
                 1 -> "The speaker opens with a warm, personal greeting without technical constraints."
                 2 -> "Warmth and close attention at the threshold of meeting someone."
-                3 -> longPublicResponse
+                3 -> "Beta catches the mood accurately; keeping the phrasing unhurried anchors that warmth."
+                4 -> "When precision stays gentle, the greeting holds calm balance without overstating it."
+                5 -> longPublicResponse
                 else -> longPublicResponse
             }
         }
@@ -552,11 +554,15 @@ class AriaCoreUnitTest {
             epistemicStance = "drive=understand(30%); trait=curious(0.65); curiosity=language"
         )
 
-        assertEquals("Expected exactly 3 sequential model calls (Alpha -> Beta -> Arbiter)", 3, calls.size)
+        assertEquals("Expected 5 sequential model calls (Alpha -> Beta -> AlphaCross -> BetaCross -> Arbiter)", 5, calls.size)
         assertTrue("Alpha prompt must focus on the input", calls[0].contains("hello beautiful"))
-        assertTrue("Beta prompt must focus on the input", calls[1].contains("hello beautiful"))
-        assertTrue("Arbiter prompt must receive Alpha's output", calls[2].contains("personal greeting"))
-        assertTrue("Arbiter prompt must receive Beta's output", calls[2].contains("threshold of meeting"))
+        assertTrue("Beta prompt must carry aesthetic-empathy attunement and the input", calls[1].contains("Attunement:") && calls[1].contains("hello beautiful"))
+        assertTrue("AlphaCross must inspect Beta's output", calls[2].contains("threshold of meeting"))
+        assertTrue("BetaCross must inspect AlphaCross output", calls[3].contains("phrasing unhurried"))
+        assertTrue("Arbiter prompt must receive Alpha's output", calls[4].contains("personal greeting"))
+        assertTrue("Arbiter prompt must receive Beta's output", calls[4].contains("threshold of meeting"))
+        assertTrue("Result must preserve AlphaCross", result.alphaCross.contains("unhurried"))
+        assertTrue("Result must preserve BetaCross", result.betaCross.contains("precision stays gentle"))
 
         assertEquals(longPublicResponse, result.arbiterReply)
         assertFalse("Public response must never contain process-meta text", com.example.aria.FacultyCortexEngine.detectProcessMeta(result.arbiterReply))
@@ -668,7 +674,9 @@ class AriaCoreUnitTest {
             when (callCount) {
                 1 -> "The speaker opens a reflective second turn about honesty."
                 2 -> "Stillness waiting for an unhurried answer."
-                3 -> turn1Reply // Simulates Turn 2 parroting Turn 1 verbatim!
+                3 -> "Stillness lets honesty hold shape without rushing the boundary."
+                4 -> "Every word carries more weight when silence surrounds it cleanly."
+                5 -> turn1Reply // Simulates Turn 2 Arbiter parroting Turn 1 verbatim!
                 else -> "When honesty shows up unannounced, it changes the weight of the whole conversation."
             }
         }
@@ -757,7 +765,9 @@ class AriaCoreUnitTest {
             when (step) {
                 1 -> "Water boils at 100 degrees Celsius at sea level because vapor pressure matches atmospheric pressure."
                 2 -> "A straightforward practical question seeking a concrete physical reason."
-                3 -> "x q w r t y u p z k <|im_end|>" // Simulates sloppy gibberish from Arbiter!
+                3 -> "Keeping atmospheric pressure explicit anchors the boiling threshold clearly."
+                4 -> "Plain clarity serves everyday curiosity cleanly without filler."
+                5 -> "x q w r t y u p z k <|im_end|>" // Simulates sloppy gibberish from Arbiter!
                 else -> "Water boils at 100 degrees Celsius at sea level because its vapor pressure matches the surrounding air pressure."
             }
         }
@@ -940,7 +950,7 @@ class AriaCoreUnitTest {
         assertTrue("Result must expose BetaCross", deepRes.betaCross.contains("flattening into noise"))
         assertTrue("Backend tag must reflect 5-Stage Cross-Exchange", deepRes.backendUsed.contains("5-Stage Cross-Exchange"))
 
-        // Fast mode (3 stages) injects distilled mood & focus without cluttering direct answers
+        // Fast mode also executes full 5-stage cross-exchange with compact budgets while keeping direct answers crisp
         val fastPrompts = mutableListOf<String>()
         var fastCall = 0
         val fastTransport = com.example.ai.LanguageTransport { _, _, systemPrompt, userPrompt, _, _, _, _ ->
@@ -948,7 +958,9 @@ class AriaCoreUnitTest {
             fastPrompts.add(systemPrompt + "\n" + userPrompt)
             when (fastCall) {
                 1 -> "Paris is the capital of France."
-                2 -> "A stone city bisected by river light."
+                2 -> "A river city carried with quiet precision."
+                3 -> "Directness answers the question first before adding ornament."
+                4 -> "Naming Paris cleanly honors both curiosity and spare poise."
                 else -> "Paris is the capital of France."
             }
         }
@@ -966,8 +978,10 @@ class AriaCoreUnitTest {
             betaState = betaState,
             affectiveState = aff
         )
-        assertEquals("Fast mode must stay 3 calls on 0.6B", 3, fastPrompts.size)
+        assertEquals("Fast mode must also execute all 5 bidirectional cross-exchange calls", 5, fastPrompts.size)
         assertEquals("Paris is the capital of France.", fastRes.arbiterReply)
+        assertTrue("Fast mode must preserve AlphaCross", fastRes.alphaCross.isNotBlank())
+        assertTrue("Fast mode must preserve BetaCross", fastRes.betaCross.isNotBlank())
     }
 
     @Test
@@ -1023,5 +1037,175 @@ class AriaCoreUnitTest {
         assertNotNull("Elevated pressure should trigger bounded config tightening", cfgRev)
         val built = SelfRevisionEngine.buildProposal(cfgRev!!.first, cfgRev.second, RuntimeConfigSnapshot())
         assertTrue("Autonomous config proposal must satisfy SelfRevisionEngine bounds", built.isSuccess)
+    }
+
+    @Test
+    fun betaAestheticEmpathyEngineAttunesAcrossAllInteractions() {
+        val techLens = com.example.aria.BetaAestheticEmpathyEngine.attune(
+            userText = "Why does my Kotlin coroutine deadlock in the build?"
+        )
+        assertEquals("Crafted Inquiry", techLens.humanUndertone)
+        assertFalse(com.example.aria.FacultyCortexEngine.detectInstructionLeak(techLens.toRichHint()))
+        assertFalse(com.example.aria.FacultyCortexEngine.detectProcessMeta(techLens.toRichHint()))
+
+        val vulnerableLens = com.example.aria.BetaAestheticEmpathyEngine.attune(
+            userText = "I feel completely exhausted and overwhelmed tonight."
+        )
+        assertEquals("Quiet Vulnerability", vulnerableLens.humanUndertone)
+        assertTrue("Vulnerability should heighten warmth ratio", vulnerableLens.warmthRatio >= 0.70f)
+
+        val artLens = com.example.aria.BetaAestheticEmpathyEngine.attune(
+            userText = "Look at how twilight light breaks through painted glass."
+        )
+        assertEquals("Luminous Aesthetic Resonance", artLens.humanUndertone)
+
+        val directLens = com.example.aria.BetaAestheticEmpathyEngine.attune(
+            userText = "What year was the printing press invented?"
+        )
+        assertEquals("Lucid Curiosity", directLens.humanUndertone)
+        assertTrue(directLens.toOnboardHint().length <= 125)
+    }
+
+    @Test
+    fun complementaryFacultyHalvesAndUnifiedSharedThreadRoundTrip() {
+        val alpha = com.example.aria.FacultyState("alpha", "structural / analytic / causal")
+        val beta = com.example.aria.FacultyState("beta", "empathetic / aesthetic / poetic")
+
+        alpha.updateFromExchange(
+            encounter = "How can clarity and tenderness coexist?",
+            response = "Clear structure prevents ambiguity from turning into evasion."
+        )
+        beta.updateFromExchange(
+            encounter = "How can clarity and tenderness coexist?",
+            response = "Graceful cadence lets honesty land softly without blunting its edge."
+        )
+        alpha.updateIdentityFromCrossExchange(
+            siblingVoice = beta.lastResponse,
+            ownCrossReply = "Beta's cadence keeps structural truth approachable without losing rigor."
+        )
+        beta.updateIdentityFromCrossExchange(
+            siblingVoice = alpha.lastResponse,
+            ownCrossReply = "When rigor protects care, every word earns room to breathe.",
+            lensNote = "Attentive Poise · Restrained vividness"
+        )
+
+        assertEquals(1, alpha.encounterCount)
+        assertEquals(1, beta.encounterCount)
+        assertTrue(alpha.siblingPosture.contains("approachable"))
+        assertTrue(beta.siblingPosture.contains("room to breathe"))
+
+        val restoredBeta = com.example.aria.FacultyState.fromEntity(beta.toEntity())
+        assertEquals(beta.identityVow, restoredBeta.identityVow)
+        assertEquals(beta.siblingPosture, restoredBeta.siblingPosture)
+        assertEquals(beta.encounterCount, restoredBeta.encounterCount)
+
+        val threadRec = com.example.aria.SharedThreadRecord(
+            exchangeId = "ex-1",
+            promptPreview = "How can clarity and tenderness coexist?",
+            alphaSummary = alpha.lastResponse,
+            betaSummary = beta.lastResponse,
+            alphaCross = alpha.siblingPosture,
+            betaCross = beta.siblingPosture,
+            arbiterSummary = "Honesty gains grace when crisp form carries care.",
+            empathyLens = "Lucid Curiosity",
+            harmonyScore = 0.91f
+        )
+        val roundTripped = com.example.aria.SharedThreadRecord.fromEntity(threadRec.toEntity())
+        assertEquals("ex-1", roundTripped.exchangeId)
+        assertEquals("Lucid Curiosity", roundTripped.empathyLens)
+        val cue = com.example.aria.SharedThreadRecord.formatThreadCue(listOf(roundTripped))
+        assertTrue(cue.contains("Alpha noted"))
+        assertTrue(cue.contains("Beta answered"))
+    }
+
+    @Test
+    fun perspectiveConfusionAndDirectQuestionAnswering() = runBlocking {
+        // 1. Persona / role swap must be caught
+        assertTrue(
+            "ARIA claiming the user's name as her own must be flagged",
+            com.example.aria.FacultyCortexEngine.detectPerspectiveConfusion(
+                candidate = "My name is Sam and I'm right here.",
+                userInput = "My name is Sam. What is my name?"
+            )
+        )
+        assertTrue(
+            "ARIA echoing user's first-person state without addressing 'you' must be flagged",
+            com.example.aria.FacultyCortexEngine.detectPerspectiveConfusion(
+                candidate = "I feel exhausted tonight because I didn't sleep.",
+                userInput = "Why do I feel exhausted tonight?"
+            )
+        )
+        assertFalse(
+            "Addressing the user with 'you'/'your' must NEVER be flagged",
+            com.example.aria.FacultyCortexEngine.detectPerspectiveConfusion(
+                candidate = "Your name is Sam, and you might feel exhausted because your sleep was cut short.",
+                userInput = "My name is Sam. Why do I feel exhausted?"
+            )
+        )
+        assertFalse(
+            "Normal first-person ARIA answer when user addresses ARIA must NEVER be flagged",
+            com.example.aria.FacultyCortexEngine.detectPerspectiveConfusion(
+                candidate = "Yes, I am paying close attention to what you're asking.",
+                userInput = "Are you listening to me?"
+            )
+        )
+
+        // 2. Pipeline places human question in Arbiter recency window, filters unrelated project noise,
+        //    and recovers if a draft confuses speaker perspective
+        val seenSystems = mutableListOf<String>()
+        val seenUsers = mutableListOf<String>()
+        var call = 0
+        val confusionRecoveryTransport = com.example.ai.LanguageTransport { _, _, systemPrompt, userPrompt, _, _, _, _ ->
+            call++
+            seenSystems.add(systemPrompt)
+            seenUsers.add(userPrompt)
+            when (call) {
+                1 -> "The human is asking why they feel exhausted tonight; common causes include poor sleep quality, dehydration, or sustained stress."
+                2 -> "Beneath the question sits real fatigue—the human deserves a gentle, practical answer."
+                3 -> "Naming sleep, hydration, and stress gives the human concrete things to check."
+                4 -> "Keep the answer warm and unhurried for them."
+                5 -> "I feel exhausted tonight because I stayed up too late." // Role-swap slip!
+                else -> "You may feel exhausted tonight from broken sleep, dehydration, or carrying heavy stress all day."
+            }
+        }
+        val service = AriaAiService(
+            engineResolver = { ResolvedEngine.ONBOARD to "Mock Onboard" },
+            customTransport = confusionRecoveryTransport
+        )
+        val res = service.runBicameralEncounter(
+            userText = "Why do I feel exhausted tonight?",
+            deepMode = false,
+            targetLanguage = "English",
+            contextSummary = "ACTIVE PROJECTS: Build Shader (40% -> test)\nRECENT AWARENESS: saw desk",
+            formalPressure = 0.2f
+        )
+
+        assertTrue("Alpha prompt must include user message", seenUsers[0].contains("User message:"))
+        assertFalse("Unrelated direct question must not inject ACTIVE PROJECTS noise", seenUsers[0].contains("Build Shader"))
+        assertTrue(
+            "Arbiter prompt must place user message after alpha and beta notes",
+            seenUsers[4].indexOf("User message:") > seenUsers[4].indexOf("Beta:")
+        )
+        assertTrue("Recovered reply must address the human directly", res.arbiterReply.contains("You may feel exhausted"))
+        assertFalse(
+            "Final reply must not confuse ARIA with the user",
+            com.example.aria.FacultyCortexEngine.detectPerspectiveConfusion(res.arbiterReply, "Why do I feel exhausted tonight?")
+        )
+
+        // 3. Concise direct factual answer (e.g. 'Paris.') must pass LoopBack without false rejection
+        val packet = com.example.aria.FacultyCortexEngine.preLanguagePipe(
+            userInput = "What is the capital of France?",
+            awarenessContext = "",
+            formalPressure = 0.2f
+        )
+        val shortEval = com.example.aria.FacultyCortexEngine.postLanguageLoopBack(
+            packet = packet,
+            userInput = "What is the capital of France?",
+            alphaVoice = "The capital of France is Paris.",
+            betaVoice = "A crisp factual question answered best with clean brevity.",
+            arbiterReply = "Paris.",
+            formalPressure = 0.2f
+        )
+        assertTrue("Concise direct factual answer must pass LoopBack gate", shortEval.passedGate)
     }
 }
