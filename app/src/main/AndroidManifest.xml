@@ -20,6 +20,13 @@
         <intent>
             <action android:name="android.intent.action.TTS_SERVICE" />
         </intent>
+        <package android:name="com.example" />
+        <package android:name="com.example.aria" />
+        <package android:name="com.aistudio.aria" />
+        <package android:name="com.aistudio.ariavision" />
+        <package android:name="com.android.packageinstaller" />
+        <package android:name="com.google.android.packageinstaller" />
+        <package android:name="com.android.vending" />
     </queries>
 
     <application

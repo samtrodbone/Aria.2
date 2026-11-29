@@ -4,16 +4,23 @@ import android.net.Uri
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.AutoFixHigh
+import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Healing
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
@@ -84,6 +91,7 @@ fun StudioScreen(
     onSaveWebSettings: (Boolean, Int, Boolean, Boolean, Int, String) -> Unit = { _, _, _, _, _, _ -> },
     onExploreWebNow: (String?) -> Unit = {},
     onOpenSalon: () -> Unit = {},
+    onOpenInstallDiagnostics: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
@@ -103,17 +111,33 @@ fun StudioScreen(
                 .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Column {
-                Text(
-                    text = "Cognitive Studio",
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = MaterialTheme.colorScheme.onBackground
-                )
-                Text(
-                    text = "Book Reader · Rogue Healer & Swarm · Self-Write · Migrate",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Cognitive Studio",
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = MaterialTheme.colorScheme.onBackground
+                    )
+                    Text(
+                        text = "Book Reader · Rogue Healer & Swarm · Self-Write · Migrate",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                OutlinedButton(
+                    onClick = onOpenInstallDiagnostics,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("studio_open_diagnostics_button")
+                ) {
+                    Icon(Icons.Rounded.BugReport, contentDescription = "Open install diagnostics overlay")
+                    Spacer(Modifier.width(6.dp))
+                    Text("Diagnostics")
+                }
             }
 
             InferenceStatusBanner(
@@ -195,7 +219,8 @@ fun StudioScreen(
                         onDeleteFacultyTrainingEntry = onDeleteFacultyTrainingEntry,
                         onSaveWebSettings = onSaveWebSettings,
                         onExploreWebNow = onExploreWebNow,
-                        onOpenSalon = onOpenSalon
+                        onOpenSalon = onOpenSalon,
+                        onOpenInstallDiagnostics = onOpenInstallDiagnostics
                     )
                     else -> MigrateSkillsTab(
                         uiState = uiState,

@@ -55,6 +55,7 @@ import com.example.data.TraitSnapshotEntity
 import com.example.data.TraitStateEntity
 import com.example.data.VisionOperatingMode
 import com.example.data.VisionTranslationLogEntity
+import com.example.diag.InstallDiagnosticsUtility
 import com.example.sensors.AriaVoiceManager
 import com.example.sensors.CameraFrameAnalyzer
 import com.example.sensors.ContinuousSpeechManager
@@ -2284,6 +2285,59 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
             append("Your Beta impression: ${discovery.betaImpression}")
         }
         sendEncounter(prompt, attachCameraFrame = false, mirrorToLiveCard = false)
+    }
+
+    // ── APK Install & Build Diagnostics Overlay ──────────────────────────────
+
+    fun openInstallDiagnostics() {
+        _uiState.update { it.copy(isInstallDiagnosticsOpen = true) }
+        refreshInstallDiagnostics()
+    }
+
+    fun closeInstallDiagnostics() {
+        _uiState.update { it.copy(isInstallDiagnosticsOpen = false) }
+    }
+
+    fun refreshInstallDiagnostics() {
+        if (_uiState.value.isRunningInstallDiagnostics) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isRunningInstallDiagnostics = true) }
+            val previousComparison = _uiState.value.installDiagnosticsReport?.targetApkComparison
+            val report = withContext(Dispatchers.IO) {
+                InstallDiagnosticsUtility.runDiagnostics(getApplication(), previousComparison)
+            }
+            _uiState.update {
+                it.copy(
+                    isRunningInstallDiagnostics = false,
+                    installDiagnosticsReport = report
+                )
+            }
+        }
+    }
+
+    fun inspectTargetApkForDiagnostics(uri: Uri) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isRunningInstallDiagnostics = true) }
+            val updatedReport = withContext(Dispatchers.IO) {
+                val base = _uiState.value.installDiagnosticsReport
+                    ?: InstallDiagnosticsUtility.runDiagnostics(getApplication(), null)
+                InstallDiagnosticsUtility.inspectTargetApkUri(getApplication(), uri, base)
+            }
+            _uiState.update {
+                it.copy(
+                    isRunningInstallDiagnostics = false,
+                    installDiagnosticsReport = updatedReport
+                )
+            }
+        }
+    }
+
+    fun clearTargetApkComparison() {
+        _uiState.update { st ->
+            st.copy(
+                installDiagnosticsReport = st.installDiagnosticsReport?.copy(targetApkComparison = null)
+            )
+        }
     }
 
     override fun onCleared() {

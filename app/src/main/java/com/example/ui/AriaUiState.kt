@@ -45,6 +45,7 @@ import com.example.data.VisionOperatingMode
 import com.example.data.VisionTranslationLogEntity
 import com.example.data.WebDiscoveryEntity
 import com.example.data.WebRevisitReminderEntity
+import com.example.diag.InstallDiagnosticsReport
 import com.example.sensors.SpeechStatus
 import com.example.web.WebExploreProgress
 
@@ -230,5 +231,10 @@ data class AriaUiState(
     val webAutonomy: WebAutonomyUiState = WebAutonomyUiState(),
     val webDiscoveries: List<WebDiscoveryEntity> = emptyList(),
     val unbriefedDiscoveries: List<WebDiscoveryEntity> = emptyList(),
-    val webRevisitReminders: List<WebRevisitReminderEntity> = emptyList()
+    val webRevisitReminders: List<WebRevisitReminderEntity> = emptyList(),
+
+    // APK Install & Signature Blocker Diagnostics Overlay
+    val isInstallDiagnosticsOpen: Boolean = false,
+    val isRunningInstallDiagnostics: Boolean = false,
+    val installDiagnosticsReport: InstallDiagnosticsReport? = null
 )

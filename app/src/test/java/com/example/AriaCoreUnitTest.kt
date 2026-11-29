@@ -1282,5 +1282,188 @@ class AriaCoreUnitTest {
         assertTrue(eval.followUpQuery.isNotBlank())
         assertTrue(eval.revisitReason.contains("Resonated"))
     }
+
+    @Test
+    fun installDiagnosticsDetectsSignatureStorageAbiProfileAndConflictBlockers() {
+        val mb = 1024L * 1024L
+
+        // 1. Storage headroom thresholds
+        val criticalStorage = com.example.diag.InstallDiagnosticsUtility.evaluateStorageCheck(
+            freeBytes = 120L * mb,
+            totalBytes = 64_000L * mb,
+            allocatableBytes = 150L * mb
+        )
+        assertEquals(com.example.diag.DiagnosticSeverity.BLOCKER, criticalStorage.severity)
+
+        val tightStorage = com.example.diag.InstallDiagnosticsUtility.evaluateStorageCheck(
+            freeBytes = 400L * mb,
+            totalBytes = 64_000L * mb,
+            allocatableBytes = 0L
+        )
+        assertEquals(com.example.diag.DiagnosticSeverity.WARN, tightStorage.severity)
+
+        val healthyStorage = com.example.diag.InstallDiagnosticsUtility.evaluateStorageCheck(
+            freeBytes = 2400L * mb,
+            totalBytes = 64_000L * mb,
+            allocatableBytes = 100L * mb
+        )
+        assertEquals(com.example.diag.DiagnosticSeverity.PASS, healthyStorage.severity)
+
+        // 2. CPU ABI compatibility (32-bit device vs 64-bit-only APK)
+        val abiBlocker = com.example.diag.InstallDiagnosticsUtility.evaluateAbiCheck(
+            deviceAbis = listOf("armeabi-v7a", "armeabi"),
+            apkBundledAbis = listOf("arm64-v8a", "x86_64")
+        )
+        assertEquals(com.example.diag.DiagnosticSeverity.BLOCKER, abiBlocker.severity)
+
+        val abiPass = com.example.diag.InstallDiagnosticsUtility.evaluateAbiCheck(
+            deviceAbis = listOf("arm64-v8a", "armeabi-v7a"),
+            apkBundledAbis = listOf("arm64-v8a", "x86_64")
+        )
+        assertEquals(com.example.diag.DiagnosticSeverity.PASS, abiPass.severity)
+
+        // 3. Multi-user / Work Profile check
+        assertEquals(
+            com.example.diag.DiagnosticSeverity.PASS,
+            com.example.diag.InstallDiagnosticsUtility.evaluateProfileCheck(1).severity
+        )
+        assertEquals(
+            com.example.diag.DiagnosticSeverity.WARN,
+            com.example.diag.InstallDiagnosticsUtility.evaluateProfileCheck(2).severity
+        )
+
+        // 4. Conflicting sibling packages & ContentProvider collisions
+        assertEquals(
+            com.example.diag.DiagnosticSeverity.BLOCKER,
+            com.example.diag.InstallDiagnosticsUtility.evaluateConflictingPackagesCheck(
+                ownPackage = "com.aistudio.ariavision.k7m2xp",
+                siblingMatches = listOf("com.example.aria (v1.0/1, cert=ABCD…)"),
+                authorityCollisions = listOf("com.example.aria shares authority com.example.androidx-startup")
+            ).severity
+        )
+        assertEquals(
+            com.example.diag.DiagnosticSeverity.WARN,
+            com.example.diag.InstallDiagnosticsUtility.evaluateConflictingPackagesCheck(
+                ownPackage = "com.aistudio.ariavision.k7m2xp",
+                siblingMatches = listOf("com.example.aria (v1.0/1, cert=ABCD…)"),
+                authorityCollisions = emptyList()
+            ).severity
+        )
+        assertEquals(
+            com.example.diag.DiagnosticSeverity.PASS,
+            com.example.diag.InstallDiagnosticsUtility.evaluateConflictingPackagesCheck(
+                ownPackage = "com.aistudio.ariavision.k7m2xp",
+                siblingMatches = emptyList(),
+                authorityCollisions = emptyList()
+            ).severity
+        )
+
+        // 5. Signing certificate check
+        val debugSigWarn = com.example.diag.InstallDiagnosticsUtility.evaluateSignatureCheck(
+            fingerprints = listOf(
+                com.example.diag.SigningCertFingerprint(
+                    sha256 = "AA:BB:CC:DD",
+                    sha1 = "11:22:33",
+                    subjectDn = "CN=Android Debug,O=Android,C=US",
+                    issuerDn = "CN=Android Debug,O=Android,C=US",
+                    isDebugCertificate = true
+                )
+            ),
+            isDebuggable = true,
+            hasMultipleSigners = false,
+            installerPkg = null
+        )
+        assertEquals(com.example.diag.DiagnosticSeverity.WARN, debugSigWarn.severity)
+
+        // 6. Target APK archive comparison matrix
+        val sigMismatch = com.example.diag.InstallDiagnosticsUtility.compareArchiveMetadata(
+            fileName = "aria-github.apk",
+            archivePackageName = "com.aistudio.ariavision.k7m2xp",
+            archiveVersionCode = 5L,
+            archiveVersionName = "3.3",
+            archiveMinSdk = 24,
+            archiveTargetSdk = 36,
+            archiveCertSha256List = listOf("99:88:77"),
+            archiveAbis = listOf("arm64-v8a"),
+            installedPackageName = "com.aistudio.ariavision.k7m2xp",
+            installedVersionCode = 4L,
+            installedCertSha256List = listOf("11:22:33"),
+            deviceSdkInt = 34,
+            deviceAbis = listOf("arm64-v8a")
+        )
+        assertEquals(com.example.diag.DiagnosticSeverity.BLOCKER, sigMismatch.verdictSeverity)
+        assertTrue(sigMismatch.blockerReasons.any { it.contains("INSTALL_FAILED_UPDATE_INCOMPATIBLE") })
+
+        val downgrade = com.example.diag.InstallDiagnosticsUtility.compareArchiveMetadata(
+            fileName = "aria-old.apk",
+            archivePackageName = "com.aistudio.ariavision.k7m2xp",
+            archiveVersionCode = 2L,
+            archiveVersionName = "2.0",
+            archiveMinSdk = 24,
+            archiveTargetSdk = 36,
+            archiveCertSha256List = listOf("11:22:33"),
+            archiveAbis = listOf("arm64-v8a"),
+            installedPackageName = "com.aistudio.ariavision.k7m2xp",
+            installedVersionCode = 4L,
+            installedCertSha256List = listOf("11:22:33"),
+            deviceSdkInt = 34,
+            deviceAbis = listOf("arm64-v8a")
+        )
+        assertEquals(com.example.diag.DiagnosticSeverity.BLOCKER, downgrade.verdictSeverity)
+        assertTrue(downgrade.blockerReasons.any { it.contains("INSTALL_FAILED_VERSION_DOWNGRADE") })
+
+        val minSdkBlocked = com.example.diag.InstallDiagnosticsUtility.compareArchiveMetadata(
+            fileName = "aria-future.apk",
+            archivePackageName = "com.aistudio.ariavision.k7m2xp",
+            archiveVersionCode = 6L,
+            archiveVersionName = "4.0",
+            archiveMinSdk = 35,
+            archiveTargetSdk = 36,
+            archiveCertSha256List = listOf("11:22:33"),
+            archiveAbis = listOf("arm64-v8a"),
+            installedPackageName = "com.aistudio.ariavision.k7m2xp",
+            installedVersionCode = 4L,
+            installedCertSha256List = listOf("11:22:33"),
+            deviceSdkInt = 33,
+            deviceAbis = listOf("arm64-v8a")
+        )
+        assertEquals(com.example.diag.DiagnosticSeverity.BLOCKER, minSdkBlocked.verdictSeverity)
+        assertTrue(minSdkBlocked.blockerReasons.any { it.contains("minSdk 35") })
+
+        val validUpdate = com.example.diag.InstallDiagnosticsUtility.compareArchiveMetadata(
+            fileName = "aria-next.apk",
+            archivePackageName = "com.aistudio.ariavision.k7m2xp",
+            archiveVersionCode = 5L,
+            archiveVersionName = "3.3",
+            archiveMinSdk = 24,
+            archiveTargetSdk = 36,
+            archiveCertSha256List = listOf("11:22:33"),
+            archiveAbis = listOf("arm64-v8a"),
+            installedPackageName = "com.aistudio.ariavision.k7m2xp",
+            installedVersionCode = 4L,
+            installedCertSha256List = listOf("11:22:33"),
+            deviceSdkInt = 34,
+            deviceAbis = listOf("arm64-v8a")
+        )
+        assertEquals(com.example.diag.DiagnosticSeverity.PASS, validUpdate.verdictSeverity)
+        assertTrue(validUpdate.blockerReasons.isEmpty())
+
+        val differentPkg = com.example.diag.InstallDiagnosticsUtility.compareArchiveMetadata(
+            fileName = "other.apk",
+            archivePackageName = "com.example.other",
+            archiveVersionCode = 1L,
+            archiveVersionName = "1.0",
+            archiveMinSdk = 24,
+            archiveTargetSdk = 36,
+            archiveCertSha256List = listOf("99:88:77"),
+            archiveAbis = listOf("arm64-v8a"),
+            installedPackageName = "com.aistudio.ariavision.k7m2xp",
+            installedVersionCode = 4L,
+            installedCertSha256List = listOf("11:22:33"),
+            deviceSdkInt = 34,
+            deviceAbis = listOf("arm64-v8a")
+        )
+        assertEquals(com.example.diag.DiagnosticSeverity.INFO, differentPkg.verdictSeverity)
+    }
 }
 

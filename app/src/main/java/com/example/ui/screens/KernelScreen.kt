@@ -20,6 +20,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Error
@@ -66,6 +67,7 @@ fun KernelScreen(
     onTogglePrompts: () -> Unit,
     onConscienceCheck: (String) -> Unit,
     onRunHarness: () -> Unit,
+    onOpenInstallDiagnostics: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var symbolName by remember { mutableStateOf("") }
@@ -84,11 +86,28 @@ fun KernelScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             item {
-                Text(
-                    text = "Formal Kernel K = (S, H)",
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = MaterialTheme.colorScheme.onBackground
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Formal Kernel K = (S, H)",
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedButton(
+                        onClick = onOpenInstallDiagnostics,
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("kernel_open_diagnostics_button")
+                    ) {
+                        Icon(Icons.Rounded.BugReport, contentDescription = "Open install blocker check")
+                        Spacer(Modifier.width(6.dp))
+                        Text("Install Check")
+                    }
+                }
             }
 
             // Formal Telemetry + Storm + Prompts

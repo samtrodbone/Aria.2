@@ -64,6 +64,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.ui.AriaViewModel
 import com.example.ui.components.IdleDeskSalonOverlay
+import com.example.ui.components.InstallDiagnosticsOverlay
 import com.example.ui.components.SensorPermissionUiState
 import com.example.ui.components.SensorPermissionsDialog
 import com.example.ui.screens.KernelScreen
@@ -468,7 +469,8 @@ fun AriaRootApp(
                                 viewModel.saveWebAutonomySettings(en, mins, chg, wifi, bud, seeds)
                             },
                             onExploreWebNow = { q -> viewModel.exploreWebNow(explicitQuery = q) },
-                            onOpenSalon = { viewModel.setIdleSalonActive(true) }
+                            onOpenSalon = { viewModel.setIdleSalonActive(true) },
+                            onOpenInstallDiagnostics = { viewModel.openInstallDiagnostics() }
                         )
                     }
                     composable(ROUTE_MEMORY) {
@@ -493,7 +495,8 @@ fun AriaRootApp(
                             onRunStorm = { viewModel.extended.runStormIgnition() },
                             onTogglePrompts = { viewModel.extended.toggleLivePromptsView() },
                             onConscienceCheck = { act -> viewModel.extended.evaluateConscienceStandalone(act) },
-                            onRunHarness = { viewModel.runTestHarness() }
+                            onRunHarness = { viewModel.runTestHarness() },
+                            onOpenInstallDiagnostics = { viewModel.openInstallDiagnostics() }
                         )
                     }
                 }
@@ -510,6 +513,18 @@ fun AriaRootApp(
                     navigateTo(ROUTE_MIND)
                 },
                 onExitSalon = { viewModel.setIdleSalonActive(false) }
+            )
+        }
+
+        if (uiState.isInstallDiagnosticsOpen) {
+            InstallDiagnosticsOverlay(
+                report = uiState.installDiagnosticsReport,
+                isRunning = uiState.isRunningInstallDiagnostics,
+                onRefresh = { viewModel.refreshInstallDiagnostics() },
+                onInspectTargetApk = { uri -> viewModel.inspectTargetApkForDiagnostics(uri) },
+                onClearTargetApk = { viewModel.clearTargetApkComparison() },
+                onOpenAppSettings = { openAppSettings(context) },
+                onClose = { viewModel.closeInstallDiagnostics() }
             )
         }
     }

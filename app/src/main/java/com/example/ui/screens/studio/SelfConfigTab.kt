@@ -23,6 +23,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoFixHigh
+import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
@@ -96,7 +97,8 @@ fun SelfConfigTab(
     onDeleteFacultyTrainingEntry: (String) -> Unit = {},
     onSaveWebSettings: (Boolean, Int, Boolean, Boolean, Int, String) -> Unit = { _, _, _, _, _, _ -> },
     onExploreWebNow: (String?) -> Unit = {},
-    onOpenSalon: () -> Unit = {}
+    onOpenSalon: () -> Unit = {},
+    onOpenInstallDiagnostics: () -> Unit = {}
 ) {
     val cfgMap = uiState.runtimeConfig.asMap()
     var selectedKey by remember { mutableStateOf("book_chunk") }
@@ -122,6 +124,38 @@ fun SelfConfigTab(
         contentPadding = PaddingValues(vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        // ── Install & Build Blocker Diagnostics Overlay Trigger ────────────
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, BetaAmber.copy(alpha = 0.55f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Rounded.BugReport, contentDescription = null, tint = BetaAmber)
+                        Text("Install & Build Diagnostics", style = MaterialTheme.typography.titleMedium, color = BetaAmber)
+                    }
+                    Text(
+                        text = "Inspect APK signing certificate SHA-256, storage headroom, Work Profile remnants, ABI compatibility, and compare any downloaded .apk before installing.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedButton(
+                        onClick = onOpenInstallDiagnostics,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("self_config_open_diagnostics_button")
+                    ) {
+                        Icon(Icons.Rounded.BugReport, contentDescription = null, tint = BetaAmber)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Open Install Blocker Overlay")
+                    }
+                }
+            }
+        }
+
         // ── Onboard On-Device LLM (LiteRT-LM · Zero API Keys) ─────────────
         item {
             val onboard = uiState.onboardLlm
