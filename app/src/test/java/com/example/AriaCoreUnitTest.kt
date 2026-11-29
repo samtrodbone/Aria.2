@@ -29,6 +29,7 @@ import com.example.data.ResidueEntity
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -291,7 +292,7 @@ class AriaCoreUnitTest {
 
         assertEquals(Locale.US, AriaVoiceManager.languageToLocale("English"))
         assertEquals(Locale.US, AriaVoiceManager.languageToLocale("  english "))
-        assertEquals(Locale("es", "ES"), AriaVoiceManager.languageToLocale("Spanish"))
+        assertEquals(Locale.forLanguageTag("es-ES"), AriaVoiceManager.languageToLocale("Spanish"))
     }
 
     @Test
@@ -1208,4 +1209,78 @@ class AriaCoreUnitTest {
         )
         assertTrue("Concise direct factual answer must pass LoopBack gate", shortEval.passedGate)
     }
+
+    @Test
+    fun publicWebFetcherValidatesOnlyPublicHttpsAndParsesSearchFeeds() {
+        assertNull(com.example.web.PublicWebFetcher.validatePublicHttpsUrl("http://example.com/test"))
+        assertNull(com.example.web.PublicWebFetcher.validatePublicHttpsUrl("https://localhost/admin"))
+        assertNull(com.example.web.PublicWebFetcher.validatePublicHttpsUrl("https://192.168.1.10/router"))
+        assertNull(com.example.web.PublicWebFetcher.validatePublicHttpsUrl("https://10.0.2.2/ollama"))
+        assertNull(com.example.web.PublicWebFetcher.validatePublicHttpsUrl("https://127.0.0.1/local"))
+        assertNull(com.example.web.PublicWebFetcher.validatePublicHttpsUrl("https://server.local/api"))
+        assertNull(com.example.web.PublicWebFetcher.validatePublicHttpsUrl("https://example.com:8443/custom"))
+        assertNotNull(
+            com.example.web.PublicWebFetcher.validatePublicHttpsUrl("https://en.wikipedia.org/wiki/Swarm_intelligence")
+        )
+        assertNotNull(
+            com.example.web.PublicWebFetcher.validatePublicHttpsUrl("https://arxiv.org/abs/2401.00001")
+        )
+
+        val ddgHtml = """
+            <div class="result">
+              <a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Farxiv.org%2Fabs%2F2401.00001">Emergent Multi-Agent Paper</a>
+              <a class="result__snippet">A study on emergent coordination in open multi-agent systems.</a>
+            </div>
+        """.trimIndent()
+        val ddgResults = com.example.web.PublicWebFetcher.parseDuckDuckGoHtml(ddgHtml)
+        assertEquals(1, ddgResults.size)
+        assertEquals("https://arxiv.org/abs/2401.00001", ddgResults.first().url)
+        assertEquals("arxiv.org", ddgResults.first().domain)
+
+        val wikiJson = """{"query":{"search":[{"title":"Swarm intelligence","snippet":"Collective <span>behavior</span> of decentralized systems."}]}}"""
+        val wikiResults = com.example.web.PublicWebFetcher.parseWikipediaSearchJson(wikiJson)
+        assertEquals(1, wikiResults.size)
+        assertEquals("https://en.wikipedia.org/wiki/Swarm_intelligence", wikiResults.first().url)
+        assertTrue(wikiResults.first().snippet.contains("Collective behavior"))
+
+        val arxivAtom = """
+            <feed xmlns="http://www.w3.org/2005/Atom">
+              <entry>
+                <id>http://arxiv.org/abs/2501.12345v1</id>
+                <title>Poetic Resonance in Emergent Swarm Networks</title>
+                <summary>Exploring symmetry and feedback across distributed models.</summary>
+              </entry>
+            </feed>
+        """.trimIndent()
+        val arxivResults = com.example.web.PublicWebFetcher.parseArxivAtom(arxivAtom)
+        assertEquals(1, arxivResults.size)
+        assertEquals("https://arxiv.org/abs/2501.12345v1", arxivResults.first().url)
+    }
+
+    @Test
+    fun deterministicResonanceScoresHighForWhimsicalEmergentTopicAndBuildsFollowUp() {
+        val page = com.example.web.PublicWebPage(
+            url = "https://arxiv.org/abs/2501.12345",
+            domain = "arxiv.org",
+            title = "Harmonic Symmetry and Emergent Wonder in Distributed Swarm Systems",
+            excerpt = "Distributed multi-agent systems often display surprising fractal symmetry, emergent harmony, " +
+                "and luminous feedback loops reminiscent of a constellation singing in counterpoint. " +
+                "Researchers observed recursive invariant patterns arising naturally across autonomous agent models.",
+            candidateLinks = listOf("https://en.wikipedia.org/wiki/Swarm_intelligence")
+        )
+        val eval = com.example.web.WebCuriosityOrchestrator.scoreDeterministicResonance(
+            query = "emergent multi-agent AI research harmonic symmetry",
+            page = page,
+            seedsCorpus = "emergent multi-agent AI research mathematical symmetry acoustic ecology"
+        )
+        assertTrue(
+            "Poetic emergent topic should trigger high composite resonance or whimsy",
+            eval.compositeResonance >= com.example.web.WebCuriosityOrchestrator.HIGH_RESONANCE_THRESHOLD ||
+                eval.whimsyScore >= com.example.web.WebCuriosityOrchestrator.WHIMSY_HIGH_THRESHOLD
+        )
+        assertTrue(eval.alphaNote.contains("arxiv.org"))
+        assertTrue(eval.followUpQuery.isNotBlank())
+        assertTrue(eval.revisitReason.contains("Resonated"))
+    }
 }
+

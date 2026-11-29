@@ -39,6 +39,7 @@ import androidx.compose.material.icons.rounded.Cameraswitch
 import androidx.compose.material.icons.rounded.CenterFocusStrong
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
+import androidx.compose.material.icons.rounded.NightsStay
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.VideocamOff
 import androidx.compose.material3.Button
@@ -79,6 +80,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.R
 import com.example.ai.RecognizedObjectItem
 import com.example.data.VisionOperatingMode
+import com.example.data.WebDiscoveryEntity
 import com.example.sensors.CameraFrameAnalyzer
 import com.example.ui.AriaUiState
 import com.example.ui.InferenceState
@@ -88,12 +90,14 @@ import com.example.ui.components.LanguageSelectorPill
 import com.example.ui.components.MissingPermissionStrip
 import com.example.ui.components.QuickFilterChipRow
 import com.example.ui.components.SensorControlPill
+import com.example.ui.components.WhileYouWereAwayBriefingCard
 import com.example.ui.theme.AlphaCyan
 import com.example.ui.theme.ArbiterEmerald
 import com.example.ui.theme.BetaAmber
 import com.example.ui.theme.DreamViolet
 import com.example.ui.theme.GlassBorder
 import com.example.ui.theme.ObsidianCanvas
+import com.example.web.WebCuriosityOrchestrator
 import java.util.concurrent.Executors
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -116,6 +120,10 @@ fun LiveScreen(
     onRequestMicPermission: () -> Unit,
     onOpenPermissionsDialog: () -> Unit,
     onOpenAiSetup: () -> Unit = {},
+    onOpenSalon: () -> Unit = {},
+    onOpenWebArchive: () -> Unit = {},
+    onJoinThoughtFromDiscovery: (WebDiscoveryEntity) -> Unit = {},
+    onDismissWebBriefing: () -> Unit = {},
     onDismissError: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -289,6 +297,14 @@ fun LiveScreen(
                         selectedLanguage = uiState.targetLanguage,
                         onSelectLanguage = onSelectLanguage
                     )
+                    SensorControlPill(
+                        label = "SALON",
+                        icon = Icons.Rounded.NightsStay,
+                        active = uiState.webAutonomy.idleSalonActive,
+                        activeColor = BetaAmber,
+                        tagName = "open_salon_pill",
+                        onClick = onOpenSalon
+                    )
                     if (showLiveCamera) {
                         SensorControlPill(
                             label = if (uiState.useFrontCamera) "FRONT" else "BACK",
@@ -407,6 +423,17 @@ fun LiveScreen(
                     onDismissError = onDismissError,
                     errorActionLabel = "Open AI Config",
                     onErrorAction = onOpenAiSetup
+                )
+
+                val pendingRemCount = uiState.webRevisitReminders.count {
+                    it.status == WebCuriosityOrchestrator.REMINDER_PENDING
+                }
+                WhileYouWereAwayBriefingCard(
+                    discoveries = uiState.unbriefedDiscoveries,
+                    pendingRemindersCount = pendingRemCount,
+                    onOpenDiscoveries = onOpenWebArchive,
+                    onJoinThought = onJoinThoughtFromDiscovery,
+                    onDismissAll = onDismissWebBriefing
                 )
             }
 

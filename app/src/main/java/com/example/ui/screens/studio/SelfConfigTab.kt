@@ -65,6 +65,7 @@ import com.example.aria.SelfRevisionEngine
 import com.example.data.ConfigProposalEntity
 import com.example.data.SelfWriteProposalEntity
 import com.example.ui.AriaUiState
+import com.example.ui.components.WebAutonomyStudioCard
 import com.example.ui.theme.AlphaCyan
 import com.example.ui.theme.ArbiterEmerald
 import com.example.ui.theme.BetaAmber
@@ -92,7 +93,10 @@ fun SelfConfigTab(
     onUpdateFacultySettings: (FacultyCortexSettings) -> Unit = {},
     onAddFacultyTrainingText: (CognitiveFaculty, String, String) -> Unit = { _, _, _ -> },
     onImportFacultyTrainingUri: (CognitiveFaculty, Uri) -> Unit = { _, _ -> },
-    onDeleteFacultyTrainingEntry: (String) -> Unit = {}
+    onDeleteFacultyTrainingEntry: (String) -> Unit = {},
+    onSaveWebSettings: (Boolean, Int, Boolean, Boolean, Int, String) -> Unit = { _, _, _, _, _, _ -> },
+    onExploreWebNow: (String?) -> Unit = {},
+    onOpenSalon: () -> Unit = {}
 ) {
     val cfgMap = uiState.runtimeConfig.asMap()
     var selectedKey by remember { mutableStateOf("book_chunk") }
@@ -328,6 +332,16 @@ fun SelfConfigTab(
                 onAddTrainingText = onAddFacultyTrainingText,
                 onImportTrainingUri = onImportFacultyTrainingUri,
                 onDeleteTrainingEntry = onDeleteFacultyTrainingEntry
+            )
+        }
+
+        // ── Autonomous Web Curiosity & Idle Desk Salon ─────────────────────
+        item {
+            WebAutonomyStudioCard(
+                uiState = uiState,
+                onSaveWebSettings = onSaveWebSettings,
+                onExploreNow = onExploreWebNow,
+                onOpenSalon = onOpenSalon
             )
         }
 

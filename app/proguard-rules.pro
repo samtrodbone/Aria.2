@@ -24,3 +24,15 @@
 -keepclassmembers class com.google.ai.edge.litertlm.** {
     native <methods>;
 }
+-keep class com.example.data.** { *; }
+-keep class * extends androidx.room.RoomDatabase
+-keep @androidx.room.Entity class *
+-keep class com.google.mlkit.** { *; }
+-dontwarn com.google.mlkit.**
+-dontwarn com.google.errorprone.annotations.**
+-dontwarn javax.annotation.**
+-dontwarn okhttp3.**
+-dontwarn okio.**
+-dontwarn org.jsoup.**
+-keep class androidx.work.** { *; }
+

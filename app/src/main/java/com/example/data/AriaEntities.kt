@@ -315,3 +315,44 @@ data class SharedThreadEntryEntity(
     val source: String
 )
 
+@Entity(tableName = "web_discoveries")
+data class WebDiscoveryEntity(
+    @PrimaryKey val id: String,
+    val sessionId: String,
+    val queryUsed: String,
+    val url: String,
+    val domain: String,
+    val title: String,
+    val excerpt: String,
+    val alphaNote: String,
+    val betaImpression: String,
+    val resonanceScore: Float,
+    val whimsyScore: Float,
+    val relevanceScore: Float,
+    val depth: Int,
+    val persistenceTier: String, // EPHEMERAL, MEMORY, DEEP_BELIEF
+    val parentDiscoveryId: String?,
+    val revisitReminderId: String?,
+    val fromReminder: Boolean,
+    val briefedToUser: Boolean,
+    val discoveredAt: Long
+)
+
+@Entity(tableName = "web_revisit_reminders")
+data class WebRevisitReminderEntity(
+    @PrimaryKey val id: String,
+    val sourceDiscoveryId: String,
+    val topicTitle: String,
+    val followUpQuery: String,
+    val targetUrl: String,
+    val revisitReason: String,
+    val resonanceScore: Float,
+    val whimsyScore: Float,
+    val revisitCount: Int,
+    val maxRevisits: Int,
+    val status: String, // PENDING, REVISITED, COMPLETED, DISMISSED
+    val nextEligibleAt: Long,
+    val lastRevisitedAt: Long,
+    val createdAt: Long
+)
+

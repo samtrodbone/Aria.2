@@ -186,14 +186,14 @@ class AriaVoiceManager(
 
         fun languageToLocale(language: String): Locale = when (language.trim().lowercase()) {
             "english", "" -> Locale.US
-            "spanish" -> Locale("es", "ES")
+            "spanish" -> Locale.forLanguageTag("es-ES")
             "french" -> Locale.FRENCH
             "japanese" -> Locale.JAPANESE
             "german" -> Locale.GERMAN
             "mandarin", "chinese" -> Locale.SIMPLIFIED_CHINESE
             "korean" -> Locale.KOREAN
-            "arabic" -> Locale("ar", "SA")
-            "portuguese" -> Locale("pt", "BR")
+            "arabic" -> Locale.forLanguageTag("ar-SA")
+            "portuguese" -> Locale.forLanguageTag("pt-BR")
             "italian" -> Locale.ITALIAN
             else -> Locale.US
         }

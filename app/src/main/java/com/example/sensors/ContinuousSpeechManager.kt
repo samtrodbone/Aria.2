@@ -220,20 +220,22 @@ class ContinuousSpeechManager(
             isSessionActive = false
             val isSoftTimeout = error == SpeechRecognizer.ERROR_NO_MATCH ||
                 error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
+            val isServerDisconnected = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S &&
+                error == SpeechRecognizer.ERROR_SERVER_DISCONNECTED
             val needsRecreate = error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ||
                 error == SpeechRecognizer.ERROR_CLIENT ||
-                error == SpeechRecognizer.ERROR_SERVER_DISCONNECTED
-            val msg = when (error) {
-                SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Microphone permission required."
-                SpeechRecognizer.ERROR_AUDIO -> "Audio recording error — check emulator/device mic input."
-                SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT ->
+                isServerDisconnected
+            val msg = when {
+                error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Microphone permission required."
+                error == SpeechRecognizer.ERROR_AUDIO -> "Audio recording error — check emulator/device mic input."
+                error == SpeechRecognizer.ERROR_NETWORK || error == SpeechRecognizer.ERROR_NETWORK_TIMEOUT ->
                     "Speech recognition network unavailable."
-                SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "Speech recognizer resetting…"
-                SpeechRecognizer.ERROR_CLIENT -> "Speech recognizer client error — resetting."
-                SpeechRecognizer.ERROR_SERVER -> "Speech recognition server error."
-                SpeechRecognizer.ERROR_SERVER_DISCONNECTED -> "Speech service disconnected — reconnecting."
-                SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED,
-                SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE -> "Selected spoken language unavailable."
+                error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "Speech recognizer resetting…"
+                error == SpeechRecognizer.ERROR_CLIENT -> "Speech recognizer client error — resetting."
+                error == SpeechRecognizer.ERROR_SERVER -> "Speech recognition server error."
+                isServerDisconnected -> "Speech service disconnected — reconnecting."
+                error == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED ||
+                    error == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE -> "Selected spoken language unavailable."
                 else -> if (isSoftTimeout) null else "Speech recognition error ($error)."
             }
             _status.value = _status.value.copy(

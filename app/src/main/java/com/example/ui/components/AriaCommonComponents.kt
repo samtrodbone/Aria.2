@@ -348,6 +348,7 @@ fun InferenceStatusBanner(
                             }
                         }
                         if (showAction) {
+                            val actionLabel = errorActionLabel.orEmpty()
                             androidx.compose.material3.OutlinedButton(
                                 onClick = {
                                     onDismissError()
@@ -362,7 +363,7 @@ fun InferenceStatusBanner(
                                     .heightIn(min = 48.dp)
                                     .testTag("error_banner_action_button")
                             ) {
-                                Text(errorActionLabel!!)
+                                Text(actionLabel)
                             }
                         }
                     }

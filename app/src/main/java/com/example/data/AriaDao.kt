@@ -223,5 +223,44 @@ interface AriaDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertSharedThreadEntry(item: SharedThreadEntryEntity)
+
+    @Query("SELECT * FROM web_discoveries ORDER BY discoveredAt DESC LIMIT 120")
+    fun observeWebDiscoveries(): Flow<List<WebDiscoveryEntity>>
+
+    @Query("SELECT * FROM web_discoveries ORDER BY discoveredAt DESC LIMIT 120")
+    suspend fun getWebDiscoveriesOnce(): List<WebDiscoveryEntity>
+
+    @Query("SELECT COUNT(*) FROM web_discoveries WHERE discoveredAt >= :sinceMs")
+    suspend fun countWebDiscoveriesSince(sinceMs: Long): Int
+
+    @Query("SELECT * FROM web_discoveries WHERE briefedToUser = 0 AND resonanceScore >= 0.45 ORDER BY resonanceScore DESC, discoveredAt DESC LIMIT 8")
+    fun observeUnbriefedDiscoveries(): Flow<List<WebDiscoveryEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertWebDiscovery(item: WebDiscoveryEntity)
+
+    @Query("UPDATE web_discoveries SET briefedToUser = 1 WHERE briefedToUser = 0")
+    suspend fun markAllDiscoveriesBriefed()
+
+    @Query("UPDATE web_discoveries SET briefedToUser = 1 WHERE id = :id")
+    suspend fun markDiscoveryBriefed(id: String)
+
+    @Query("SELECT * FROM web_revisit_reminders ORDER BY CASE WHEN status = 'PENDING' THEN 0 ELSE 1 END, resonanceScore DESC, createdAt DESC LIMIT 80")
+    fun observeWebRevisitReminders(): Flow<List<WebRevisitReminderEntity>>
+
+    @Query("SELECT * FROM web_revisit_reminders WHERE status = 'PENDING' AND revisitCount < maxRevisits AND nextEligibleAt <= :nowMs ORDER BY resonanceScore DESC, createdAt ASC LIMIT 12")
+    suspend fun getDueRevisitReminders(nowMs: Long): List<WebRevisitReminderEntity>
+
+    @Query("SELECT * FROM web_revisit_reminders WHERE status = 'PENDING' ORDER BY resonanceScore DESC, createdAt DESC")
+    suspend fun getPendingRevisitRemindersOnce(): List<WebRevisitReminderEntity>
+
+    @Query("SELECT * FROM web_revisit_reminders WHERE id = :id LIMIT 1")
+    suspend fun getRevisitReminderById(id: String): WebRevisitReminderEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertWebRevisitReminder(item: WebRevisitReminderEntity)
+
+    @Query("UPDATE web_revisit_reminders SET status = :status WHERE id = :id")
+    suspend fun updateRevisitReminderStatus(id: String, status: String)
 }
 

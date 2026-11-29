@@ -1,10 +1,5 @@
 <resources>
     <string name="app_name">Aria</string>
-    <string name="nav_live">Live</string>
-    <string name="nav_mind">Mind</string>
-    <string name="nav_memory">Memory</string>
-    <string name="nav_kernel">Kernel</string>
-    <string name="aria_tagline">Bicameral Awareness • Vision • Voice • LivePatch</string>
     <string name="cam_label">CAM</string>
     <string name="mic_label">MIC</string>
     <string name="voice_label">VOICE</string>

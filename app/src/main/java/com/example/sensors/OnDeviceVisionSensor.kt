@@ -2,6 +2,7 @@ package com.example.sensors
 
 import android.graphics.Bitmap
 import android.graphics.Color
+import androidx.core.graphics.get
 import com.example.ai.RecognizedObjectItem
 import com.google.android.gms.tasks.Task
 import com.google.mlkit.vision.common.InputImage
@@ -191,7 +192,7 @@ object OnDeviceVisionSensor {
         while (y < bitmap.height) {
             var x = 0
             while (x < bitmap.width) {
-                val px = bitmap.getPixel(x, y)
+                val px = bitmap[x, y]
                 val r = Color.red(px)
                 val g = Color.green(px)
                 val b = Color.blue(px)

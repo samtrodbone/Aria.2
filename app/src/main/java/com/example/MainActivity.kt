@@ -63,6 +63,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.ui.AriaViewModel
+import com.example.ui.components.IdleDeskSalonOverlay
 import com.example.ui.components.SensorPermissionUiState
 import com.example.ui.components.SensorPermissionsDialog
 import com.example.ui.screens.KernelScreen
@@ -270,6 +271,7 @@ fun AriaRootApp(
     }
 
     var studioTabRequest by rememberSaveable { mutableStateOf<Int?>(null) }
+    var mindTabRequest by rememberSaveable { mutableStateOf<Int?>(null) }
 
     fun navigateTo(route: String) {
         navController.navigate(route) {
@@ -282,6 +284,11 @@ fun AriaRootApp(
     fun openAiConfigScreen() {
         studioTabRequest = 2
         navigateTo(ROUTE_STUDIO)
+    }
+
+    fun openWebArchiveScreen() {
+        mindTabRequest = 3
+        navigateTo(ROUTE_MIND)
     }
 
     if (showPermissionDialog && (!uiState.hasCameraPermission || !uiState.hasMicPermission)) {
@@ -372,6 +379,14 @@ fun AriaRootApp(
                             onRequestMicPermission = { requestMicOrOpenDialog() },
                             onOpenPermissionsDialog = { showPermissionDialog = true },
                             onOpenAiSetup = { openAiConfigScreen() },
+                            onOpenSalon = { viewModel.setIdleSalonActive(true) },
+                            onOpenWebArchive = { openWebArchiveScreen() },
+                            onJoinThoughtFromDiscovery = { disc ->
+                                viewModel.joinThoughtFromDiscovery(disc)
+                                mindTabRequest = 0
+                                navigateTo(ROUTE_MIND)
+                            },
+                            onDismissWebBriefing = { viewModel.markAllDiscoveriesBriefed() },
                             onDismissError = { viewModel.clearError() }
                         )
                     }
@@ -397,7 +412,15 @@ fun AriaRootApp(
                             onVoluntaryShare = { who, msg -> viewModel.extended.triggerVoluntaryFacultyShare(who, msg) },
                             onEmergencyEscalate = { viewModel.extended.triggerEmergencyEscalation(it) },
                             onOpenAiSetup = { openAiConfigScreen() },
-                            onDismissError = { viewModel.clearError() }
+                            onDismissError = { viewModel.clearError() },
+                            requestedTab = mindTabRequest,
+                            onConsumeRequestedTab = { mindTabRequest = null },
+                            onExploreWebNow = { q -> viewModel.exploreWebNow(explicitQuery = q) },
+                            onRevisitReminderNow = { id -> viewModel.exploreWebNow(reminderId = id) },
+                            onDismissWebReminder = { id -> viewModel.dismissWebReminder(id) },
+                            onJoinThoughtFromDiscovery = { disc -> viewModel.joinThoughtFromDiscovery(disc) },
+                            onDismissWebBriefing = { viewModel.markAllDiscoveriesBriefed() },
+                            onOpenSalon = { viewModel.setIdleSalonActive(true) }
                         )
                     }
                     composable(ROUTE_STUDIO) {
@@ -440,7 +463,12 @@ fun AriaRootApp(
                             onUpdateFacultySettings = { s -> viewModel.updateFacultySettings(s) },
                             onAddFacultyTrainingText = { f, t, b -> viewModel.addFacultyTrainingText(f, t, b) },
                             onImportFacultyTrainingUri = { f, u -> viewModel.importFacultyTrainingUri(f, u) },
-                            onDeleteFacultyTrainingEntry = { id -> viewModel.deleteFacultyTrainingEntry(id) }
+                            onDeleteFacultyTrainingEntry = { id -> viewModel.deleteFacultyTrainingEntry(id) },
+                            onSaveWebSettings = { en, mins, chg, wifi, bud, seeds ->
+                                viewModel.saveWebAutonomySettings(en, mins, chg, wifi, bud, seeds)
+                            },
+                            onExploreWebNow = { q -> viewModel.exploreWebNow(explicitQuery = q) },
+                            onOpenSalon = { viewModel.setIdleSalonActive(true) }
                         )
                     }
                     composable(ROUTE_MEMORY) {
@@ -470,6 +498,19 @@ fun AriaRootApp(
                     }
                 }
             }
+        }
+
+        if (uiState.webAutonomy.idleSalonActive) {
+            IdleDeskSalonOverlay(
+                uiState = uiState,
+                onExploreNext = { viewModel.exploreWebNow(forceOverrideBudget = false) },
+                onJoinThought = { disc ->
+                    viewModel.joinThoughtFromDiscovery(disc)
+                    mindTabRequest = 0
+                    navigateTo(ROUTE_MIND)
+                },
+                onExitSalon = { viewModel.setIdleSalonActive(false) }
+            )
         }
     }
 }

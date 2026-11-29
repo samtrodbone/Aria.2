@@ -34,6 +34,7 @@ import androidx.compose.material.icons.rounded.HistoryEdu
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.NightsStay
 import androidx.compose.material.icons.rounded.Psychology
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -45,12 +46,13 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -66,15 +68,19 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.aria.AriaIdentityCore
 import com.example.data.ConversationMessageEntity
+import com.example.data.WebDiscoveryEntity
 import com.example.ui.AriaUiState
 import com.example.ui.components.InferenceStatusBanner
 import com.example.ui.components.LanguageSelectorPill
+import com.example.ui.components.WebDiscoveriesAndRemindersTab
+import com.example.ui.components.WhileYouWereAwayBriefingCard
 import com.example.ui.theme.AlphaCyan
 import com.example.ui.theme.ArbiterEmerald
 import com.example.ui.theme.BetaAmber
 import com.example.ui.theme.ConscienceCoral
 import com.example.ui.theme.DreamViolet
 import com.example.ui.theme.GlassBorder
+import com.example.web.WebCuriosityOrchestrator
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -94,9 +100,23 @@ fun MindScreen(
     onEmergencyEscalate: (String) -> Unit,
     onOpenAiSetup: () -> Unit = {},
     onDismissError: () -> Unit,
+    requestedTab: Int? = null,
+    onConsumeRequestedTab: () -> Unit = {},
+    onExploreWebNow: (String?) -> Unit = {},
+    onRevisitReminderNow: (String) -> Unit = {},
+    onDismissWebReminder: (String) -> Unit = {},
+    onJoinThoughtFromDiscovery: (WebDiscoveryEntity) -> Unit = {},
+    onDismissWebBriefing: () -> Unit = {},
+    onOpenSalon: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var selectedTab by remember { mutableIntStateOf(0) }
+    LaunchedEffect(requestedTab) {
+        if (requestedTab != null) {
+            selectedTab = requestedTab.coerceIn(0, 3)
+            onConsumeRequestedTab()
+        }
+    }
     var promptInput by remember { mutableStateOf("") }
     var aestheticMode by remember { mutableIntStateOf(0) } // 0=Compose, 1=Lit, 2=Music, 3=Code+Art
     var aestheticSeed by remember { mutableStateOf("") }
@@ -239,7 +259,7 @@ fun MindScreen(
                 onErrorAction = onOpenAiSetup
             )
 
-            TabRow(selectedTabIndex = selectedTab) {
+            ScrollableTabRow(selectedTabIndex = selectedTab, edgePadding = 4.dp) {
                 Tab(
                     selected = selectedTab == 0,
                     onClick = { selectedTab = 0 },
@@ -261,10 +281,27 @@ fun MindScreen(
                     icon = { Icon(Icons.Rounded.NightsStay, contentDescription = null) },
                     modifier = Modifier.testTag("mind_tab_dream")
                 )
+                Tab(
+                    selected = selectedTab == 3,
+                    onClick = { selectedTab = 3 },
+                    text = { Text("Web (${uiState.webDiscoveries.size})") },
+                    icon = { Icon(Icons.Rounded.Public, contentDescription = null) },
+                    modifier = Modifier.testTag("mind_tab_web")
+                )
             }
 
             when (selectedTab) {
                 0 -> {
+                    val pendingRemCount = uiState.webRevisitReminders.count {
+                        it.status == WebCuriosityOrchestrator.REMINDER_PENDING
+                    }
+                    WhileYouWereAwayBriefingCard(
+                        discoveries = uiState.unbriefedDiscoveries,
+                        pendingRemindersCount = pendingRemCount,
+                        onOpenDiscoveries = { selectedTab = 3 },
+                        onJoinThought = onJoinThoughtFromDiscovery,
+                        onDismissAll = onDismissWebBriefing
+                    )
                     uiState.harmonicRelayWarning?.let { warn ->
                         Surface(
                             shape = RoundedCornerShape(12.dp),
@@ -707,6 +744,17 @@ fun MindScreen(
                             }
                         }
                     }
+                }
+
+                else -> {
+                    WebDiscoveriesAndRemindersTab(
+                        uiState = uiState,
+                        onExploreNow = onExploreWebNow,
+                        onRevisitReminderNow = onRevisitReminderNow,
+                        onDismissReminder = onDismissWebReminder,
+                        onJoinThought = onJoinThoughtFromDiscovery,
+                        onOpenSalon = onOpenSalon
+                    )
                 }
             }
         }

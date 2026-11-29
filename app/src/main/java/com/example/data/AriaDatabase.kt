@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [
@@ -30,9 +32,11 @@ import androidx.room.RoomDatabase
         CraftLogEntity::class,
         BookReadingSessionEntity::class,
         FacultyStateEntity::class,
-        SharedThreadEntryEntity::class
+        SharedThreadEntryEntity::class,
+        WebDiscoveryEntity::class,
+        WebRevisitReminderEntity::class
     ],
-    version = 6,
+    version = 7,
     exportSchema = false
 )
 abstract class AriaDatabase : RoomDatabase() {
@@ -42,6 +46,58 @@ abstract class AriaDatabase : RoomDatabase() {
         @Volatile
         private var INSTANCE: AriaDatabase? = null
 
+        private val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `web_discoveries` (
+                        `id` TEXT NOT NULL,
+                        `sessionId` TEXT NOT NULL,
+                        `queryUsed` TEXT NOT NULL,
+                        `url` TEXT NOT NULL,
+                        `domain` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `excerpt` TEXT NOT NULL,
+                        `alphaNote` TEXT NOT NULL,
+                        `betaImpression` TEXT NOT NULL,
+                        `resonanceScore` REAL NOT NULL,
+                        `whimsyScore` REAL NOT NULL,
+                        `relevanceScore` REAL NOT NULL,
+                        `depth` INTEGER NOT NULL,
+                        `persistenceTier` TEXT NOT NULL,
+                        `parentDiscoveryId` TEXT,
+                        `revisitReminderId` TEXT,
+                        `fromReminder` INTEGER NOT NULL,
+                        `briefedToUser` INTEGER NOT NULL,
+                        `discoveredAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `web_revisit_reminders` (
+                        `id` TEXT NOT NULL,
+                        `sourceDiscoveryId` TEXT NOT NULL,
+                        `topicTitle` TEXT NOT NULL,
+                        `followUpQuery` TEXT NOT NULL,
+                        `targetUrl` TEXT NOT NULL,
+                        `revisitReason` TEXT NOT NULL,
+                        `resonanceScore` REAL NOT NULL,
+                        `whimsyScore` REAL NOT NULL,
+                        `revisitCount` INTEGER NOT NULL,
+                        `maxRevisits` INTEGER NOT NULL,
+                        `status` TEXT NOT NULL,
+                        `nextEligibleAt` INTEGER NOT NULL,
+                        `lastRevisitedAt` INTEGER NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): AriaDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -49,6 +105,7 @@ abstract class AriaDatabase : RoomDatabase() {
                     AriaDatabase::class.java,
                     "aria_organism_v32.db"
                 )
+                    .addMigrations(MIGRATION_6_7)
                     .fallbackToDestructiveMigration(true)
                     .build()
                     .also { INSTANCE = it }
@@ -56,3 +113,4 @@ abstract class AriaDatabase : RoomDatabase() {
         }
     }
 }
+

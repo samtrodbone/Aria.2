@@ -5,6 +5,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.ai.AiBackendMode
@@ -44,8 +45,19 @@ data class AriaPrefsSnapshot(
     val onboardModelPath: String = "",
     val onboardPreferGpu: Boolean = false,
     val facultySettings: FacultyCortexSettings = FacultyCortexSettings(),
-    val runtimeConfig: RuntimeConfigSnapshot = RuntimeConfigSnapshot()
+    val runtimeConfig: RuntimeConfigSnapshot = RuntimeConfigSnapshot(),
+    val webAutonomyEnabled: Boolean = true,
+    val webIntervalMinutes: Int = 60,
+    val requireChargingForBackground: Boolean = false,
+    val wifiOnlyBackground: Boolean = false,
+    val idleSalonEnabled: Boolean = false,
+    val dailyPageBudget: Int = 18,
+    val userSeedTopics: String = DEFAULT_WEB_SEED_TOPICS,
+    val lastBackgroundExploreAt: Long = 0L
 )
+
+const val DEFAULT_WEB_SEED_TOPICS =
+    "emergent multi-agent AI research, mathematical symmetry in nature, philosophy of mind, acoustic ecology, poetic automata"
 
 class AriaPreferences(private val context: Context) {
 
@@ -83,6 +95,15 @@ class AriaPreferences(private val context: Context) {
         val CFG_HEALER_ROUNDS = intPreferencesKey("cfg_healer_rounds")
         val CFG_HEALER_THRESHOLD = floatPreferencesKey("cfg_healer_threshold")
         val CFG_MIGRATION_THRESHOLD = floatPreferencesKey("cfg_migration_threshold")
+
+        val WEB_AUTONOMY_ENABLED = booleanPreferencesKey("web_autonomy_enabled")
+        val WEB_INTERVAL_MINUTES = intPreferencesKey("web_interval_minutes")
+        val WEB_REQUIRE_CHARGING = booleanPreferencesKey("web_require_charging")
+        val WEB_WIFI_ONLY = booleanPreferencesKey("web_wifi_only")
+        val IDLE_SALON_ENABLED = booleanPreferencesKey("idle_salon_enabled")
+        val WEB_DAILY_BUDGET = intPreferencesKey("web_daily_page_budget")
+        val WEB_SEED_TOPICS = stringPreferencesKey("web_seed_topics")
+        val WEB_LAST_BACKGROUND_AT = longPreferencesKey("web_last_background_at")
     }
 
     val prefsFlow: Flow<AriaPrefsSnapshot> = context.ariaDataStore.data.map { prefs ->
@@ -131,7 +152,15 @@ class AriaPreferences(private val context: Context) {
                 betaModelOverride = prefs[Keys.FACULTY_BETA_MODEL] ?: "",
                 arbiterModelOverride = prefs[Keys.FACULTY_ARBITER_MODEL] ?: ""
             ),
-            runtimeConfig = cfg
+            runtimeConfig = cfg,
+            webAutonomyEnabled = prefs[Keys.WEB_AUTONOMY_ENABLED] ?: true,
+            webIntervalMinutes = (prefs[Keys.WEB_INTERVAL_MINUTES] ?: 60).coerceIn(15, 360),
+            requireChargingForBackground = prefs[Keys.WEB_REQUIRE_CHARGING] ?: false,
+            wifiOnlyBackground = prefs[Keys.WEB_WIFI_ONLY] ?: false,
+            idleSalonEnabled = prefs[Keys.IDLE_SALON_ENABLED] ?: false,
+            dailyPageBudget = (prefs[Keys.WEB_DAILY_BUDGET] ?: 18).coerceIn(5, 60),
+            userSeedTopics = prefs[Keys.WEB_SEED_TOPICS] ?: DEFAULT_WEB_SEED_TOPICS,
+            lastBackgroundExploreAt = prefs[Keys.WEB_LAST_BACKGROUND_AT] ?: 0L
         )
     }
 
@@ -219,5 +248,31 @@ class AriaPreferences(private val context: Context) {
             prefs[Keys.FORMAL_STEP_N] = formalStepN
             prefs[Keys.SHARED_SEQ] = sharedSeq
         }
+    }
+
+    suspend fun saveWebAutonomySettings(
+        enabled: Boolean,
+        intervalMinutes: Int,
+        requireCharging: Boolean,
+        wifiOnly: Boolean,
+        dailyBudget: Int,
+        seedTopics: String
+    ) {
+        context.ariaDataStore.edit { prefs ->
+            prefs[Keys.WEB_AUTONOMY_ENABLED] = enabled
+            prefs[Keys.WEB_INTERVAL_MINUTES] = intervalMinutes.coerceIn(15, 360)
+            prefs[Keys.WEB_REQUIRE_CHARGING] = requireCharging
+            prefs[Keys.WEB_WIFI_ONLY] = wifiOnly
+            prefs[Keys.WEB_DAILY_BUDGET] = dailyBudget.coerceIn(5, 60)
+            prefs[Keys.WEB_SEED_TOPICS] = seedTopics.trim().ifBlank { DEFAULT_WEB_SEED_TOPICS }
+        }
+    }
+
+    suspend fun setIdleSalonEnabled(enabled: Boolean) {
+        context.ariaDataStore.edit { it[Keys.IDLE_SALON_ENABLED] = enabled }
+    }
+
+    suspend fun recordBackgroundExploreTimestamp(timestampMs: Long) {
+        context.ariaDataStore.edit { it[Keys.WEB_LAST_BACKGROUND_AT] = timestampMs }
     }
 }

@@ -26,6 +26,7 @@ import com.example.data.ConfigProposalEntity
 import com.example.data.ConscienceRecordEntity
 import com.example.data.ConversationMessageEntity
 import com.example.data.CraftLogEntity
+import com.example.data.DEFAULT_WEB_SEED_TOPICS
 import com.example.data.DreamLogEntity
 import com.example.data.FormalReceiptEntity
 import com.example.data.FormalSymbolEntity
@@ -42,7 +43,10 @@ import com.example.data.TraitSnapshotEntity
 import com.example.data.TraitStateEntity
 import com.example.data.VisionOperatingMode
 import com.example.data.VisionTranslationLogEntity
+import com.example.data.WebDiscoveryEntity
+import com.example.data.WebRevisitReminderEntity
 import com.example.sensors.SpeechStatus
+import com.example.web.WebExploreProgress
 
 sealed interface InferenceState {
     data object Idle : InferenceState
@@ -99,6 +103,20 @@ data class ActiveBookReaderUiState(
     val runningSummary: String = "",
     val finalSynthesis: String = "",
     val status: String = "idle" // idle, loaded, reading, early_stop, completed, abandoned
+)
+
+data class WebAutonomyUiState(
+    val enabled: Boolean = true,
+    val intervalMinutes: Int = 60,
+    val requireCharging: Boolean = false,
+    val wifiOnly: Boolean = false,
+    val idleSalonActive: Boolean = false,
+    val dailyPageBudget: Int = 18,
+    val seedTopics: String = DEFAULT_WEB_SEED_TOPICS,
+    val lastBackgroundExploreAt: Long = 0L,
+    val isExploringNow: Boolean = false,
+    val statusMessage: String? = null,
+    val liveProgress: WebExploreProgress = WebExploreProgress()
 )
 
 data class AriaUiState(
@@ -206,5 +224,11 @@ data class AriaUiState(
     val sharedThread: List<SharedThreadEntryEntity> = emptyList(),
     val betaEmpathyLens: BetaEmpathyLensSnapshot = BetaEmpathyLensSnapshot(),
     val affectiveState: AffectiveState = AffectiveState(),
-    val lastAutonomousAction: String? = null
+    val lastAutonomousAction: String? = null,
+
+    // Autonomous Web Explorer & Idle Desk Salon
+    val webAutonomy: WebAutonomyUiState = WebAutonomyUiState(),
+    val webDiscoveries: List<WebDiscoveryEntity> = emptyList(),
+    val unbriefedDiscoveries: List<WebDiscoveryEntity> = emptyList(),
+    val webRevisitReminders: List<WebRevisitReminderEntity> = emptyList()
 )

@@ -91,7 +91,12 @@ data class OnboardLlmState(
 class OnboardLlmEngine(context: Context) {
 
     private val appContext = context.applicationContext
-    private val modelsDir = File(appContext.filesDir, "onboard_models").apply { mkdirs() }
+    private val modelsDir: File by lazy {
+        File(appContext.noBackupFilesDir, "onboard_models").apply { mkdirs() }
+    }
+    private val legacyModelsDir: File by lazy {
+        File(appContext.filesDir, "onboard_models")
+    }
     private val executor = Executors.newSingleThreadExecutor()
     private val engineDispatcher = executor.asCoroutineDispatcher()
     private val engineScope = CoroutineScope(SupervisorJob() + engineDispatcher)
@@ -105,7 +110,9 @@ class OnboardLlmEngine(context: Context) {
     val state: StateFlow<OnboardLlmState> = _state.asStateFlow()
 
     init {
-        refreshInstalledModels()
+        engineScope.launch {
+            refreshInstalledModels()
+        }
     }
 
     fun isReady(): Boolean = _state.value.ready
@@ -113,17 +120,22 @@ class OnboardLlmEngine(context: Context) {
     fun activeModelLabel(): String = _state.value.loadedModelName.ifBlank { "Onboard LiteRT-LM" }
 
     fun refreshInstalledModels() {
-        val files = modelsDir.listFiles()
-            ?.filter { it.isFile && it.name.endsWith(".litertlm", ignoreCase = true) && it.length() > 1_000_000L }
-            ?.sortedByDescending { it.lastModified() }
-            ?.map {
+        val dirs = listOf(modelsDir, legacyModelsDir).distinctBy { it.absolutePath }
+        val files = dirs
+            .flatMap { dir ->
+                dir.listFiles()
+                    ?.filter { it.isFile && it.name.endsWith(".litertlm", ignoreCase = true) && it.length() > 1_000_000L }
+                    .orEmpty()
+            }
+            .distinctBy { it.absolutePath }
+            .sortedByDescending { it.lastModified() }
+            .map {
                 InstalledOnboardModel(
                     fileName = it.name,
                     path = it.absolutePath,
                     sizeMb = (it.length() / (1024L * 1024L)).coerceAtLeast(1L)
                 )
             }
-            ?: emptyList()
         _state.update { it.copy(installedModels = files) }
     }
 
@@ -400,9 +412,8 @@ class OnboardLlmEngine(context: Context) {
         }
         runCatching {
             message.channels.values.forEach { channelText ->
-                val text = channelText.toString()
-                if (text.isNotEmpty()) {
-                    thoughtOut.append(text)
+                if (channelText.isNotEmpty()) {
+                    thoughtOut.append(channelText)
                 }
             }
         }

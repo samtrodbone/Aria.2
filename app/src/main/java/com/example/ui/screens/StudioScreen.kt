@@ -81,6 +81,9 @@ fun StudioScreen(
     onAddFacultyTrainingText: (CognitiveFaculty, String, String) -> Unit = { _, _, _ -> },
     onImportFacultyTrainingUri: (CognitiveFaculty, Uri) -> Unit = { _, _ -> },
     onDeleteFacultyTrainingEntry: (String) -> Unit = {},
+    onSaveWebSettings: (Boolean, Int, Boolean, Boolean, Int, String) -> Unit = { _, _, _, _, _, _ -> },
+    onExploreWebNow: (String?) -> Unit = {},
+    onOpenSalon: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
@@ -189,7 +192,10 @@ fun StudioScreen(
                         onUpdateFacultySettings = onUpdateFacultySettings,
                         onAddFacultyTrainingText = onAddFacultyTrainingText,
                         onImportFacultyTrainingUri = onImportFacultyTrainingUri,
-                        onDeleteFacultyTrainingEntry = onDeleteFacultyTrainingEntry
+                        onDeleteFacultyTrainingEntry = onDeleteFacultyTrainingEntry,
+                        onSaveWebSettings = onSaveWebSettings,
+                        onExploreWebNow = onExploreWebNow,
+                        onOpenSalon = onOpenSalon
                     )
                     else -> MigrateSkillsTab(
                         uiState = uiState,

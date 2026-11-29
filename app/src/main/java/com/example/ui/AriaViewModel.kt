@@ -58,8 +58,11 @@ import com.example.data.VisionTranslationLogEntity
 import com.example.sensors.AriaVoiceManager
 import com.example.sensors.CameraFrameAnalyzer
 import com.example.sensors.ContinuousSpeechManager
+import com.example.web.WebCuriosityOrchestrator
+import com.example.web.WebCuriosityScheduler
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -67,6 +70,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -84,6 +88,9 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
     private val extendedAiService = AriaExtendedAiService()
     private val onboardLlm = OnboardLlmEngine(application)
     private val facultyStore = FacultyCorpusStore(application.filesDir)
+    private val webOrchestrator = WebCuriosityOrchestrator(application, dao, prefs)
+    private var salonLoopJob: Job? = null
+    private var lastSyncedWebScheduleSig = ""
 
     private val formalKernel = FormalKernel()
     private val goalStore = GoalStore()
@@ -293,8 +300,22 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                         ollamaHost = healedHost,
                         ollamaModel = snap.ollamaModel,
                         facultySettings = snap.facultySettings,
-                        runtimeConfig = snap.runtimeConfig
+                        runtimeConfig = snap.runtimeConfig,
+                        webAutonomy = it.webAutonomy.copy(
+                            enabled = snap.webAutonomyEnabled,
+                            intervalMinutes = snap.webIntervalMinutes,
+                            requireCharging = snap.requireChargingForBackground,
+                            wifiOnly = snap.wifiOnlyBackground,
+                            dailyPageBudget = snap.dailyPageBudget,
+                            seedTopics = snap.userSeedTopics,
+                            lastBackgroundExploreAt = snap.lastBackgroundExploreAt
+                        )
                     )
+                }
+                val webSig = "${snap.webAutonomyEnabled}|${snap.webIntervalMinutes}|${snap.requireChargingForBackground}|${snap.wifiOnlyBackground}"
+                if (webSig != lastSyncedWebScheduleSig) {
+                    lastSyncedWebScheduleSig = webSig
+                    runCatching { WebCuriosityScheduler.syncSchedule(getApplication(), snap) }
                 }
                 if (!ollamaCheckedOnStart) {
                     ollamaCheckedOnStart = true
@@ -302,12 +323,14 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 if (!onboardCheckedOnStart) {
                     onboardCheckedOnStart = true
-                    onboardLlm.refreshInstalledModels()
-                    val candidatePath = snap.onboardModelPath
-                        .takeIf { it.isNotBlank() && File(it).exists() }
-                        ?: onboardLlm.state.value.installedModels.firstOrNull()?.path
-                    if (!candidatePath.isNullOrBlank()) {
-                        viewModelScope.launch {
+                    viewModelScope.launch {
+                        val candidatePath = withContext(Dispatchers.IO) {
+                            onboardLlm.refreshInstalledModels()
+                            snap.onboardModelPath
+                                .takeIf { it.isNotBlank() && File(it).exists() }
+                                ?: onboardLlm.state.value.installedModels.firstOrNull()?.path
+                        }
+                        if (!candidatePath.isNullOrBlank()) {
                             val ok = onboardLlm.loadModel(candidatePath, snap.onboardPreferGpu)
                             if (ok && candidatePath != snap.onboardModelPath) {
                                 prefs.saveOnboardConfig(candidatePath, snap.onboardPreferGpu)
@@ -357,6 +380,9 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { dao.observeCraftLogs().collectLatest { l -> _uiState.update { it.copy(craftLogs = l) } } }
         viewModelScope.launch { dao.observeBookSessions().collectLatest { l -> _uiState.update { it.copy(bookSessions = l) } } }
         viewModelScope.launch { dao.observeSharedThread().collectLatest { l -> _uiState.update { it.copy(sharedThread = l) } } }
+        viewModelScope.launch { dao.observeWebDiscoveries().collectLatest { l -> _uiState.update { it.copy(webDiscoveries = l) } } }
+        viewModelScope.launch { dao.observeUnbriefedDiscoveries().collectLatest { l -> _uiState.update { it.copy(unbriefedDiscoveries = l) } } }
+        viewModelScope.launch { dao.observeWebRevisitReminders().collectLatest { l -> _uiState.update { it.copy(webRevisitReminders = l) } } }
     }
 
     private fun hydrateOrganismFromStorage() {
@@ -2122,8 +2148,147 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
         kind = kind
     )
 
+    // ── Autonomous Web Explorer & Idle Desk Salon ─────────────────────────────
+
+    fun saveWebAutonomySettings(
+        enabled: Boolean,
+        intervalMinutes: Int,
+        requireCharging: Boolean,
+        wifiOnly: Boolean,
+        dailyBudget: Int,
+        seedTopics: String
+    ) {
+        viewModelScope.launch {
+            prefs.saveWebAutonomySettings(
+                enabled = enabled,
+                intervalMinutes = intervalMinutes,
+                requireCharging = requireCharging,
+                wifiOnly = wifiOnly,
+                dailyBudget = dailyBudget,
+                seedTopics = seedTopics
+            )
+            _uiState.update {
+                it.copy(
+                    webAutonomy = it.webAutonomy.copy(
+                        statusMessage = if (enabled) {
+                            "Background curiosity armed (every ${intervalMinutes}m, budget $dailyBudget/day)."
+                        } else {
+                            "Background curiosity paused."
+                        }
+                    )
+                )
+            }
+        }
+    }
+
+    fun exploreWebNow(
+        explicitQuery: String? = null,
+        reminderId: String? = null,
+        forceOverrideBudget: Boolean = true
+    ) {
+        if (_uiState.value.webAutonomy.isExploringNow) return
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    webAutonomy = it.webAutonomy.copy(
+                        isExploringNow = true,
+                        statusMessage = "Connecting to public web…"
+                    )
+                )
+            }
+            val summary = withContext(Dispatchers.IO) {
+                val reminder = if (!reminderId.isNullOrBlank()) {
+                    dao.getRevisitReminderById(reminderId)
+                } else {
+                    null
+                }
+                webOrchestrator.runExploreCycle(
+                    qwenConfig = currentQwenConfig(),
+                    explicitQuery = explicitQuery,
+                    explicitReminder = reminder,
+                    maxHops = 3,
+                    forceOverrideBudget = forceOverrideBudget,
+                    onProgress = { prog ->
+                        _uiState.update { st ->
+                            st.copy(webAutonomy = st.webAutonomy.copy(liveProgress = prog))
+                        }
+                    }
+                )
+            }
+            if (summary.visitedCount > 0) {
+                recomputeAffectiveState()
+            }
+            _uiState.update {
+                it.copy(
+                    webAutonomy = it.webAutonomy.copy(
+                        isExploringNow = false,
+                        statusMessage = summary.statusNote
+                    ),
+                    lastAutonomousAction = if (summary.visitedCount > 0) summary.statusNote else it.lastAutonomousAction
+                )
+            }
+        }
+    }
+
+    fun dismissWebReminder(reminderId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            dao.updateRevisitReminderStatus(reminderId, WebCuriosityOrchestrator.REMINDER_DISMISSED)
+        }
+    }
+
+    fun markDiscoveryBriefed(discoveryId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            dao.markDiscoveryBriefed(discoveryId)
+        }
+    }
+
+    fun markAllDiscoveriesBriefed() {
+        viewModelScope.launch(Dispatchers.IO) {
+            dao.markAllDiscoveriesBriefed()
+        }
+    }
+
+    fun setIdleSalonActive(active: Boolean) {
+        salonLoopJob?.cancel()
+        salonLoopJob = null
+        _uiState.update {
+            it.copy(
+                webAutonomy = it.webAutonomy.copy(
+                    idleSalonActive = active,
+                    statusMessage = if (active) "Idle Desk Salon active — exploring thoughtfully." else it.webAutonomy.statusMessage
+                )
+            )
+        }
+        viewModelScope.launch { prefs.setIdleSalonEnabled(active) }
+        if (!active) return
+
+        salonLoopJob = viewModelScope.launch {
+            while (isActive && _uiState.value.webAutonomy.idleSalonActive) {
+                if (!_uiState.value.webAutonomy.isExploringNow &&
+                    _uiState.value.inferenceState is InferenceState.Idle
+                ) {
+                    exploreWebNow(forceOverrideBudget = false)
+                }
+                delay(90_000L)
+            }
+        }
+    }
+
+    fun joinThoughtFromDiscovery(discovery: com.example.data.WebDiscoveryEntity) {
+        setIdleSalonActive(false)
+        markDiscoveryBriefed(discovery.id)
+        val prompt = buildString {
+            append("Let's reflect together on what you read on ${discovery.domain}: ")
+            append("\"${discovery.title}\" (${discovery.url}). ")
+            append("Your Alpha note: ${discovery.alphaNote} ")
+            append("Your Beta impression: ${discovery.betaImpression}")
+        }
+        sendEncounter(prompt, attachCameraFrame = false, mirrorToLiveCard = false)
+    }
+
     override fun onCleared() {
         super.onCleared()
+        salonLoopJob?.cancel()
         onboardLlm.shutdown()
         speechManager.release()
         voiceManager.release()
