@@ -41,9 +41,9 @@ data class FacultyStateSnapshot(
 
     companion object {
         fun defaultIdentityVow(name: String): String = if (name.equals("alpha", ignoreCase = true)) {
-            "Discern true structure, causal honesty, and clean boundaries as ARIA's analytic half."
+            "Discern true structure, causal honesty, and clean boundaries as Alpha, ARIA's analytic internal voice."
         } else {
-            "Meet every human moment with unhurried empathy and aesthetic poise as ARIA's poetic half."
+            "Meet every human moment with unhurried empathy and aesthetic poise as Beta, ARIA's poetic internal voice."
         }
 
         fun defaultTemperament(name: String, role: String): String =
@@ -56,9 +56,9 @@ data class FacultyStateSnapshot(
             }
 
         fun defaultSiblingPosture(name: String): String = if (name.equals("alpha", ignoreCase = true)) {
-            "Answering Beta's warmth with grounded clarity and verified structure."
+            "In internal dialogue with Beta — grounding warmth with verified structure."
         } else {
-            "Answering Alpha's rigor with empathy, proportion, and lived human texture."
+            "In internal dialogue with Alpha — grounding rigor with empathy and lived human texture."
         }
     }
 }

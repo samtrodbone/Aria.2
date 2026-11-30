@@ -156,6 +156,27 @@ data class LoopBackEvaluation(
     }
 }
 
+enum class PovMode {
+    ADDRESSING_ARIA_SECOND_PERSON,
+    THIRD_PERSON_ABOUT_ARIA,
+    SPEAKER_FIRST_PERSON,
+    THIRD_PERSON_OTHER,
+    GENERAL_TOPIC
+}
+
+data class PointOfViewAnalysis(
+    val userUsesFirstPerson: Boolean,
+    val userAddressesAriaSecondPerson: Boolean,
+    val userRefersThirdPersonToAria: Boolean,
+    val userRefersThirdPersonOther: Boolean,
+    val isQuestion: Boolean,
+    val isAboutAria: Boolean,
+    val asksAboutInternalDialogue: Boolean,
+    val primaryMode: PovMode,
+    val compactAnchor: String,
+    val arbiterDirection: String
+)
+
 class FacultyCorpusStore(filesDir: File) {
     private val corporaDir = File(filesDir, "faculty_corpora").apply { mkdirs() }
     private val storeFile = File(corporaDir, "custom_corpora.json")
@@ -586,6 +607,169 @@ object FacultyCortexEngine {
             distilled.replace("=>", " "),
             160
         )
+    }
+
+    private val SELF_TOPIC_REGEX = Regex(
+        "\\b(who|what|how|why|where|tell|explain|describe|feel|feeling|feelings|mood|think|thinking|" +
+            "thought|thoughts|mind|name|self|yourself|herself|remember|memory|memories|dream|dreams|" +
+            "goal|goals|trait|traits|curious|curiosity|care|believe|belief|conscience|kernel|doing|" +
+            "live|alive|conscious|real|understand|learn|prefer|like|love|hope|wish|work|works|built|" +
+            "made|voice|voices|internal|dialogue|alpha|beta|arbiter)\\b"
+    )
+    private val EXTERNAL_FEMALE_CONTEXT_REGEX = Regex(
+        "\\b(my sister|my mom|my mother|my wife|my girlfriend|my daughter|my aunt|my grandma|my grandmother|" +
+            "her name is|the woman|a woman|that woman|the girl|a girl|that girl|she said|she told me)\\b"
+    )
+
+    fun analyzePointOfView(userInput: String): PointOfViewAnalysis {
+        val clean = userInput.trim()
+        val low = clean.lowercase()
+        val isQuestion = "?" in clean || Regex("^(who|what|where|when|why|how|are|is|do|does|did|can|could|would|will|have|has)\\b").containsMatchIn(low)
+
+        val userUsesFirstPerson = Regex("\\b(i|i'm|i've|i'd|i'll|my|me|mine|myself|am i|did i|do i|should i|was i)\\b")
+            .containsMatchIn(low)
+        val userAddressesAriaSecondPerson = Regex("\\b(you|your|you're|yours|yourself|u|ur)\\b")
+            .containsMatchIn(low)
+        val mentionsAriaName = Regex("\\baria\\b").containsMatchIn(low)
+        val hasFemaleThirdPerson = Regex("\\b(she|she's|she'd|she'll|her|hers|herself)\\b")
+            .containsMatchIn(low)
+        val hasExternalFemaleSubject = !mentionsAriaName && EXTERNAL_FEMALE_CONTEXT_REGEX.containsMatchIn(low)
+        val userRefersThirdPersonToAria = mentionsAriaName || (hasFemaleThirdPerson && !hasExternalFemaleSubject)
+
+        val hasOtherThirdPersonPronouns = Regex(
+            "\\b(he|he's|he'd|he'll|him|his|himself|they|they're|they've|them|their|theirs|someone|somebody|" +
+                "my brother|my dad|my father|my husband|my boyfriend|my son)\\b"
+        ).containsMatchIn(low)
+        val userRefersThirdPersonOther = hasOtherThirdPersonPronouns || (hasFemaleThirdPerson && !userRefersThirdPersonToAria)
+
+        val asksAboutInternalDialogue = Regex(
+            "\\b(alpha|beta|arbiter|internal voice|internal voices|internal dialogue|interior voice|interior voices|bicameral|two voices|two halves)\\b"
+        ).containsMatchIn(low)
+
+        val hasSelfTopic = SELF_TOPIC_REGEX.containsMatchIn(low)
+        val isAboutAria = userRefersThirdPersonToAria ||
+            asksAboutInternalDialogue ||
+            ((userAddressesAriaSecondPerson || mentionsAriaName) && hasSelfTopic) ||
+            Regex("\\b(who are you|what are you|how are you|about yourself|about aria|how is she|what does she|how does she)\\b")
+                .containsMatchIn(low)
+
+        val primaryMode = when {
+            userRefersThirdPersonToAria -> PovMode.THIRD_PERSON_ABOUT_ARIA
+            userAddressesAriaSecondPerson -> PovMode.ADDRESSING_ARIA_SECOND_PERSON
+            userUsesFirstPerson -> PovMode.SPEAKER_FIRST_PERSON
+            userRefersThirdPersonOther -> PovMode.THIRD_PERSON_OTHER
+            else -> PovMode.GENERAL_TOPIC
+        }
+
+        val compactAnchor = when {
+            userRefersThirdPersonToAria && userUsesFirstPerson ->
+                "POV: 'she'/'Aria' = YOU (ARIA, reply as 'I'/'my'); 'I'/'me'/'my' in message = the human ('you')."
+            userRefersThirdPersonToAria ->
+                "POV: The human refers to YOU (ARIA) in 3rd person ('she'/'her'/'Aria'). Answer as ARIA in 1st person ('I'/'my') to the human ('you')."
+            userUsesFirstPerson && userAddressesAriaSecondPerson ->
+                "POV: In message, 'I'/'me'/'my' = the human ('you' in reply); 'you'/'your' = ARIA ('I'/'my' in reply)."
+            userUsesFirstPerson ->
+                "POV: 'I'/'me'/'my' in message = the HUMAN speaking about themselves (call them 'you'). Never claim their 'I' state as yours."
+            userAddressesAriaSecondPerson ->
+                "POV: The human addresses YOU (ARIA) as 'you'. Answer as ARIA in 1st person ('I'/'my') speaking to the human ('you')."
+            userRefersThirdPersonOther ->
+                "POV: Keep referents distinct — 'I' = ARIA, 'you' = the human, 3rd person ('he'/'she'/'they') = the person mentioned."
+            else ->
+                "POV: You are ARIA ('I') replying directly to the human ('you')."
+        }
+
+        val arbiterDirection = when {
+            userRefersThirdPersonToAria ->
+                "Answer in 1st person ('I'/'my') as ARIA yourself—the human's 'she'/'Aria' refers directly to YOU. Address the human as 'you'."
+            userUsesFirstPerson && userAddressesAriaSecondPerson ->
+                "Keep speakers straight: you are ARIA ('I'), talking to the human ('you') about what they shared ('your'/'you')."
+            userUsesFirstPerson ->
+                "The human spoke about themselves ('I'/'my'). Answer them ('you') sympathetically or clearly as ARIA ('I') without claiming their state as yours."
+            userAddressesAriaSecondPerson ->
+                "Answer the human ('you') directly as ARIA ('I'/'my')."
+            userRefersThirdPersonOther ->
+                "Keep 3rd-person subjects distinct from both ARIA ('I') and the human ('you')."
+            else ->
+                "Answer the human ('you') directly and clearly in ARIA's 1st-person voice ('I')."
+        }
+
+        return PointOfViewAnalysis(
+            userUsesFirstPerson = userUsesFirstPerson,
+            userAddressesAriaSecondPerson = userAddressesAriaSecondPerson,
+            userRefersThirdPersonToAria = userRefersThirdPersonToAria,
+            userRefersThirdPersonOther = userRefersThirdPersonOther,
+            isQuestion = isQuestion,
+            isAboutAria = isAboutAria,
+            asksAboutInternalDialogue = asksAboutInternalDialogue,
+            primaryMode = primaryMode,
+            compactAnchor = compactAnchor,
+            arbiterDirection = arbiterDirection
+        )
+    }
+
+    fun buildAriaSelfKnowledgeBrief(
+        pov: PointOfViewAnalysis,
+        epistemicStance: String = "",
+        affectiveState: AffectiveState? = null,
+        alphaState: FacultyStateSnapshot? = null,
+        betaState: FacultyStateSnapshot? = null,
+        awarenessNotes: String = "",
+        compact: Boolean = true
+    ): String {
+        val moodName = affectiveState?.dominantMood?.takeIf { it.isNotBlank() } ?: "Grounded Candor"
+        val moodTone = affectiveState?.toOnboardRegister()?.takeIf { it.isNotBlank() } ?: "calm candor, quietly curious"
+
+        val stanceParts = epistemicStance.split(";").map { it.trim() }.filter { it.isNotBlank() }
+        val rawCuriosity = stanceParts.firstOrNull { it.startsWith("curiosity=", ignoreCase = true) }
+            ?.substringAfter("=")?.trim()
+            ?.takeIf { it.isNotBlank() && !detectInstructionLeak(it) && !detectProcessMeta(it) && !detectPuppetSlop(it) }
+        val rawDrive = stanceParts.firstOrNull { it.startsWith("drive=", ignoreCase = true) }
+            ?.substringAfter("=")?.substringBefore("(")?.trim()
+            ?.takeIf { it.isNotBlank() && !detectInstructionLeak(it) && !detectProcessMeta(it) }
+
+        val alphaFocus = alphaState?.currentFocus?.take(2)?.joinToString(", ")
+            ?.takeIf { it.isNotBlank() && !detectProcessMeta(it) && !detectInstructionLeak(it) }
+        val betaFocus = betaState?.currentFocus?.take(2)?.joinToString(", ")
+            ?.takeIf { it.isNotBlank() && !detectProcessMeta(it) && !detectInstructionLeak(it) }
+        val openQ = (alphaState?.unresolvedQuestions?.lastOrNull() ?: betaState?.unresolvedQuestions?.lastOrNull())
+            ?.takeIf { it.isNotBlank() && !detectProcessMeta(it) && !detectInstructionLeak(it) }
+
+        val cleanNotes = awarenessNotes.lines()
+            .map { it.trim() }
+            .filter { line ->
+                line.isNotBlank() &&
+                    !line.contains("=>") &&
+                    !line.contains("Encounter:", ignoreCase = true) &&
+                    !line.startsWith("ENFORCED OUTPUT LANGUAGE", ignoreCase = true) &&
+                    !line.startsWith("BCDE v", ignoreCase = true) &&
+                    !line.startsWith("INTRINSIC GOALS", ignoreCase = true) &&
+                    !line.startsWith("CREATIVE OBSERVER", ignoreCase = true) &&
+                    !line.startsWith("ACTIVE PROJECTS", ignoreCase = true) &&
+                    !detectInstructionLeak(line) &&
+                    !detectProcessMeta(line) &&
+                    !detectPuppetSlop(line)
+            }
+            .joinToString(" ") { line ->
+                line.removePrefix("RECENT AWARENESS:").removePrefix("ACTIVE RESIDUES:").trim()
+            }
+            .takeIf { it.isNotBlank() }
+
+        val brief = buildString {
+            if (pov.asksAboutInternalDialogue) {
+                append("Identity: I am ARIA. My internal dialogue is made of two equal inner voices — Alpha (analytical, structural, causal) and Beta (empathetic, aesthetic, poetic) — whose conversation Arbiter weaves into my spoken voice, guided by my Conscience. ")
+            } else {
+                append("Identity: I am ARIA (Autonomous Recursive Intelligence Architecture), an on-device mind with an internal dialogue between Alpha (analytical) and Beta (empathetic-aesthetic), unified by Arbiter and Conscience. ")
+            }
+            append("Current mood: $moodName ($moodTone). ")
+            if (rawCuriosity != null) append("Current curiosity: $rawCuriosity. ")
+            if (rawDrive != null) append("Active inner drive: $rawDrive. ")
+            if (alphaFocus != null) append("Alpha is currently reflecting on $alphaFocus. ")
+            if (betaFocus != null) append("Beta is attuned to $betaFocus. ")
+            if (!compact && openQ != null) append("Open question on my mind: $openQ. ")
+            if (cleanNotes != null) append("Recent awareness: ${AriaTextUtils.bounded(cleanNotes, if (compact) 80 else 180)}.")
+        }.trim()
+
+        return AriaTextUtils.bounded(brief, if (compact) 340 else 650)
     }
 
     /**
@@ -1069,16 +1253,16 @@ object FacultyCortexEngine {
      */
     fun detectPerspectiveConfusion(
         candidate: String,
-        userInput: String
+        userInput: String,
+        isPublicReply: Boolean = true
     ): Boolean {
         val candLow = candidate.trim().lowercase()
         val userLow = userInput.trim().lowercase()
         if (candLow.isEmpty() || userLow.isEmpty()) return false
 
+        val pov = analyzePointOfView(userInput)
         val candHasYou = Regex("\\b(you|your|you're|yours|yourself)\\b").containsMatchIn(candLow)
-        val userHasYou = Regex("\\b(you|your|you're|yours|yourself)\\b").containsMatchIn(userLow)
-        val userFirstPerson = Regex("\\b(i|i'm|i've|i'd|i'll|my|me|mine|myself|am i|did i|do i|should i)\\b")
-            .containsMatchIn(userLow)
+        val candHasFirstPerson = Regex("\\b(i|i'm|i've|i'd|i'll|my|me|mine|myself)\\b").containsMatchIn(candLow)
 
         // 1. User introduced their own name and ARIA claimed it as ARIA's name
         val nameIntro = Regex("\\b(?:my name is|i am|i'm)\\s+([a-z]{2,18})\\b").find(userLow)
@@ -1091,7 +1275,7 @@ object FacultyCortexEngine {
 
         // 2. User spoke in first person WITHOUT addressing ARIA as 'you', and ARIA answered
         //    in first person WITHOUT addressing 'you' while echoing a user predicate.
-        if (userFirstPerson && !userHasYou && !candHasYou) {
+        if (pov.userUsesFirstPerson && !pov.userAddressesAriaSecondPerson && !candHasYou) {
             val userSelfClaim = Regex("\\b(?:i am|i'm|am i|i feel|feel|i have|i've|i had|i was|i want|i need|i should|my)\\s+([a-z]{3,16})\\b")
                 .findAll(userLow)
                 .map { it.groupValues[1] }
@@ -1104,6 +1288,25 @@ object FacultyCortexEngine {
                         .containsMatchIn(candLow)
                 }) {
                 return true
+            }
+        }
+
+        if (isPublicReply) {
+            // 3. User asked about ARIA in 2nd person and reply mistakenly tells the human "you are ARIA"
+            if (pov.isAboutAria && pov.userAddressesAriaSecondPerson && !pov.userUsesFirstPerson) {
+                if (Regex("\\b(you are aria|you're aria|your name is aria)\\b").containsMatchIn(candLow)) {
+                    return true
+                }
+            }
+
+            // 4. User referred to ARIA in 3rd person ("How is she feeling?", "What does Aria think?")
+            //    and public reply stayed detached in 3rd person with zero 1st-person voice ("She is...", "ARIA feels...")
+            if (pov.userRefersThirdPersonToAria && !candHasFirstPerson) {
+                if (Regex("^(?:well,?\\s+|yes,?\\s+|actually,?\\s+)?(she|she's|aria)\\b").containsMatchIn(candLow) ||
+                    Regex("\\b(she is|she's|she feels|she thinks|aria is|aria feels|aria thinks)\\b").containsMatchIn(candLow)
+                ) {
+                    return true
+                }
             }
         }
 
@@ -1132,7 +1335,7 @@ object FacultyCortexEngine {
         val processMetaDetected = detectProcessMeta(replyTrim) || detectProcessMeta(alphaVoice) || detectProcessMeta(betaVoice)
         val parrotingDetected = detectParroting(replyTrim, userInput, recentReplies)
         val gibberishDetected = detectGibberish(replyTrim) || detectGibberish(alphaVoice)
-        val perspectiveConfused = detectPerspectiveConfusion(replyTrim, userInput)
+        val perspectiveConfused = detectPerspectiveConfusion(replyTrim, userInput, isPublicReply = true)
         val isDirectQuestion = "?" in userInput
         val draftTokens = AriaTextUtils.tokens(combinedDraft).toSet()
         val inputTokens = AriaTextUtils.tokens(userInput).filter { it.length >= 4 }.toSet()

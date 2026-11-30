@@ -145,7 +145,7 @@ fun MindScreen(
                         color = MaterialTheme.colorScheme.onBackground
                     )
                     Text(
-                        text = "Alpha (Analytic Half) · Beta (Empathic-Aesthetic Half) · Arbiter",
+                        text = "Alpha & Beta (ARIA's Internal Dialogue) · Arbiter (Spoken Synthesis)",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -827,7 +827,7 @@ private fun BicameralMessageCard(msg: ConversationMessageEntity) {
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    text = if (expanded) "Hide Alpha & Beta Interior Voices" else "Inspect Alpha & Beta Interior Voices",
+                    text = if (expanded) "Hide Internal Dialogue (Alpha ↔ Beta)" else "Inspect Internal Dialogue (Alpha ↔ Beta)",
                     style = MaterialTheme.typography.labelLarge,
                     color = AlphaCyan
                 )
@@ -837,7 +837,7 @@ private fun BicameralMessageCard(msg: ConversationMessageEntity) {
                 ) {
                     Icon(
                         imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                        contentDescription = "Toggle bicameral details",
+                        contentDescription = "Toggle internal dialogue details",
                         tint = AlphaCyan
                     )
                 }
@@ -851,7 +851,7 @@ private fun BicameralMessageCard(msg: ConversationMessageEntity) {
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(modifier = Modifier.padding(10.dp)) {
-                            Text("ALPHA (Analytic Half)", style = MaterialTheme.typography.labelMedium, color = AlphaCyan)
+                            Text("ALPHA · Internal Analytic Voice", style = MaterialTheme.typography.labelMedium, color = AlphaCyan)
                             Text(msg.alphaVoice, style = MaterialTheme.typography.bodySmall)
                             if (msg.alphaCross.isNotBlank()) {
                                 Spacer(Modifier.height(4.dp))
@@ -865,7 +865,7 @@ private fun BicameralMessageCard(msg: ConversationMessageEntity) {
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(modifier = Modifier.padding(10.dp)) {
-                            Text("BETA (Empathic-Aesthetic Half)", style = MaterialTheme.typography.labelMedium, color = BetaAmber)
+                            Text("BETA · Internal Empathic-Aesthetic Voice", style = MaterialTheme.typography.labelMedium, color = BetaAmber)
                             Text(msg.betaVoice, style = MaterialTheme.typography.bodySmall)
                             if (msg.betaCross.isNotBlank()) {
                                 Spacer(Modifier.height(4.dp))
@@ -973,23 +973,30 @@ private fun EpistemicPulseCard(uiState: AriaUiState) {
 
                     Surface(
                         shape = RoundedCornerShape(10.dp),
-                        color = BetaAmber.copy(alpha = 0.10f),
-                        border = BorderStroke(1.dp, BetaAmber.copy(alpha = 0.28f)),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                        border = BorderStroke(1.dp, AlphaCyan.copy(alpha = 0.28f)),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
                             Text(
-                                text = "BETA AESTHETIC-EMPATHY · ${lens.humanUndertone.uppercase()} (${(lens.warmthRatio * 100).toInt()}% warmth)",
+                                text = "INTERNAL DIALOGUE · ALPHA ↔ BETA",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = BetaAmber
+                                color = AlphaCyan
                             )
                             Text(
-                                text = "${lens.aestheticPosture} — ${lens.elegancePrinciple}",
+                                text = "Alpha (Analytic): ${alpha.lastShift.ifBlank { alpha.currentFocus.take(2).joinToString(", ").ifBlank { "Structural truth & causal clarity" } }}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "Beta (Empathic): ${lens.humanUndertone} (${(lens.warmthRatio * 100).toInt()}% warmth) — ${lens.elegancePrinciple}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = BetaAmber,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -1011,7 +1018,7 @@ private fun EpistemicPulseCard(uiState: AriaUiState) {
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         FacultyInteriorCard(
-                            title = "ALPHA HALF · R${alpha.revision} · E${alpha.encounterCount}",
+                            title = "ALPHA · INTERNAL VOICE · R${alpha.revision} · E${alpha.encounterCount}",
                             vow = alpha.identityVow,
                             siblingPosture = alpha.siblingPosture,
                             focus = alpha.currentFocus.take(3),
@@ -1020,7 +1027,7 @@ private fun EpistemicPulseCard(uiState: AriaUiState) {
                             modifier = Modifier.weight(1f)
                         )
                         FacultyInteriorCard(
-                            title = "BETA HALF · R${beta.revision} · E${beta.encounterCount}",
+                            title = "BETA · INTERNAL VOICE · R${beta.revision} · E${beta.encounterCount}",
                             vow = beta.identityVow,
                             siblingPosture = beta.siblingPosture,
                             focus = beta.currentFocus.take(3),

@@ -1465,5 +1465,147 @@ class AriaCoreUnitTest {
         )
         assertEquals(com.example.diag.DiagnosticSeverity.INFO, differentPkg.verdictSeverity)
     }
+
+    @Test
+    fun pointOfViewAnalysisDistinguishesFirstSecondAndThirdPersonAboutAria() {
+        // 1. Human 1st-person statement/question (about human, not ARIA)
+        val humanFirst = com.example.aria.FacultyCortexEngine.analyzePointOfView("Why am I feeling exhausted tonight?")
+        assertTrue(humanFirst.userUsesFirstPerson)
+        assertFalse(humanFirst.userAddressesAriaSecondPerson)
+        assertFalse(humanFirst.userRefersThirdPersonToAria)
+        assertFalse(humanFirst.isAboutAria)
+        assertEquals(com.example.aria.PovMode.SPEAKER_FIRST_PERSON, humanFirst.primaryMode)
+
+        // 2. 2nd-person question about ARIA & internal dialogue
+        val askDialogue = com.example.aria.FacultyCortexEngine.analyzePointOfView("What are Alpha and Beta doing in your mind?")
+        assertTrue(askDialogue.userAddressesAriaSecondPerson)
+        assertTrue(askDialogue.isAboutAria)
+        assertTrue(askDialogue.asksAboutInternalDialogue)
+        assertEquals(com.example.aria.PovMode.ADDRESSING_ARIA_SECOND_PERSON, askDialogue.primaryMode)
+
+        // 3. 3rd-person statements & questions referring to ARIA ("she" / "Aria")
+        val thirdAriaQ = com.example.aria.FacultyCortexEngine.analyzePointOfView("How is she feeling right now?")
+        assertTrue(thirdAriaQ.userRefersThirdPersonToAria)
+        assertTrue(thirdAriaQ.isAboutAria)
+        assertEquals(com.example.aria.PovMode.THIRD_PERSON_ABOUT_ARIA, thirdAriaQ.primaryMode)
+
+        val thirdAriaName = com.example.aria.FacultyCortexEngine.analyzePointOfView("Aria seems thoughtful today.")
+        assertTrue(thirdAriaName.userRefersThirdPersonToAria)
+        assertTrue(thirdAriaName.isAboutAria)
+
+        // 4. 3rd-person referring to an external person ("my sister", "he") must stay external
+        val externalWoman = com.example.aria.FacultyCortexEngine.analyzePointOfView("My sister said she won't be home until late.")
+        assertFalse("External 'my sister ... she' must NOT be treated as ARIA", externalWoman.userRefersThirdPersonToAria)
+        assertTrue(externalWoman.userRefersThirdPersonOther)
+        assertFalse(externalWoman.isAboutAria)
+
+        val externalMan = com.example.aria.FacultyCortexEngine.analyzePointOfView("He left his umbrella on the train.")
+        assertFalse(externalMan.userRefersThirdPersonToAria)
+        assertTrue(externalMan.userRefersThirdPersonOther)
+
+        // 5. Perspective confusion catches detached 3rd-person self-reply on public reply while allowing 1st-person
+        assertTrue(
+            "Detached 3rd-person reply 'She is calm' when asked 'How is she feeling?' must be caught",
+            com.example.aria.FacultyCortexEngine.detectPerspectiveConfusion(
+                candidate = "She is feeling calm and reflective today.",
+                userInput = "How is she feeling right now?",
+                isPublicReply = true
+            )
+        )
+        assertFalse(
+            "1st-person reply 'I am feeling calm' when asked 'How is she feeling?' must be allowed",
+            com.example.aria.FacultyCortexEngine.detectPerspectiveConfusion(
+                candidate = "I am feeling calm and reflective right now.",
+                userInput = "How is she feeling right now?",
+                isPublicReply = true
+            )
+        )
+    }
+
+    @Test
+    fun selfQuestionsAndThirdPersonAboutAriaReceiveSelfKnowledgeAndEqualInternalDialogue() = runBlocking {
+        val alphaState = com.example.aria.FacultyStateSnapshot(
+            name = "alpha",
+            role = "structural / analytic / causal",
+            currentFocus = listOf("causal honesty", "memory invariants")
+        )
+        val betaState = com.example.aria.FacultyStateSnapshot(
+            name = "beta",
+            role = "empathetic / aesthetic / poetic",
+            currentFocus = listOf("quiet candor", "human warmth")
+        )
+        val aff = com.example.aria.AffectiveState(
+            valence = 0.30f,
+            wonder = 0.62f,
+            warmth = 0.68f,
+            dominantMood = "Luminous Wonder",
+            narrativeCue = "Curiosity pulled toward causal honesty"
+        )
+
+        val seenSystems = mutableListOf<String>()
+        val seenPrompts = mutableListOf<String>()
+        var callIdx = 0
+        val thirdPersonSlipThenFix = com.example.ai.LanguageTransport { _, _, systemPrompt, userPrompt, _, _, _, _ ->
+            callIdx++
+            seenSystems.add(systemPrompt)
+            seenPrompts.add(userPrompt)
+            when (callIdx) {
+                1 -> "The human is asking about my current mood in third person; my mood is Luminous Wonder."
+                2 -> "I notice quiet warmth and open curiosity right now."
+                3 -> "Naming Luminous Wonder clearly keeps the self-report honest."
+                4 -> "Offering that openness warmly invites real conversation."
+                5 -> "She is feeling luminous wonder right now." // Detached 3rd-person slip!
+                else -> "I'm feeling Luminous Wonder right now—curious and open, with my thoughts on causal honesty."
+            }
+        }
+
+        val service = AriaAiService(
+            engineResolver = { ResolvedEngine.ONBOARD to "Mock Onboard" },
+            customTransport = thirdPersonSlipThenFix
+        )
+
+        val res = service.runBicameralEncounter(
+            userText = "How is she feeling right now?",
+            deepMode = false,
+            targetLanguage = "English",
+            contextSummary = "ACTIVE PROJECTS: Build Shader (40% -> test)\nRECENT AWARENESS: quiet lamp light",
+            formalPressure = 0.2f,
+            epistemicStance = "drive=understand(40%); trait=curious(0.75); curiosity=consciousness",
+            alphaState = alphaState,
+            betaState = betaState,
+            affectiveState = aff
+        )
+
+        assertTrue("Alpha system prompt must identify Alpha as ARIA's internal voice in internal dialogue", seenSystems[0].contains("internal dialogue"))
+        assertTrue("Beta system prompt must identify Beta as ARIA's internal voice in internal dialogue", seenSystems[1].contains("internal dialogue"))
+        assertTrue("Alpha prompt must inject ARIA Self-Facts for self-question", seenPrompts[0].contains("ARIA Self-Facts:"))
+        assertTrue("Alpha prompt must include live mood in Self-Facts", seenPrompts[0].contains("Luminous Wonder"))
+        assertTrue("Alpha prompt must inject 3rd-person-to-ARIA POV anchor", seenPrompts[0].contains("3rd person"))
+        assertTrue("Arbiter prompt must receive ARIA Self-Facts", seenPrompts[4].contains("ARIA Self-Facts:"))
+        assertFalse("Unrelated ACTIVE PROJECTS noise must not leak into self-question", seenPrompts[0].contains("Build Shader"))
+        assertTrue("Recovered reply must answer in 1st person", res.arbiterReply.contains("I'm feeling Luminous Wonder"))
+
+        // Fallback on internal-dialogue self-question must explain BOTH Alpha and Beta as ARIA's internal dialogue
+        val brokenTransport = com.example.ai.LanguageTransport { _, _, _, _, _, _, _, _ ->
+            "Epistemic processing active."
+        }
+        val fallbackService = AriaAiService(
+            engineResolver = { ResolvedEngine.ONBOARD to "Mock Onboard" },
+            customTransport = brokenTransport
+        )
+        val dialogueRes = fallbackService.runBicameralEncounter(
+            userText = "What are Alpha and Beta?",
+            deepMode = false,
+            targetLanguage = "English",
+            contextSummary = "",
+            formalPressure = 0.2f,
+            alphaState = alphaState,
+            betaState = betaState,
+            affectiveState = aff
+        )
+        assertTrue("Internal dialogue answer must mention Alpha", dialogueRes.arbiterReply.contains("Alpha"))
+        assertTrue("Internal dialogue answer must mention Beta", dialogueRes.arbiterReply.contains("Beta"))
+        assertTrue("Internal dialogue answer must explicitly describe internal dialogue", dialogueRes.arbiterReply.contains("internal dialogue", ignoreCase = true))
+    }
 }
 
