@@ -11,6 +11,7 @@ import com.example.ai.StochasticSwarmResult
 import com.example.aria.AffectiveState
 import com.example.aria.BetaEmpathyLensSnapshot
 import com.example.aria.CorpusEntry
+import com.example.aria.ExpressionDecision
 import com.example.aria.FacultyCortexSettings
 import com.example.aria.FacultyStateSnapshot
 import com.example.aria.HarnessRunReport
@@ -28,6 +29,7 @@ import com.example.data.ConversationMessageEntity
 import com.example.data.CraftLogEntity
 import com.example.data.DEFAULT_WEB_SEED_TOPICS
 import com.example.data.DreamLogEntity
+import com.example.data.ExperienceRecordEntity
 import com.example.data.FormalReceiptEntity
 import com.example.data.FormalSymbolEntity
 import com.example.data.GoalEntity
@@ -202,6 +204,8 @@ data class AriaUiState(
     val formalSymbols: List<FormalSymbolEntity> = emptyList(),
     val formalReceipts: List<FormalReceiptEntity> = emptyList(),
     val conscienceRecords: List<ConscienceRecordEntity> = emptyList(),
+    val experienceHistory: List<ExperienceRecordEntity> = emptyList(),
+    val lastExpressionDecision: ExpressionDecision? = null,
 
     // Tri-Faculty Pre-Language Pipe & Post-Language Loop-Back
     val facultySettings: FacultyCortexSettings = FacultyCortexSettings(),

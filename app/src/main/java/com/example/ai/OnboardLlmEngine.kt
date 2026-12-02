@@ -84,6 +84,9 @@ data class OnboardLlmState(
     val activeBackend: String = "CPU",
     val preferGpu: Boolean = false,
     val installedModels: List<InstalledOnboardModel> = emptyList(),
+    val availableStorageMb: Long = 0L,
+    val lastAttemptedModelPath: String = "",
+    val canRecoverCpuSafe: Boolean = false,
     val statusMessage: String = "No onboard .litertlm model loaded. Download Qwen below or import a local .litertlm file.",
     val errorMessage: String? = null
 )
@@ -111,6 +114,7 @@ class OnboardLlmEngine(context: Context) {
 
     init {
         engineScope.launch {
+            cleanupStalePartFiles()
             refreshInstalledModels()
         }
     }
@@ -118,6 +122,18 @@ class OnboardLlmEngine(context: Context) {
     fun isReady(): Boolean = _state.value.ready
 
     fun activeModelLabel(): String = _state.value.loadedModelName.ifBlank { "Onboard LiteRT-LM" }
+
+    private fun computeAvailableStorageMb(): Long =
+        runCatching { (modelsDir.usableSpace / (1024L * 1024L)).coerceAtLeast(0L) }.getOrDefault(0L)
+
+    private fun cleanupStalePartFiles() {
+        val dirs = listOf(modelsDir, legacyModelsDir).distinctBy { it.absolutePath }
+        dirs.forEach { dir ->
+            dir.listFiles()
+                ?.filter { it.isFile && it.name.endsWith(".part", ignoreCase = true) }
+                ?.forEach { runCatching { it.delete() } }
+        }
+    }
 
     fun refreshInstalledModels() {
         val dirs = listOf(modelsDir, legacyModelsDir).distinctBy { it.absolutePath }
@@ -136,7 +152,14 @@ class OnboardLlmEngine(context: Context) {
                     sizeMb = (it.length() / (1024L * 1024L)).coerceAtLeast(1L)
                 )
             }
-        _state.update { it.copy(installedModels = files) }
+        val availMb = computeAvailableStorageMb()
+        _state.update {
+            it.copy(
+                installedModels = files,
+                availableStorageMb = availMb,
+                canRecoverCpuSafe = it.canRecoverCpuSafe || (!it.ready && files.isNotEmpty() && it.errorMessage != null)
+            )
+        }
     }
 
     suspend fun loadModel(modelPath: String, preferGpu: Boolean): Boolean = withContext(engineDispatcher) {
@@ -162,6 +185,7 @@ class OnboardLlmEngine(context: Context) {
                 it.copy(
                     loading = true,
                     preferGpu = preferGpu,
+                    lastAttemptedModelPath = modelPath,
                     errorMessage = null,
                     statusMessage = "Initializing ${file.name} (${if (preferGpu) "GPU" else "CPU"})…"
                 )
@@ -196,8 +220,10 @@ class OnboardLlmEngine(context: Context) {
                     it.copy(
                         ready = false,
                         loading = false,
+                        lastAttemptedModelPath = modelPath,
+                        canRecoverCpuSafe = true,
                         errorMessage = loadError?.localizedMessage ?: "Failed to initialize LiteRT-LM engine.",
-                        statusMessage = "Onboard model failed to initialize."
+                        statusMessage = "Onboard model failed to initialize. Try CPU-safe recovery or Compact model."
                     )
                 }
                 return@withLock false
@@ -212,7 +238,9 @@ class OnboardLlmEngine(context: Context) {
                         loading = false,
                         loadedModelName = file.name,
                         loadedModelPath = modelPath,
+                        lastAttemptedModelPath = modelPath,
                         activeBackend = usedBackend,
+                        canRecoverCpuSafe = false,
                         errorMessage = null,
                         statusMessage = "Onboard ready: ${file.name} [$usedBackend]"
                     )
@@ -224,12 +252,41 @@ class OnboardLlmEngine(context: Context) {
                     it.copy(
                         ready = false,
                         loading = false,
+                        canRecoverCpuSafe = true,
                         errorMessage = e.localizedMessage ?: "Onboard engine setup error."
                     )
                 }
                 false
             }
         }
+    }
+
+    suspend fun recoverWithCpuFallback(): Boolean {
+        val snap = _state.value
+        val targetPath = snap.loadedModelPath
+            .ifBlank { snap.lastAttemptedModelPath }
+            .ifBlank { snap.installedModels.firstOrNull()?.path.orEmpty() }
+        if (targetPath.isBlank()) {
+            _state.update {
+                it.copy(
+                    ready = false,
+                    canRecoverCpuSafe = false,
+                    errorMessage = "No installed .litertlm model found. Download Compact Qwen 3 (0.6B) or import a .litertlm file."
+                )
+            }
+            return false
+        }
+        val ok = loadModel(targetPath, preferGpu = false)
+        if (ok) {
+            _state.update {
+                it.copy(
+                    errorMessage = null,
+                    canRecoverCpuSafe = false,
+                    statusMessage = "Recovered on CPU-safe runtime: ${it.loadedModelName}"
+                )
+            }
+        }
+        return ok
     }
 
     suspend fun generate(
@@ -428,12 +485,28 @@ class OnboardLlmEngine(context: Context) {
             return@withContext
         }
 
+        val requiredBytes = preset.expectedMinBytes + 150_000_000L
+        val usableBytes = modelsDir.usableSpace
+        if (usableBytes in 1L until requiredBytes) {
+            val availMb = usableBytes / (1024L * 1024L)
+            val needMb = requiredBytes / (1024L * 1024L)
+            _state.update {
+                it.copy(
+                    availableStorageMb = availMb,
+                    downloading = false,
+                    errorMessage = "Insufficient free space ($availMb MB free, need ~$needMb MB for ${preset.title}). Try Compact INT4 or free storage."
+                )
+            }
+            return@withContext
+        }
+
         val partFile = File(modelsDir, "${preset.fileName}.part")
         _state.update {
             it.copy(
                 downloading = true,
                 downloadProgress = 0f,
                 downloadDetail = "Downloading ${preset.title} (${preset.approxSizeLabel})…",
+                availableStorageMb = computeAvailableStorageMb(),
                 errorMessage = null
             )
         }
@@ -527,11 +600,25 @@ class OnboardLlmEngine(context: Context) {
             "${rawName.replace(Regex("[^A-Za-z0-9._-]"), "_")}.litertlm"
         }
         val destFile = File(modelsDir, safeName)
+        val openableBytes = resolveOpenableSizeBytes(uri)
+        if (openableBytes > 0L && modelsDir.usableSpace in 1L until (openableBytes + 80_000_000L)) {
+            val availMb = computeAvailableStorageMb()
+            val needMb = (openableBytes / (1024L * 1024L)) + 80L
+            _state.update {
+                it.copy(
+                    availableStorageMb = availMb,
+                    downloading = false,
+                    errorMessage = "Insufficient storage to import $safeName ($availMb MB free, need ~$needMb MB)."
+                )
+            }
+            return@withContext
+        }
         _state.update {
             it.copy(
                 downloading = true,
                 downloadProgress = 0.2f,
                 downloadDetail = "Importing $safeName into app storage…",
+                availableStorageMb = computeAvailableStorageMb(),
                 errorMessage = null
             )
         }
@@ -557,10 +644,12 @@ class OnboardLlmEngine(context: Context) {
             refreshInstalledModels()
             loadModel(destFile.absolutePath, preferGpu)
         } catch (e: Exception) {
+            runCatching { destFile.delete() }
             _state.update {
                 it.copy(
                     downloading = false,
                     downloadDetail = "",
+                    canRecoverCpuSafe = true,
                     errorMessage = e.localizedMessage ?: "Import failed."
                 )
             }
@@ -621,6 +710,15 @@ class OnboardLlmEngine(context: Context) {
             val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
             if (idx >= 0 && cursor.moveToFirst()) cursor.getString(idx) else null
         }
+    }
+
+    private fun resolveOpenableSizeBytes(uri: Uri): Long {
+        return runCatching {
+            appContext.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+                val idx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                if (idx >= 0 && cursor.moveToFirst() && !cursor.isNull(idx)) cursor.getLong(idx) else -1L
+            } ?: -1L
+        }.getOrDefault(-1L)
     }
 
     companion object {

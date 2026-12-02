@@ -10,6 +10,7 @@ import com.example.data.AriaDao
 import com.example.data.AriaPreferences
 import com.example.data.BeliefEntity
 import com.example.data.DreamLogEntity
+import com.example.data.ExperienceRecordEntity
 import com.example.data.GoalEntity
 import com.example.data.InterestEntity
 import com.example.data.MemoryTraceEntity
@@ -17,6 +18,7 @@ import com.example.data.SharedThreadEntryEntity
 import com.example.data.WebDiscoveryEntity
 import com.example.data.WebRevisitReminderEntity
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import kotlin.math.min
 
@@ -162,6 +164,7 @@ class WebCuriosityOrchestrator(
         explicitReminder: WebRevisitReminderEntity? = null,
         maxHops: Int = 3,
         forceOverrideBudget: Boolean = false,
+        shouldYieldToForeground: () -> Boolean = { false },
         onProgress: (WebExploreProgress) -> Unit = {}
     ): WebCuriosityCycleSummary {
         val snap = prefs.prefsFlow.first()
@@ -215,9 +218,22 @@ class WebCuriosityOrchestrator(
         var highCount = 0
         var remindersCreated = 0
         var lastSaved: WebDiscoveryEntity? = null
+        var yieldedToForeground = false
         val allowedHops = maxHops.coerceIn(1, 3)
 
         while (depth <= allowedHops) {
+            if (shouldYieldToForeground()) {
+                yieldedToForeground = true
+                onProgress(
+                    WebExploreProgress(
+                        active = false,
+                        phase = "Yielded to foreground user encounter.",
+                        queryUsed = currentQuery,
+                        depth = depth
+                    )
+                )
+                break
+            }
             onProgress(
                 WebExploreProgress(
                     active = true,
@@ -258,7 +274,8 @@ class WebCuriosityOrchestrator(
                 query = currentQuery,
                 page = page,
                 seedsCorpus = seedsCorpus,
-                qwenConfig = qwenConfig
+                qwenConfig = qwenConfig,
+                shouldYieldToForeground = shouldYieldToForeground
             )
 
             val isHighRes = eval.compositeResonance >= HIGH_RESONANCE_THRESHOLD ||
@@ -354,10 +371,10 @@ class WebCuriosityOrchestrator(
             currentQuery = eval.followUpQuery.ifBlank { "${page.title.take(60)} deeper context" }
         }
 
-        val summaryNote = if (visited == 0) {
-            "No new reachable public pages matched '$currentQuery'."
-        } else {
-            "Read $visited public page(s) ($highCount high-resonance, $remindersCreated revisit reminder(s) queued)."
+        val summaryNote = when {
+            yieldedToForeground -> "Yielded to foreground user encounter ($visited page(s) explored)."
+            visited == 0 -> "No new reachable public pages matched '$currentQuery'."
+            else -> "Read $visited public page(s) ($highCount high-resonance, $remindersCreated revisit reminder(s) queued)."
         }
         onProgress(
             WebExploreProgress(
@@ -450,16 +467,18 @@ class WebCuriosityOrchestrator(
         query: String,
         page: PublicWebPage,
         seedsCorpus: String,
-        qwenConfig: QwenEndpointConfig
+        qwenConfig: QwenEndpointConfig,
+        shouldYieldToForeground: () -> Boolean = { false }
     ): ResonanceEvaluation {
         val deterministic = scoreDeterministicResonance(query, page, seedsCorpus)
+        if (shouldYieldToForeground()) return deterministic
 
         val llmAvailable = runCatching {
             val (resolved, _) = OllamaClient.resolveEngine(qwenConfig)
             if (resolved == ResolvedEngine.ONBOARD) qwenConfig.onboardEngine?.state?.value?.ready == true else true
         }.getOrDefault(false)
 
-        if (!llmAvailable) return deterministic
+        if (!llmAvailable || shouldYieldToForeground()) return deterministic
 
         val prompt = buildString {
             appendLine(AriaIdentityCore.ALPHA_SYSTEM)
@@ -477,22 +496,25 @@ class WebCuriosityOrchestrator(
         }
 
         val raw = runCatching {
-            val (resolved, _) = OllamaClient.resolveEngine(qwenConfig)
-            when (resolved) {
-                ResolvedEngine.ONBOARD -> checkNotNull(qwenConfig.onboardEngine).generate(
-                    systemPrompt = "Return valid JSON only. Ground every claim strictly in the provided excerpt.",
-                    userPrompt = prompt,
-                    expectJson = true,
-                    temperature = 0.45f
-                )
-                ResolvedEngine.LOCAL_QWEN -> OllamaClient.chatJson(
-                    rawHost = qwenConfig.host,
-                    model = qwenConfig.model,
-                    systemPrompt = "Return valid JSON only. Ground every claim strictly in the provided excerpt.",
-                    userPrompt = prompt,
-                    protocol = qwenConfig.protocol,
-                    temperature = 0.45f
-                )
+            withTimeoutOrNull(20_000L) {
+                if (shouldYieldToForeground()) return@withTimeoutOrNull null
+                val (resolved, _) = OllamaClient.resolveEngine(qwenConfig)
+                when (resolved) {
+                    ResolvedEngine.ONBOARD -> checkNotNull(qwenConfig.onboardEngine).generate(
+                        systemPrompt = "Return valid JSON only. Ground every claim strictly in the provided excerpt.",
+                        userPrompt = prompt,
+                        expectJson = true,
+                        temperature = 0.45f
+                    )
+                    ResolvedEngine.LOCAL_QWEN -> OllamaClient.chatJson(
+                        rawHost = qwenConfig.host,
+                        model = qwenConfig.model,
+                        systemPrompt = "Return valid JSON only. Ground every claim strictly in the provided excerpt.",
+                        userPrompt = prompt,
+                        protocol = qwenConfig.protocol,
+                        temperature = 0.45f
+                    )
+                }
             }
         }.getOrNull() ?: return deterministic
 
@@ -592,9 +614,10 @@ class WebCuriosityOrchestrator(
         if (discovery.persistenceTier == TIER_EPHEMERAL) return
 
         // Medium & High: persist into memory traces & interests
+        val memId = "mem-${AriaTextUtils.uid()}"
         dao.upsertMemory(
             MemoryTraceEntity(
-                id = "mem-${AriaTextUtils.uid()}",
+                id = memId,
                 content = "[Web · ${discovery.domain}] ${discovery.title} — ${discovery.alphaNote} (${discovery.url})",
                 modality = "web",
                 importance = discovery.resonanceScore,
@@ -640,6 +663,7 @@ class WebCuriosityOrchestrator(
             )
         }
 
+        var linkedGoalId: String? = null
         if (discovery.persistenceTier == TIER_DEEP_BELIEF) {
             dao.upsertBelief(
                 BeliefEntity(
@@ -689,10 +713,12 @@ class WebCuriosityOrchestrator(
                     it.description.contains(topicName, ignoreCase = true)
                 }
                 if (!alreadyTracked && existingGoals.size < 14) {
+                    val goalId = "goal-${AriaTextUtils.uid()}"
+                    linkedGoalId = goalId
                     dao.upsertGoals(
                         listOf(
                             GoalEntity(
-                                id = "goal-${AriaTextUtils.uid()}",
+                                id = goalId,
                                 description = "Explore further: ${AriaTextUtils.bounded(discovery.title, 72)}",
                                 priority = discovery.resonanceScore.coerceIn(0.6f, 0.92f),
                                 origin = "web_resonance",
@@ -708,5 +734,21 @@ class WebCuriosityOrchestrator(
                 }
             }
         }
+
+        dao.insertExperienceRecord(
+            ExperienceRecordEntity(
+                id = "exp-${AriaTextUtils.uid()}",
+                timestamp = now,
+                kind = "web",
+                title = "Web · ${AriaTextUtils.bounded(discovery.title, 72)}",
+                summary = AriaTextUtils.bounded("${discovery.alphaNote} — ${discovery.betaImpression}", 220),
+                provenance = "web:${discovery.url}",
+                linkedGoalId = linkedGoalId ?: "observe",
+                linkedMemoryId = memId,
+                linkedExchangeId = discovery.sessionId,
+                receiptRef = discovery.id,
+                emotionalValence = (discovery.whimsyScore - 0.35f).coerceIn(-0.5f, 0.9f)
+            )
+        )
     }
 }

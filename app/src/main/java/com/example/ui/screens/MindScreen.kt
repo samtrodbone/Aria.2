@@ -108,6 +108,7 @@ fun MindScreen(
     onJoinThoughtFromDiscovery: (WebDiscoveryEntity) -> Unit = {},
     onDismissWebBriefing: () -> Unit = {},
     onOpenSalon: () -> Unit = {},
+    onRecoverAiBackend: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var selectedTab by remember { mutableIntStateOf(0) }
@@ -256,7 +257,9 @@ fun MindScreen(
                 inferenceState = uiState.inferenceState,
                 onDismissError = onDismissError,
                 errorActionLabel = "Open AI Config",
-                onErrorAction = onOpenAiSetup
+                onErrorAction = onOpenAiSetup,
+                secondaryActionLabel = "Recover Runtime",
+                onSecondaryAction = onRecoverAiBackend
             )
 
             ScrollableTabRow(selectedTabIndex = selectedTab, edgePadding = 4.dp) {

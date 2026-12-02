@@ -388,7 +388,8 @@ fun AriaRootApp(
                                 navigateTo(ROUTE_MIND)
                             },
                             onDismissWebBriefing = { viewModel.markAllDiscoveriesBriefed() },
-                            onDismissError = { viewModel.clearError() }
+                            onDismissError = { viewModel.clearError() },
+                            onRecoverAiBackend = { viewModel.retryAiBackendRecovery() }
                         )
                     }
                     composable(ROUTE_MIND) {
@@ -421,7 +422,8 @@ fun AriaRootApp(
                             onDismissWebReminder = { id -> viewModel.dismissWebReminder(id) },
                             onJoinThoughtFromDiscovery = { disc -> viewModel.joinThoughtFromDiscovery(disc) },
                             onDismissWebBriefing = { viewModel.markAllDiscoveriesBriefed() },
-                            onOpenSalon = { viewModel.setIdleSalonActive(true) }
+                            onOpenSalon = { viewModel.setIdleSalonActive(true) },
+                            onRecoverAiBackend = { viewModel.retryAiBackendRecovery() }
                         )
                     }
                     composable(ROUTE_STUDIO) {
@@ -470,7 +472,10 @@ fun AriaRootApp(
                             },
                             onExploreWebNow = { q -> viewModel.exploreWebNow(explicitQuery = q) },
                             onOpenSalon = { viewModel.setIdleSalonActive(true) },
-                            onOpenInstallDiagnostics = { viewModel.openInstallDiagnostics() }
+                            onOpenInstallDiagnostics = { viewModel.openInstallDiagnostics() },
+                            onRollbackConfig = { prop -> viewModel.extended.rollbackConfigProposal(prop) },
+                            onRollbackSelfWrite = { sw -> viewModel.extended.rollbackSelfWriteProposal(sw) },
+                            onRecoverOnboardCpuSafe = { viewModel.recoverOnboardCpuSafe() }
                         )
                     }
                     composable(ROUTE_MEMORY) {

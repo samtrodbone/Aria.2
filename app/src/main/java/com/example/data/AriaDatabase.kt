@@ -34,9 +34,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         FacultyStateEntity::class,
         SharedThreadEntryEntity::class,
         WebDiscoveryEntity::class,
-        WebRevisitReminderEntity::class
+        WebRevisitReminderEntity::class,
+        ExperienceRecordEntity::class
     ],
-    version = 7,
+    version = 8,
     exportSchema = false
 )
 abstract class AriaDatabase : RoomDatabase() {
@@ -46,7 +47,7 @@ abstract class AriaDatabase : RoomDatabase() {
         @Volatile
         private var INSTANCE: AriaDatabase? = null
 
-        private val MIGRATION_6_7 = object : Migration(6, 7) {
+        internal val MIGRATION_6_7 = object : Migration(6, 7) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL(
                     """
@@ -98,6 +99,30 @@ abstract class AriaDatabase : RoomDatabase() {
             }
         }
 
+        internal val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `experience_history` (
+                        `id` TEXT NOT NULL,
+                        `timestamp` INTEGER NOT NULL,
+                        `kind` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `summary` TEXT NOT NULL,
+                        `provenance` TEXT NOT NULL,
+                        `linkedGoalId` TEXT,
+                        `linkedResidueId` TEXT,
+                        `linkedMemoryId` TEXT,
+                        `linkedExchangeId` TEXT,
+                        `receiptRef` TEXT,
+                        `emotionalValence` REAL NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): AriaDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -105,7 +130,7 @@ abstract class AriaDatabase : RoomDatabase() {
                     AriaDatabase::class.java,
                     "aria_organism_v32.db"
                 )
-                    .addMigrations(MIGRATION_6_7)
+                    .addMigrations(MIGRATION_6_7, MIGRATION_7_8)
                     .fallbackToDestructiveMigration(true)
                     .build()
                     .also { INSTANCE = it }

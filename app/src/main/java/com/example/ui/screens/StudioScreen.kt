@@ -92,6 +92,9 @@ fun StudioScreen(
     onExploreWebNow: (String?) -> Unit = {},
     onOpenSalon: () -> Unit = {},
     onOpenInstallDiagnostics: () -> Unit = {},
+    onRollbackConfig: (ConfigProposalEntity) -> Unit = {},
+    onRollbackSelfWrite: (SelfWriteProposalEntity) -> Unit = {},
+    onRecoverOnboardCpuSafe: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
@@ -220,7 +223,10 @@ fun StudioScreen(
                         onSaveWebSettings = onSaveWebSettings,
                         onExploreWebNow = onExploreWebNow,
                         onOpenSalon = onOpenSalon,
-                        onOpenInstallDiagnostics = onOpenInstallDiagnostics
+                        onOpenInstallDiagnostics = onOpenInstallDiagnostics,
+                        onRollbackConfig = onRollbackConfig,
+                        onRollbackSelfWrite = onRollbackSelfWrite,
+                        onRecoverOnboardCpuSafe = onRecoverOnboardCpuSafe
                     )
                     else -> MigrateSkillsTab(
                         uiState = uiState,

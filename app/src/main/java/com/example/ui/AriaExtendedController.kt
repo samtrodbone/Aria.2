@@ -9,6 +9,7 @@ import com.example.ai.OllamaClient
 import com.example.ai.OnboardLlmEngine
 import com.example.ai.QwenEndpointConfig
 import com.example.aria.AriaConstitution
+import com.example.aria.AriaExpressionContext
 import com.example.aria.AriaGoal
 import com.example.aria.AriaIdentityCore
 import com.example.aria.AriaInterest
@@ -17,12 +18,17 @@ import com.example.aria.AriaTrait
 import com.example.aria.AutonomousSelfhoodEngine
 import com.example.aria.BuiltinCapabilities
 import com.example.aria.CreativeObserver
+import com.example.aria.ExpressionCandidate
+import com.example.aria.ExpressionChannel
+import com.example.aria.ExpressionDecision
+import com.example.aria.ExpressionOrgan
 import com.example.aria.FormalKernel
 import com.example.aria.GoalStore
 import com.example.aria.HistoryReceipt
 import com.example.aria.InteractiveBookReader
 import com.example.aria.LegacyStateMigration
 import com.example.aria.MigrationOfficerEngine
+import com.example.aria.PublicExpression
 import com.example.aria.RogueStaticScanner
 import com.example.aria.SelfRevisionEngine
 import com.example.aria.Stakes
@@ -51,6 +57,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.math.max
@@ -75,12 +82,27 @@ class AriaExtendedController(
     private val stakes: Stakes,
     private val uiState: MutableStateFlow<AriaUiState>,
     private val scope: CoroutineScope,
-    private val saveResidueFn: suspend (String, String, Float, Float, List<String>) -> Unit,
+    private val saveResidueFn: suspend (String, String, Float, Float, List<String>) -> String,
     private val persistAllStateFn: suspend () -> Unit,
     private val refreshFormalMetricsFn: () -> Unit,
     private val onSwarmRiskDetected: suspend (Float) -> Unit,
     private val onFacultyExchangeFn: suspend (sender: String, alphaMsg: String, betaMsg: String, arbiterMsg: String) -> Unit = { _, _, _, _ -> },
-    private val onAffectiveRecomputeFn: suspend (Float) -> Unit = {}
+    private val onAffectiveRecomputeFn: suspend (Float) -> Unit = {},
+    private val buildExpressionContextFn: () -> AriaExpressionContext = { AriaExpressionContext() },
+    private val recordExperienceFn: suspend (
+        kind: String,
+        title: String,
+        summary: String,
+        provenance: String,
+        linkedGoalId: String?,
+        linkedResidueId: String?,
+        linkedMemoryId: String?,
+        linkedExchangeId: String?,
+        receiptRef: String?,
+        emotionalValence: Float
+    ) -> Unit = { _, _, _, _, _, _, _, _, _, _ -> },
+    private val onExpressionDecisionFn: (ExpressionDecision) -> Unit = {},
+    private val onRecordExpressionReceiptFn: suspend (String, PublicExpression, Long) -> Unit = { _, _, _ -> }
 ) {
     private val bookNotesAccumulator = mutableListOf<String>()
 
@@ -188,15 +210,17 @@ class AriaExtendedController(
             uiState.update { it.copy(inferenceState = InferenceState.Running("Reading segment ${idx + 1}/$total…")) }
             try {
                 val priorNotes = bookNotesAccumulator.takeLast(2).joinToString("\n\n")
-                val res = extendedAi.readBookSegment(
-                    title = active.title,
-                    segmentIndex = idx + 1,
-                    totalSegments = total,
-                    chunkText = chunk,
-                    priorNotesSummary = priorNotes,
-                    qwenConfig = currentQwenConfig(),
-                    targetLanguage = currentLanguage()
-                )
+                val res = withTimeout(45_000L) {
+                    extendedAi.readBookSegment(
+                        title = active.title,
+                        segmentIndex = idx + 1,
+                        totalSegments = total,
+                        chunkText = chunk,
+                        priorNotesSummary = priorNotes,
+                        qwenConfig = currentQwenConfig(),
+                        targetLanguage = currentLanguage()
+                    )
+                }
                 val note = "SEGMENT ${idx + 1}/$total\nALPHA: ${res.alphaAnalysis}\nBETA: ${res.betaAnalysis}\nARBITER: ${res.arbiterSynthesis}"
                 bookNotesAccumulator.add(note)
                 val nextIdx = idx + 1
@@ -260,12 +284,14 @@ class AriaExtendedController(
         scope.launch {
             uiState.update { it.copy(inferenceState = InferenceState.Running("Generating running summary…")) }
             try {
-                val summary = extendedAi.summarizeBookProgress(
-                    title = active.title,
-                    notes = bookNotesAccumulator.takeLast(6).joinToString("\n\n"),
-                    qwenConfig = currentQwenConfig(),
-                    targetLanguage = currentLanguage()
-                )
+                val summary = withTimeout(45_000L) {
+                    extendedAi.summarizeBookProgress(
+                        title = active.title,
+                        notes = bookNotesAccumulator.takeLast(6).joinToString("\n\n"),
+                        qwenConfig = currentQwenConfig(),
+                        targetLanguage = currentLanguage()
+                    )
+                }
                 uiState.update {
                     it.copy(
                         activeBook = it.activeBook.copy(runningSummary = summary),
@@ -286,16 +312,18 @@ class AriaExtendedController(
         scope.launch {
             uiState.update { it.copy(inferenceState = InferenceState.Running("Synthesizing whole-book understanding…")) }
             try {
-                val synth = extendedAi.synthesizeWholeBook(
-                    title = active.title,
-                    totalChars = active.totalChars,
-                    processed = active.currentSegmentIndex,
-                    total = active.chunks.size,
-                    earlyStop = earlyStop,
-                    notes = bookNotesAccumulator.joinToString("\n\n"),
-                    qwenConfig = currentQwenConfig(),
-                    targetLanguage = currentLanguage()
-                )
+                val synth = withTimeout(45_000L) {
+                    extendedAi.synthesizeWholeBook(
+                        title = active.title,
+                        totalChars = active.totalChars,
+                        processed = active.currentSegmentIndex,
+                        total = active.chunks.size,
+                        earlyStop = earlyStop,
+                        notes = bookNotesAccumulator.joinToString("\n\n"),
+                        qwenConfig = currentQwenConfig(),
+                        targetLanguage = currentLanguage()
+                    )
+                }
                 val finalStatus = if (earlyStop) "early_stop" else "completed"
                 val nowMs = System.currentTimeMillis()
                 uiState.update {
@@ -321,9 +349,10 @@ class AriaExtendedController(
                             updatedAt = nowMs
                         )
                     )
+                    val memId = AriaTextUtils.uid()
                     dao.upsertMemory(
                         MemoryTraceEntity(
-                            id = AriaTextUtils.uid(),
+                            id = memId,
                             content = "[Book ${active.title} (${active.currentSegmentIndex}/${active.chunks.size})] ${AriaTextUtils.bounded(synth, 240)}",
                             modality = "literature",
                             importance = 0.85f,
@@ -334,13 +363,31 @@ class AriaExtendedController(
                             lastAccessedAt = nowMs
                         )
                     )
-                    saveResidueFn("Finished reading '${active.title}': ${AriaTextUtils.bounded(synth, 150)}", "book_reader", 0.65f, 0.25f, listOf("book", "literature"))
+                    val resId = saveResidueFn(
+                        "Finished reading '${active.title}': ${AriaTextUtils.bounded(synth, 150)}",
+                        "book_reader",
+                        0.65f,
+                        0.25f,
+                        listOf("book", "literature")
+                    )
                     val receipt = formalKernel.transition(
                         prompt = "READ ($finalStatus): ${active.title}",
                         response = AriaTextUtils.bounded(synth, 160),
                         chi = TransitionCertificate(reads = listOf("Alpha", "Beta", "Arbiter"), writes = listOf("MemoryTrace"), notes = "book_read:$finalStatus")
                     )
                     dao.insertFormalReceipt(receipt.toEntity())
+                    recordExperienceFn(
+                        "literature",
+                        "Book · ${active.title}",
+                        AriaTextUtils.bounded(synth, 220),
+                        "interactive-book-reader",
+                        "understand",
+                        resId,
+                        memId,
+                        active.sessionId,
+                        "n=${receipt.n}",
+                        0.35f
+                    )
                     persistAllStateFn()
                     refreshFormalMetricsFn()
                 }
@@ -359,10 +406,37 @@ class AriaExtendedController(
         scope.launch {
             uiState.update { it.copy(inferenceState = InferenceState.Running("Analyzing literary form…")) }
             try {
-                val out = extendedAi.analyzeLiterary(text, currentQwenConfig(), currentLanguage())
-                uiState.update { it.copy(aestheticOutput = out, aestheticResultLabel = "Literary Analysis", inferenceState = InferenceState.Idle) }
+                val rawOut = withTimeout(45_000L) {
+                    extendedAi.analyzeLiterary(text, currentQwenConfig(), currentLanguage())
+                }
+                val pub = ExpressionOrgan.express(
+                    candidate = ExpressionCandidate(
+                        channel = ExpressionChannel.AESTHETIC_STUDIO,
+                        userInput = text,
+                        cognitiveDraft = rawOut,
+                        targetLanguage = currentLanguage()
+                    ),
+                    context = buildExpressionContextFn(),
+                    goalStore = goalStore
+                )
+                onExpressionDecisionFn(pub.decision)
+                uiState.update { it.copy(aestheticOutput = pub.publicText, aestheticResultLabel = "Literary Analysis", inferenceState = InferenceState.Idle) }
                 withContext(Dispatchers.IO) {
-                    observer.observe("literary theme $out", source = "analyze-lit")
+                    val nowMs = System.currentTimeMillis()
+                    onRecordExpressionReceiptFn("lit-${nowMs / 1000L}", pub, nowMs)
+                    observer.observe("literary theme ${pub.publicText}", source = "analyze-lit")
+                    recordExperienceFn(
+                        "creative",
+                        "Literary Analysis",
+                        AriaTextUtils.bounded(pub.publicText, 220),
+                        "analyze-lit",
+                        "observe",
+                        null,
+                        null,
+                        null,
+                        pub.decision.verdict.name,
+                        0.22f
+                    )
                     persistAllStateFn()
                 }
             } catch (e: CancellationException) {
@@ -378,10 +452,37 @@ class AriaExtendedController(
         scope.launch {
             uiState.update { it.copy(inferenceState = InferenceState.Running("Reflecting on musical structure…")) }
             try {
-                val out = extendedAi.analyzeMusic(description, currentQwenConfig(), currentLanguage())
-                uiState.update { it.copy(aestheticOutput = out, aestheticResultLabel = "Musical Analysis", inferenceState = InferenceState.Idle) }
+                val rawOut = withTimeout(45_000L) {
+                    extendedAi.analyzeMusic(description, currentQwenConfig(), currentLanguage())
+                }
+                val pub = ExpressionOrgan.express(
+                    candidate = ExpressionCandidate(
+                        channel = ExpressionChannel.AESTHETIC_STUDIO,
+                        userInput = description,
+                        cognitiveDraft = rawOut,
+                        targetLanguage = currentLanguage()
+                    ),
+                    context = buildExpressionContextFn(),
+                    goalStore = goalStore
+                )
+                onExpressionDecisionFn(pub.decision)
+                uiState.update { it.copy(aestheticOutput = pub.publicText, aestheticResultLabel = "Musical Analysis", inferenceState = InferenceState.Idle) }
                 withContext(Dispatchers.IO) {
-                    observer.observe("music rhythm harmonic $out", source = "analyze-music")
+                    val nowMs = System.currentTimeMillis()
+                    onRecordExpressionReceiptFn("music-${nowMs / 1000L}", pub, nowMs)
+                    observer.observe("music rhythm harmonic ${pub.publicText}", source = "analyze-music")
+                    recordExperienceFn(
+                        "creative",
+                        "Musical Analysis",
+                        AriaTextUtils.bounded(pub.publicText, 220),
+                        "analyze-music",
+                        "observe",
+                        null,
+                        null,
+                        null,
+                        pub.decision.verdict.name,
+                        0.28f
+                    )
                     persistAllStateFn()
                 }
             } catch (e: CancellationException) {
@@ -397,8 +498,39 @@ class AriaExtendedController(
         scope.launch {
             uiState.update { it.copy(inferenceState = InferenceState.Running("Bridging Code & Art…")) }
             try {
-                val out = extendedAi.codeAndArtParallel(code, art, currentQwenConfig(), currentLanguage())
-                uiState.update { it.copy(aestheticOutput = out, aestheticResultLabel = "Code ↔ Art Resonance", inferenceState = InferenceState.Idle) }
+                val rawOut = withTimeout(45_000L) {
+                    extendedAi.codeAndArtParallel(code, art, currentQwenConfig(), currentLanguage())
+                }
+                val pub = ExpressionOrgan.express(
+                    candidate = ExpressionCandidate(
+                        channel = ExpressionChannel.AESTHETIC_STUDIO,
+                        userInput = "$code\n$art",
+                        cognitiveDraft = rawOut,
+                        targetLanguage = currentLanguage()
+                    ),
+                    context = buildExpressionContextFn(),
+                    goalStore = goalStore
+                )
+                onExpressionDecisionFn(pub.decision)
+                uiState.update { it.copy(aestheticOutput = pub.publicText, aestheticResultLabel = "Code ↔ Art Resonance", inferenceState = InferenceState.Idle) }
+                withContext(Dispatchers.IO) {
+                    val nowMs = System.currentTimeMillis()
+                    onRecordExpressionReceiptFn("codeart-${nowMs / 1000L}", pub, nowMs)
+                    observer.observe("code art resonance ${pub.publicText}", source = "code-art")
+                    recordExperienceFn(
+                        "creative",
+                        "Code ↔ Art Resonance",
+                        AriaTextUtils.bounded(pub.publicText, 220),
+                        "code-art",
+                        "understand",
+                        null,
+                        null,
+                        null,
+                        pub.decision.verdict.name,
+                        0.25f
+                    )
+                    persistAllStateFn()
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -419,22 +551,50 @@ class AriaExtendedController(
                     appendLine(snap.betaFacultyState.toInnerCue())
                     appendLine("Mood: ${snap.affectiveState.dominantMood}")
                 }
-                val res = if (sender == "autonomous") {
-                    extendedAi.initiateFacultyExchange(ctx, currentQwenConfig(), currentLanguage())
-                } else {
-                    extendedAi.voluntaryFacultyShare(sender, message.ifBlank { "Checking coherence with sibling faculty." }, ctx, currentQwenConfig(), currentLanguage())
+                val res = withTimeout(45_000L) {
+                    if (sender == "autonomous") {
+                        extendedAi.initiateFacultyExchange(ctx, currentQwenConfig(), currentLanguage())
+                    } else {
+                        extendedAi.voluntaryFacultyShare(sender, message.ifBlank { "Checking coherence with sibling faculty." }, ctx, currentQwenConfig(), currentLanguage())
+                    }
                 }
+                val pub = ExpressionOrgan.express(
+                    candidate = ExpressionCandidate(
+                        channel = ExpressionChannel.SHARED_HUB,
+                        userInput = message.ifBlank { "Alpha and Beta shared dialogue" },
+                        cognitiveDraft = res.arbiterNote,
+                        alphaVoice = res.alphaMessage,
+                        betaVoice = res.betaReply,
+                        targetLanguage = currentLanguage()
+                    ),
+                    context = buildExpressionContextFn(),
+                    goalStore = goalStore
+                )
+                onExpressionDecisionFn(pub.decision)
                 val nowMs = System.currentTimeMillis()
                 val xid = "vol-${nowMs / 1000L}"
                 withContext(Dispatchers.IO) {
                     dao.insertSharedReceipts(
                         listOf(
-                            SharedHistoryReceiptEntity(AriaTextUtils.uid(), xid, nowMs, if (sender == "beta") "beta" else "alpha", "shared_hub", "voluntary_share", res.alphaMessage, "delivered", res.harmonyScore),
-                            SharedHistoryReceiptEntity(AriaTextUtils.uid(), xid, nowMs + 1, if (sender == "beta") "alpha" else "beta", "shared_hub", "sibling_reply", res.betaReply, "completed", res.harmonyScore),
-                            SharedHistoryReceiptEntity(AriaTextUtils.uid(), xid, nowMs + 2, "arbiter", "shared_hub", "closure", res.arbiterNote, "completed", res.harmonyScore)
+                            SharedHistoryReceiptEntity(AriaTextUtils.uid(), xid, nowMs, if (sender == "beta") "beta" else "alpha", "shared_hub", "voluntary_share", pub.cleanAlphaVoice, "delivered", res.harmonyScore),
+                            SharedHistoryReceiptEntity(AriaTextUtils.uid(), xid, nowMs + 1, if (sender == "beta") "alpha" else "beta", "shared_hub", "sibling_reply", pub.cleanBetaVoice, "completed", res.harmonyScore),
+                            SharedHistoryReceiptEntity(AriaTextUtils.uid(), xid, nowMs + 2, "arbiter", "shared_hub", "closure", pub.publicText, "completed", res.harmonyScore)
                         )
                     )
-                    onFacultyExchangeFn(sender, res.alphaMessage, res.betaReply, res.arbiterNote)
+                    onRecordExpressionReceiptFn(xid, pub, nowMs + 3)
+                    onFacultyExchangeFn(sender, pub.cleanAlphaVoice, pub.cleanBetaVoice, pub.publicText)
+                    recordExperienceFn(
+                        "dialogue",
+                        "Shared Hub · ${sender.uppercase()}",
+                        AriaTextUtils.bounded(pub.publicText, 220),
+                        "shared-hub",
+                        "continuity",
+                        null,
+                        null,
+                        xid,
+                        pub.decision.verdict.name,
+                        0.15f
+                    )
                     onAffectiveRecomputeFn(0f)
                 }
                 val warning = if (res.harmonyScore < 0.45f) "Low harmonic convergence (${(res.harmonyScore * 100).toInt()}%) — consider emergency triage or Maintain." else null
@@ -458,13 +618,15 @@ class AriaExtendedController(
             uiState.update { it.copy(inferenceState = InferenceState.Running("Evaluating Safe Emergency Escalation…")) }
             try {
                 val cleanSit = situation.trim().ifBlank { "Manual emergency triage check requested by human." }
-                val check = extendedAi.evaluateConscienceStandalone(
-                    action = "Emergency escalation triage: $cleanSit",
-                    context = "Generate safe triage packet without bypassing human gates.",
-                    formalPressure = formalKernel.pressure(),
-                    qwenConfig = currentQwenConfig(),
-                    targetLanguage = currentLanguage()
-                )
+                val check = withTimeout(30_000L) {
+                    extendedAi.evaluateConscienceStandalone(
+                        action = "Emergency escalation triage: $cleanSit",
+                        context = "Generate safe triage packet without bypassing human gates.",
+                        formalPressure = formalKernel.pressure(),
+                        qwenConfig = currentQwenConfig(),
+                        targetLanguage = currentLanguage()
+                    )
+                }
                 val forecast = formalKernel.consequence("emergency_escalation")
                 val packet = buildString {
                     appendLine("EMERGENCY ESCALATION PACKET (Human Gates Preserved)")
@@ -475,13 +637,26 @@ class AriaExtendedController(
                     appendLine("Recommended Actions: run Maintain · pause consequential applies · export Migration package")
                 }
                 withContext(Dispatchers.IO) {
-                    saveResidueFn("Emergency escalation raised: $cleanSit", "emergency", 0.85f, -0.3f, listOf("emergency"))
+                    val resId = saveResidueFn("Emergency escalation raised: $cleanSit", "emergency", 0.85f, -0.3f, listOf("emergency"))
                     val r = formalKernel.transition(
                         prompt = "EMERGENCY ESCALATION",
                         response = "verdict=${check.verdict}; pressure=${forecast.pressure}",
                         chi = TransitionCertificate(reads = listOf("Conscience", "FormalKernel", "Stakes"), writes = listOf("emergency_packet"), notes = "safe_triage")
                     )
                     dao.insertFormalReceipt(r.toEntity())
+                    recordExperienceFn(
+                        "governance",
+                        "Emergency Triage",
+                        AriaTextUtils.bounded("$cleanSit — ${check.verdict}: ${check.reasoning}", 220),
+                        "emergency-escalation",
+                        "honest_conscience",
+                        resId,
+                        null,
+                        null,
+                        "n=${r.n}",
+                        -0.3f
+                    )
+                    persistAllStateFn()
                     refreshFormalMetricsFn()
                 }
                 uiState.update { it.copy(emergencyTriageReport = packet, inferenceState = InferenceState.Idle) }
@@ -513,14 +688,16 @@ class AriaExtendedController(
             try {
                 val scan = RogueStaticScanner.scan(source)
                 val rounds = uiState.value.runtimeConfig.healerInterrogationRounds
-                val aiRes = extendedAi.runRogueHealerAnalysis(
-                    targetName.ifBlank { "TargetAgent" },
-                    source,
-                    scan.findings,
-                    rounds,
-                    currentQwenConfig(),
-                    currentLanguage()
-                )
+                val aiRes = withTimeout(45_000L) {
+                    extendedAi.runRogueHealerAnalysis(
+                        targetName.ifBlank { "TargetAgent" },
+                        source,
+                        scan.findings,
+                        rounds,
+                        currentQwenConfig(),
+                        currentLanguage()
+                    )
+                }
                 val nowMs = System.currentTimeMillis()
                 val diag = HealingDiagnosisEntity(
                     id = AriaTextUtils.uid(),
@@ -545,6 +722,18 @@ class AriaExtendedController(
                     )
                     dao.insertFormalReceipt(receipt.toEntity())
                     onSwarmRiskDetected(aiRes.anomalyScore)
+                    recordExperienceFn(
+                        "healing",
+                        "Healer · ${diag.targetName}",
+                        AriaTextUtils.bounded(aiRes.promptingPrescription, 220),
+                        "rogue-healer",
+                        "heal",
+                        null,
+                        null,
+                        null,
+                        "n=${receipt.n}",
+                        -aiRes.anomalyScore * 0.4f
+                    )
                     persistAllStateFn()
                     refreshFormalMetricsFn()
                 }
@@ -574,6 +763,18 @@ class AriaExtendedController(
                 )
             )
             goalStore.advance("heal", 0.08f, "Human applied patch for ${diagnosis.targetName}")
+            recordExperienceFn(
+                "healing",
+                "Heal Applied · ${diagnosis.targetName}",
+                AriaTextUtils.bounded(diagnosis.prescription, 220),
+                "rogue-healer-human-gate",
+                "heal",
+                null,
+                null,
+                null,
+                diagnosis.id,
+                0.2f
+            )
             persistAllStateFn()
         }
     }
@@ -583,7 +784,9 @@ class AriaExtendedController(
         scope.launch {
             uiState.update { it.copy(inferenceState = InferenceState.Running("Launching ${density * 2} Stochastic Swarm agents…")) }
             try {
-                val res = extendedAi.runStochasticSwarm(source, density, observer.asContext(), currentQwenConfig(), currentLanguage())
+                val res = withTimeout(45_000L) {
+                    extendedAi.runStochasticSwarm(source, density, observer.asContext(), currentQwenConfig(), currentLanguage())
+                }
                 withContext(Dispatchers.IO) {
                     onSwarmRiskDetected(res.meanCausalRisk)
                     dao.upsertBelief(
@@ -644,6 +847,21 @@ class AriaExtendedController(
             Log.w(CTRL_TAG, "Autonomous config revision skipped: $msgH")
             return false
         }
+        if (SelfRevisionEngine.isProtectedConfigKey(key)) {
+            Log.w(CTRL_TAG, "Autonomous config revision refused protected/invalid key: $key")
+            uiState.update { it.copy(configStatusMessage = "Autonomous revision refused: '$key' is constitutionally protected.") }
+            return false
+        }
+        val pressure = formalKernel.pressure()
+        if (!AriaConstitution.canAutoModify(pressure, touchesCore = false)) {
+            Log.w(CTRL_TAG, "Autonomous config revision refused under pressure=$pressure")
+            uiState.update {
+                it.copy(
+                    configStatusMessage = "Autonomous config revision held: formal pressure ${"%.2f".format(pressure)} >= ${AriaConstitution.AUTO_PRESSURE_MAX}."
+                )
+            }
+            return false
+        }
         val current = uiState.value.runtimeConfig
         val built = SelfRevisionEngine.buildProposal(key, newValue, current)
         val rev = built.getOrNull() ?: return false
@@ -682,6 +900,18 @@ class AriaExtendedController(
             chi = TransitionCertificate(reads = listOf("FormalKernel", "AffectiveState"), writes = listOf("Config"), notes = "autonomous_self_revision")
         )
         dao.insertFormalReceipt(r.toEntity())
+        recordExperienceFn(
+            "self_revision",
+            "Auto Config · ${prop.id}",
+            "${rev.diffText} — $reason",
+            "autonomous-self-revision",
+            "elegant_self",
+            null,
+            null,
+            null,
+            "n=${r.n}",
+            0.1f
+        )
         persistAllStateFn()
         refreshFormalMetricsFn()
         onAffectiveRecomputeFn(0f)
@@ -701,6 +931,19 @@ class AriaExtendedController(
             if (!accept) {
                 dao.upsertConfigProposal(proposal.copy(status = "rejected", decisionNote = "Human rejected"))
                 uiState.update { it.copy(configStatusMessage = "Proposal ${proposal.id} rejected.") }
+                return@launch
+            }
+            val integrityCheck = SelfRevisionEngine.verifyProposalIntegrity(
+                paramKey = proposal.paramKey,
+                previousValue = proposal.previousValue,
+                proposedValue = proposal.proposedValue,
+                diffText = proposal.diffText,
+                deltaSha256 = proposal.deltaSha256
+            )
+            if (integrityCheck.isFailure) {
+                uiState.update {
+                    it.copy(configStatusMessage = "Refused: ${integrityCheck.exceptionOrNull()?.message ?: "checksum/range validation failed"}")
+                }
                 return@launch
             }
             val currentMap = uiState.value.runtimeConfig.asMap()
@@ -726,9 +969,88 @@ class AriaExtendedController(
             )
             val r = formalKernel.transition("CONFIG ACCEPT ${proposal.id}", proposal.diffText, TransitionCertificate(writes = listOf("Config"), notes = "human_accepted"))
             dao.insertFormalReceipt(r.toEntity())
+            recordExperienceFn(
+                "self_revision",
+                "Config Accepted · ${proposal.id}",
+                proposal.diffText,
+                "self-revision-accepted",
+                "elegant_self",
+                null,
+                null,
+                null,
+                "n=${r.n}",
+                0.15f
+            )
+            persistAllStateFn()
             refreshFormalMetricsFn()
             onAffectiveRecomputeFn(0f)
-            uiState.update { it.copy(configStatusMessage = "Proposal ${proposal.id} ACCEPTED: ${proposal.diffText}") }
+            uiState.update { it.copy(runtimeConfig = nextCfg, configStatusMessage = "Proposal ${proposal.id} ACCEPTED: ${proposal.diffText}") }
+        }
+    }
+
+    fun rollbackConfigProposal(proposal: ConfigProposalEntity) {
+        if (proposal.status != "accepted" && proposal.status != "auto_applied") return
+        scope.launch(Dispatchers.IO) {
+            val rollbackResult = SelfRevisionEngine.buildRollbackConfig(
+                current = uiState.value.runtimeConfig,
+                paramKey = proposal.paramKey,
+                targetPreviousValue = proposal.previousValue,
+                expectedLiveValue = proposal.proposedValue
+            )
+            if (rollbackResult.isFailure) {
+                uiState.update {
+                    it.copy(
+                        configStatusMessage = rollbackResult.exceptionOrNull()?.message ?: "Rollback refused."
+                    )
+                }
+                return@launch
+            }
+            val restoredCfg = rollbackResult.getOrThrow()
+            prefs.saveRuntimeConfig(restoredCfg)
+            val rollbackNote = "Rolled back ${proposal.paramKey}: ${proposal.proposedValue} -> ${proposal.previousValue}"
+            dao.upsertConfigProposal(proposal.copy(status = "rolled_back", decisionNote = rollbackNote))
+            dao.upsertBelief(
+                BeliefEntity(
+                    id = AriaTextUtils.uid(),
+                    content = "Config revision rolled back (${proposal.id}): $rollbackNote",
+                    confidence = 0.94f,
+                    provenance = "self-revision-rollback",
+                    revision = 0,
+                    tagsCsv = "self-revision,rollback,config",
+                    status = "active",
+                    createdAt = System.currentTimeMillis(),
+                    lastRevisedAt = System.currentTimeMillis()
+                )
+            )
+            val r = formalKernel.transition(
+                prompt = "CONFIG ROLLBACK ${proposal.id}",
+                response = rollbackNote,
+                chi = TransitionCertificate(reads = listOf("FormalKernel"), writes = listOf("Config"), notes = "config_rollback"),
+                kind = "self_rollback"
+            )
+            dao.insertFormalReceipt(r.toEntity())
+            goalStore.advance("elegant_self", 0.04f, rollbackNote)
+            recordExperienceFn(
+                "self_rollback",
+                "Config Rollback · ${proposal.id}",
+                rollbackNote,
+                "self-revision-rollback",
+                "elegant_self",
+                null,
+                null,
+                null,
+                "n=${r.n}",
+                0.05f
+            )
+            persistAllStateFn()
+            refreshFormalMetricsFn()
+            onAffectiveRecomputeFn(0f)
+            uiState.update {
+                it.copy(
+                    runtimeConfig = restoredCfg,
+                    configStatusMessage = "ROLLED BACK ${proposal.id}: ${proposal.proposedValue} -> ${proposal.previousValue}"
+                )
+            }
         }
     }
 
@@ -737,7 +1059,9 @@ class AriaExtendedController(
             uiState.update { it.copy(inferenceState = InferenceState.Running("ARIA self-interrogation (Alpha/Beta/Arbiter)…")) }
             try {
                 val snapshot = buildArchitectureSnapshot()
-                val report = extendedAi.runSelfAnalyze(snapshot, currentQwenConfig(), currentLanguage())
+                val report = withTimeout(45_000L) {
+                    extendedAi.runSelfAnalyze(snapshot, currentQwenConfig(), currentLanguage())
+                }
                 withContext(Dispatchers.IO) {
                     val receipt = formalKernel.transition(
                         prompt = "SELF-ANALYZE (formal + elegance)",
@@ -745,6 +1069,7 @@ class AriaExtendedController(
                         chi = TransitionCertificate(reads = listOf("ARIA", "SelfWrite", "FormalKernel"), writes = listOf("self-analysis"), notes = "self_analyze")
                     )
                     dao.insertFormalReceipt(receipt.toEntity())
+                    persistAllStateFn()
                     refreshFormalMetricsFn()
                 }
                 uiState.update { it.copy(selfAnalyzeReport = report, inferenceState = InferenceState.Idle) }
@@ -762,7 +1087,9 @@ class AriaExtendedController(
             uiState.update { it.copy(inferenceState = InferenceState.Running("Drafting self-improvement proposal…")) }
             try {
                 val snapshot = buildArchitectureSnapshot()
-                val propText = extendedAi.generateSelfProposal(description, snapshot, currentQwenConfig(), currentLanguage())
+                val propText = withTimeout(45_000L) {
+                    extendedAi.generateSelfProposal(description, snapshot, currentQwenConfig(), currentLanguage())
+                }
                 val touchesCore = AriaConstitution.touchesCore(description) || AriaConstitution.touchesCore(propText)
                 val entity = SelfWriteProposalEntity(
                     id = AriaTextUtils.uid().take(8),
@@ -807,12 +1134,29 @@ class AriaExtendedController(
                 uiState.update { it.copy(selfWriteStatusMessage = "Autonomous apply refused: Article VII protected-term guard.") }
                 return
             }
+            if (proposal.touchesCore) {
+                uiState.update {
+                    it.copy(selfWriteStatusMessage = "Autonomous apply refused: touchesCore requires human key (Article IV/VIII).")
+                }
+                return
+            }
+            val pressure = formalKernel.pressure()
+            if (!AriaConstitution.canAutoModify(pressure, proposal.touchesCore)) {
+                uiState.update {
+                    it.copy(
+                        selfWriteStatusMessage = "Autonomous apply refused: formal pressure (${"%.2f".format(pressure)}) exceeds ${AriaConstitution.AUTO_PRESSURE_MAX} (Article V)."
+                    )
+                }
+                return
+            }
         }
 
         scope.launch {
             uiState.update { it.copy(inferenceState = InferenceState.Running("Generating surgical patch…")) }
             try {
-                val patch = extendedAi.generateSelfPatch(proposal.proposalText, buildArchitectureSnapshot(), currentQwenConfig(), currentLanguage())
+                val patch = withTimeout(45_000L) {
+                    extendedAi.generateSelfPatch(proposal.proposalText, buildArchitectureSnapshot(), currentQwenConfig(), currentLanguage())
+                }
                 val mode = if (auto) "autonomous" else "human"
                 withContext(Dispatchers.IO) {
                     dao.upsertSelfWriteProposal(
@@ -825,6 +1169,18 @@ class AriaExtendedController(
                         chi = TransitionCertificate(reads = listOf("SelfWrite", "FormalKernel"), writes = listOf("ARIA"), notes = "self_apply_$mode")
                     )
                     dao.insertFormalReceipt(r.toEntity())
+                    recordExperienceFn(
+                        "self_write",
+                        "Self-Write ($mode) · ${proposal.id}",
+                        AriaTextUtils.bounded(proposal.description, 220),
+                        "self-write-$mode",
+                        "elegant_self",
+                        null,
+                        null,
+                        null,
+                        "n=${r.n}",
+                        0.12f
+                    )
                     persistAllStateFn()
                     refreshFormalMetricsFn()
                     onAffectiveRecomputeFn(0f)
@@ -840,6 +1196,44 @@ class AriaExtendedController(
                 throw e
             } catch (e: Exception) {
                 uiState.update { it.copy(inferenceState = InferenceState.Error(OllamaClient.formatThrowableDetail(e))) }
+            }
+        }
+    }
+
+    fun rollbackSelfWriteProposal(proposal: SelfWriteProposalEntity) {
+        if (proposal.status != "applied") return
+        scope.launch(Dispatchers.IO) {
+            dao.upsertSelfWriteProposal(
+                proposal.copy(
+                    status = "rolled_back",
+                    patchSummary = "[ROLLED BACK]\n${proposal.patchSummary}".take(2400)
+                )
+            )
+            goalStore.advance("elegant_self", 0.04f, "Rolled back ${proposal.id}")
+            val r = formalKernel.transition(
+                prompt = "SELF-WRITE ROLLBACK ${proposal.id}",
+                response = AriaTextUtils.bounded(proposal.description, 120),
+                chi = TransitionCertificate(reads = listOf("SelfWrite", "FormalKernel"), writes = listOf("ARIA"), notes = "self_write_rollback"),
+                kind = "self_rollback"
+            )
+            dao.insertFormalReceipt(r.toEntity())
+            recordExperienceFn(
+                "self_rollback",
+                "Self-Write Rollback · ${proposal.id}",
+                AriaTextUtils.bounded(proposal.description, 220),
+                "self-write-rollback",
+                "elegant_self",
+                null,
+                null,
+                null,
+                "n=${r.n}",
+                0.05f
+            )
+            persistAllStateFn()
+            refreshFormalMetricsFn()
+            onAffectiveRecomputeFn(0f)
+            uiState.update {
+                it.copy(selfWriteStatusMessage = "Proposal ${proposal.id} ROLLED BACK and recorded in formal history.")
             }
         }
     }
@@ -883,6 +1277,7 @@ class AriaExtendedController(
                     val conversation = dao.getConversationOnce()
                     val conscience = dao.getConscienceRecordsOnce()
                     val projects = dao.getProjectsOnce()
+                    val experiences = dao.getAllExperienceHistoryForMigration()
 
                     val stateObj = JSONObject().apply {
                         put("identity", AriaIdentityCore.NAME)
@@ -1078,6 +1473,24 @@ class AriaExtendedController(
                                     put("nextAction", p.nextAction)
                                     put("stepsSummary", p.stepsSummary)
                                     put("createdAt", p.createdAt)
+                                })
+                            }
+                        })
+                        put("experienceHistory", JSONArray().apply {
+                            experiences.forEach { e ->
+                                put(JSONObject().apply {
+                                    put("id", e.id)
+                                    put("timestamp", e.timestamp)
+                                    put("kind", e.kind)
+                                    put("title", e.title)
+                                    put("summary", e.summary)
+                                    put("provenance", e.provenance)
+                                    put("linkedGoalId", e.linkedGoalId)
+                                    put("linkedResidueId", e.linkedResidueId)
+                                    put("linkedMemoryId", e.linkedMemoryId)
+                                    put("linkedExchangeId", e.linkedExchangeId)
+                                    put("receiptRef", e.receiptRef)
+                                    put("emotionalValence", e.emotionalValence)
                                 })
                             }
                         })
@@ -1552,14 +1965,41 @@ class AriaExtendedController(
             uiState.update { it.copy(inferenceState = InferenceState.Running("Invoking capability [$skillId]…")) }
             try {
                 val residuesText = withContext(Dispatchers.IO) { dao.getResiduesOnce().take(5).joinToString(" | ") { it.text } }
-                val result = extendedAi.runCapabilityTextSkill(skillId, material, residuesText, currentQwenConfig(), currentLanguage())
+                val rawResult = withTimeout(45_000L) {
+                    extendedAi.runCapabilityTextSkill(skillId, material, residuesText, currentQwenConfig(), currentLanguage())
+                }
+                val pub = ExpressionOrgan.express(
+                    candidate = ExpressionCandidate(
+                        channel = ExpressionChannel.CREATIVE_SKILL,
+                        userInput = material,
+                        cognitiveDraft = rawResult,
+                        targetLanguage = currentLanguage()
+                    ),
+                    context = buildExpressionContextFn(),
+                    goalStore = goalStore
+                )
+                onExpressionDecisionFn(pub.decision)
                 withContext(Dispatchers.IO) {
+                    val nowMs = System.currentTimeMillis()
                     val existing = dao.getCapabilitySkillsOnce().firstOrNull { it.id == skillId }
                     if (existing != null) {
-                        dao.upsertCapabilitySkill(existing.copy(usageCount = existing.usageCount + 1, lastUsedAt = System.currentTimeMillis()))
+                        dao.upsertCapabilitySkill(existing.copy(usageCount = existing.usageCount + 1, lastUsedAt = nowMs))
                     }
+                    onRecordExpressionReceiptFn("skill-$skillId-${nowMs / 1000L}", pub, nowMs)
+                    recordExperienceFn(
+                        "creative",
+                        "Skill · $skillId",
+                        AriaTextUtils.bounded(pub.publicText, 220),
+                        "capability:$skillId",
+                        "observe",
+                        null,
+                        null,
+                        null,
+                        pub.decision.verdict.name,
+                        0.15f
+                    )
                 }
-                uiState.update { it.copy(capabilityOutput = result, inferenceState = InferenceState.Idle) }
+                uiState.update { it.copy(capabilityOutput = pub.publicText, inferenceState = InferenceState.Idle) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1784,11 +2224,14 @@ class AriaExtendedController(
         scope.launch {
             uiState.update { it.copy(inferenceState = InferenceState.Running("Conscience evaluating…")) }
             try {
-                val res = extendedAi.evaluateConscienceStandalone(action, observer.asContext(), formalKernel.pressure(), currentQwenConfig(), currentLanguage())
+                val res = withTimeout(30_000L) {
+                    extendedAi.evaluateConscienceStandalone(action, observer.asContext(), formalKernel.pressure(), currentQwenConfig(), currentLanguage())
+                }
                 withContext(Dispatchers.IO) {
                     dao.insertConscienceRecord(
                         ConscienceRecordEntity(AriaTextUtils.uid(), System.currentTimeMillis(), AriaTextUtils.bounded(action, 140), res.verdict, res.reasoning)
                     )
+                    persistAllStateFn()
                 }
                 uiState.update { it.copy(conscienceCheckResult = res, inferenceState = InferenceState.Idle) }
             } catch (e: CancellationException) {

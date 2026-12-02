@@ -98,7 +98,10 @@ fun SelfConfigTab(
     onSaveWebSettings: (Boolean, Int, Boolean, Boolean, Int, String) -> Unit = { _, _, _, _, _, _ -> },
     onExploreWebNow: (String?) -> Unit = {},
     onOpenSalon: () -> Unit = {},
-    onOpenInstallDiagnostics: () -> Unit = {}
+    onOpenInstallDiagnostics: () -> Unit = {},
+    onRollbackConfig: (ConfigProposalEntity) -> Unit = {},
+    onRollbackSelfWrite: (SelfWriteProposalEntity) -> Unit = {},
+    onRecoverOnboardCpuSafe: () -> Unit = {}
 ) {
     val cfgMap = uiState.runtimeConfig.asMap()
     var selectedKey by remember { mutableStateOf("book_chunk") }
@@ -191,6 +194,33 @@ fun SelfConfigTab(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = BetaAmber,
                                 modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                        modifier = Modifier.fillMaxWidth().testTag("onboard_readiness_checklist")
+                    ) {
+                        FlowRow(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = "Storage: ${if (onboard.availableStorageMb > 0L) "${onboard.availableStorageMb} MB free" else "Checking…"}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (onboard.availableStorageMb in 1L..599L) ConscienceCoral else AlphaCyan
+                            )
+                            Text(
+                                text = "Model: ${if (onboard.installedModels.isNotEmpty()) "${onboard.installedModels.size} installed" else "Missing"}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (onboard.installedModels.isNotEmpty()) ArbiterEmerald else BetaAmber
+                            )
+                            Text(
+                                text = "Runtime: ${if (onboard.ready) onboard.activeBackend else if (onboard.loading) "Loading…" else "Standby"}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (onboard.ready) ArbiterEmerald else MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
@@ -339,7 +369,7 @@ fun SelfConfigTab(
                         color = MaterialTheme.colorScheme.surfaceVariant,
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(
                                 text = onboard.statusMessage,
                                 style = MaterialTheme.typography.bodySmall,
@@ -351,6 +381,34 @@ fun SelfConfigTab(
                                     style = MaterialTheme.typography.labelSmall,
                                     color = ConscienceCoral
                                 )
+                            }
+                            if (onboard.errorMessage != null || onboard.canRecoverCpuSafe || (!onboard.ready && onboard.installedModels.isNotEmpty())) {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    OutlinedButton(
+                                        onClick = onRecoverOnboardCpuSafe,
+                                        enabled = !onboard.loading && !onboard.downloading,
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("recover_onboard_cpu_button")
+                                    ) {
+                                        Icon(Icons.Rounded.Refresh, contentDescription = "Recover onboard CPU-safe runtime")
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Recover CPU Safe")
+                                    }
+                                    OutlinedButton(
+                                        onClick = onAutoDetectLocal,
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("recover_lan_detect_button")
+                                    ) {
+                                        Icon(Icons.Rounded.Search, contentDescription = "Auto-detect LAN runtime")
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Auto-Detect LAN")
+                                    }
+                                }
                             }
                         }
                     }
@@ -599,6 +657,15 @@ fun SelfConfigTab(
                                 Text("Reject")
                             }
                         }
+                    } else if (prop.status == "accepted" || prop.status == "auto_applied") {
+                        OutlinedButton(
+                            onClick = { onRollbackConfig(prop) },
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("rollback_config_${prop.id}")
+                        ) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = "Rollback config revision ${prop.id}")
+                            Spacer(Modifier.width(4.dp))
+                            Text("Rollback (${prop.previousValue})")
+                        }
                     }
                 }
             }
@@ -681,9 +748,21 @@ fun SelfConfigTab(
                                 modifier = Modifier.heightIn(min = 48.dp).testTag("auto_self_apply_${sw.id}")
                             ) { Text("Auto-Apply (Guarded)") }
                         }
-                    } else if (sw.patchSummary.isNotBlank()) {
-                        Surface(shape = RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
-                            Text(sw.patchSummary, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(8.dp))
+                    } else {
+                        if (sw.status == "applied") {
+                            OutlinedButton(
+                                onClick = { onRollbackSelfWrite(sw) },
+                                modifier = Modifier.heightIn(min = 48.dp).testTag("rollback_self_write_${sw.id}")
+                            ) {
+                                Icon(Icons.Rounded.Refresh, contentDescription = "Rollback self-write ${sw.id}")
+                                Spacer(Modifier.width(4.dp))
+                                Text("Rollback")
+                            }
+                        }
+                        if (sw.patchSummary.isNotBlank()) {
+                            Surface(shape = RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
+                                Text(sw.patchSummary, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(8.dp))
+                            }
                         }
                     }
                 }

@@ -25,14 +25,29 @@
     native <methods>;
 }
 -keep class com.example.data.** { *; }
+-keep class com.example.aria.** { *; }
+-keep class com.example.ai.** { *; }
+-keep class com.example.web.** { *; }
+-keep class com.example.diag.** { *; }
 -keep class * extends androidx.room.RoomDatabase
--keep @androidx.room.Entity class *
+-keep @androidx.room.Entity class * { *; }
+-keep @androidx.room.Dao interface * { *; }
+-keepclassmembers class * {
+    @androidx.room.* <methods>;
+}
+-keep class androidx.datastore.preferences.** { *; }
+-keep class androidx.camera.** { *; }
+-keep class androidx.work.** { *; }
 -keep class com.google.mlkit.** { *; }
+-keep class kotlinx.coroutines.** { *; }
+-keepclassmembers class kotlinx.coroutines.** {
+    volatile <fields>;
+}
+-keepattributes Signature,InnerClasses,EnclosingMethod,RuntimeVisibleAnnotations
 -dontwarn com.google.mlkit.**
 -dontwarn com.google.errorprone.annotations.**
 -dontwarn javax.annotation.**
 -dontwarn okhttp3.**
 -dontwarn okio.**
 -dontwarn org.jsoup.**
--keep class androidx.work.** { *; }
-
+-dontwarn com.sun.net.httpserver.**

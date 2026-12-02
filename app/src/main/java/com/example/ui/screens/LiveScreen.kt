@@ -125,6 +125,7 @@ fun LiveScreen(
     onJoinThoughtFromDiscovery: (WebDiscoveryEntity) -> Unit = {},
     onDismissWebBriefing: () -> Unit = {},
     onDismissError: () -> Unit,
+    onRecoverAiBackend: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var promptText by remember { mutableStateOf("") }
@@ -422,7 +423,9 @@ fun LiveScreen(
                     inferenceState = uiState.inferenceState,
                     onDismissError = onDismissError,
                     errorActionLabel = "Open AI Config",
-                    onErrorAction = onOpenAiSetup
+                    onErrorAction = onOpenAiSetup,
+                    secondaryActionLabel = "Recover Runtime",
+                    onSecondaryAction = onRecoverAiBackend
                 )
 
                 val pendingRemCount = uiState.webRevisitReminders.count {

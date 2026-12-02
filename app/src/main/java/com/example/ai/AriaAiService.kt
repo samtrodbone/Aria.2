@@ -1552,16 +1552,16 @@ class AriaAiService(
         val cleanRaw = OllamaClient.stripThinkingTags(raw)
         val json = OllamaClient.parseJsonSafe(cleanRaw)
         return if (json != null) {
-            val insightRaw = json.optString("insight", "NONE").trim()
+            val insightRaw = FacultyCortexEngine.sanitizeOutputText(json.optString("insight", "NONE").trim())
             val insight = if (insightRaw.equals("NONE", ignoreCase = true) || insightRaw.length < 6) null else insightRaw
             DreamResult(
-                dreamText = json.optString("dreamText", ""),
+                dreamText = FacultyCortexEngine.sanitizeOutputText(json.optString("dreamText", "")),
                 insight = insight,
                 backendUsed = usedBackend
             )
         } else {
             DreamResult(
-                dreamText = cleanRaw,
+                dreamText = FacultyCortexEngine.sanitizeOutputText(cleanRaw),
                 insight = null,
                 backendUsed = usedBackend
             )
@@ -1602,7 +1602,8 @@ class AriaAiService(
                 temperature = 0.75f
             ) to baseBackend
         }
-        return AestheticResult(text = text, backendUsed = usedBackend)
+        val cleanText = FacultyCortexEngine.sanitizeOutputText(OllamaClient.stripThinkingTags(text))
+        return AestheticResult(text = cleanText, backendUsed = usedBackend)
     }
 
     companion object {

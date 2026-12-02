@@ -356,3 +356,18 @@ data class WebRevisitReminderEntity(
     val createdAt: Long
 )
 
+@Entity(tableName = "experience_history")
+data class ExperienceRecordEntity(
+    @PrimaryKey val id: String,
+    val timestamp: Long,
+    val kind: String,
+    val title: String,
+    val summary: String,
+    val provenance: String,
+    val linkedGoalId: String? = null,
+    val linkedResidueId: String? = null,
+    val linkedMemoryId: String? = null,
+    val linkedExchangeId: String? = null,
+    val receiptRef: String? = null,
+    val emotionalValence: Float = 0f
+)

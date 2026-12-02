@@ -48,6 +48,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import com.example.aria.ExpressionGateVerdict
 import com.example.data.TraitStateEntity
 import com.example.ui.AriaUiState
 import com.example.ui.components.MetricBarRow
@@ -135,6 +136,66 @@ fun MemoryScreen(
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                    }
+                }
+            }
+
+            // Sovereign ExpressionGate Status Card
+            item {
+                val decision = uiState.lastExpressionDecision
+                val verdictColor = when (decision?.verdict) {
+                    ExpressionGateVerdict.ALLOW -> ArbiterEmerald
+                    ExpressionGateVerdict.BOUNDED_REVISION -> AlphaCyan
+                    ExpressionGateVerdict.ORGAN_SYNTHESIS -> BetaAmber
+                    ExpressionGateVerdict.VETO -> ConscienceCoral
+                    null -> MaterialTheme.colorScheme.onSurfaceVariant
+                }
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, verdictColor.copy(alpha = 0.55f)),
+                    modifier = Modifier.fillMaxWidth().testTag("expression_gate_status_card")
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Sovereign ExpressionGate",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = verdictColor
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = verdictColor.copy(alpha = 0.16f)
+                            ) {
+                                Text(
+                                    text = decision?.verdict?.name ?: "STANDBY",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = verdictColor,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                        if (decision != null) {
+                            Text(
+                                text = "Channel: ${decision.channel.label} · Alignment ${(decision.alignmentScore * 100).toInt()}% · POV ${decision.povMode.name}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = AlphaCyan
+                            )
+                            Text(
+                                text = decision.reasons.joinToString(" • ").ifBlank { "All invariants passed." },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        } else {
+                            Text(
+                                text = "All public text, voice, vision, dreams, and studio outputs pass through ExpressionOrgan + ExpressionGate before reaching UI, TTS, or memory.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                 }
             }
@@ -461,6 +522,103 @@ fun MemoryScreen(
                             )
                         }
                         Text(res.text, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+
+            // Provenance-Bearing Experience History
+            item {
+                Text(
+                    text = "Provenance Experience History (${uiState.experienceHistory.size})",
+                    style = MaterialTheme.typography.titleLarge,
+                    modifier = Modifier.testTag("experience_history_header")
+                )
+            }
+            if (uiState.experienceHistory.isEmpty()) {
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, GlassBorder),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "No experience lineage records yet. Autonomous exploration, creative synthesis, triage, and self-revisions will appear here with linked goal, residue, memory, and receipt provenance.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(12.dp)
+                        )
+                    }
+                }
+            } else {
+                items(uiState.experienceHistory.take(20), key = { it.id }) { exp ->
+                    val kindColor = when {
+                        exp.kind.contains("ROLLBACK", ignoreCase = true) ||
+                            exp.kind.contains("EMERGENCY", ignoreCase = true) -> ConscienceCoral
+                        exp.kind.contains("SELF", ignoreCase = true) ||
+                            exp.kind.contains("CONFIG", ignoreCase = true) -> BetaAmber
+                        exp.kind.contains("WEB", ignoreCase = true) ||
+                            exp.kind.contains("BOOK", ignoreCase = true) -> AlphaCyan
+                        else -> ArbiterEmerald
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, kindColor.copy(alpha = 0.45f)),
+                        modifier = Modifier.fillMaxWidth().testTag("experience_card_${exp.id}")
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "${exp.kind} · ${exp.provenance}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = kindColor,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    text = "val=${"%.2f".format(exp.emotionalValence)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (exp.emotionalValence >= 0f) ArbiterEmerald else ConscienceCoral
+                                )
+                            }
+                            Text(exp.title, style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                text = exp.summary,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            val links = buildList {
+                                exp.linkedGoalId?.let { add("Goal:$it") }
+                                exp.linkedResidueId?.let { add("Residue:${it.take(8)}") }
+                                exp.linkedMemoryId?.let { add("Mem:${it.take(8)}") }
+                                exp.linkedExchangeId?.let { add("Ex:${it.take(8)}") }
+                                exp.receiptRef?.let { add("Receipt:$it") }
+                            }
+                            if (links.isNotEmpty()) {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    links.forEach { badge ->
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = kindColor.copy(alpha = 0.14f)
+                                        ) {
+                                            Text(
+                                                text = badge,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = kindColor,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }

@@ -15,6 +15,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -271,13 +273,16 @@ fun LanguageSelectorPill(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun InferenceStatusBanner(
     inferenceState: InferenceState,
     onDismissError: () -> Unit,
     modifier: Modifier = Modifier,
     errorActionLabel: String? = null,
-    onErrorAction: (() -> Unit)? = null
+    onErrorAction: (() -> Unit)? = null,
+    secondaryActionLabel: String? = null,
+    onSecondaryAction: (() -> Unit)? = null
 ) {
     AnimatedVisibility(visible = inferenceState !is InferenceState.Idle, modifier = modifier) {
         when (inferenceState) {
@@ -347,23 +352,52 @@ fun InferenceStatusBanner(
                                 )
                             }
                         }
-                        if (showAction) {
-                            val actionLabel = errorActionLabel.orEmpty()
-                            androidx.compose.material3.OutlinedButton(
-                                onClick = {
-                                    onDismissError()
-                                    onErrorAction.invoke()
-                                },
-                                colors = ButtonDefaults.outlinedButtonColors(
-                                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.9f),
-                                    contentColor = AlphaCyan
-                                ),
-                                border = BorderStroke(1.dp, AlphaCyan.copy(alpha = 0.65f)),
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .testTag("error_banner_action_button")
+                        val showSecondary = !secondaryActionLabel.isNullOrBlank() &&
+                            onSecondaryAction != null &&
+                            shouldOfferAiSetupAction(inferenceState.message)
+                        if (showAction || showSecondary) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Text(actionLabel)
+                                if (showAction) {
+                                    val actionLabel = errorActionLabel.orEmpty()
+                                    androidx.compose.material3.OutlinedButton(
+                                        onClick = {
+                                            onDismissError()
+                                            onErrorAction?.invoke()
+                                        },
+                                        colors = ButtonDefaults.outlinedButtonColors(
+                                            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.9f),
+                                            contentColor = AlphaCyan
+                                        ),
+                                        border = BorderStroke(1.dp, AlphaCyan.copy(alpha = 0.65f)),
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("error_banner_action_button")
+                                    ) {
+                                        Text(actionLabel)
+                                    }
+                                }
+                                if (showSecondary) {
+                                    val secLabel = secondaryActionLabel.orEmpty()
+                                    androidx.compose.material3.OutlinedButton(
+                                        onClick = {
+                                            onDismissError()
+                                            onSecondaryAction?.invoke()
+                                        },
+                                        colors = ButtonDefaults.outlinedButtonColors(
+                                            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.9f),
+                                            contentColor = BetaAmber
+                                        ),
+                                        border = BorderStroke(1.dp, BetaAmber.copy(alpha = 0.65f)),
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("error_banner_secondary_action_button")
+                                    ) {
+                                        Text(secLabel)
+                                    }
+                                }
                             }
                         }
                     }

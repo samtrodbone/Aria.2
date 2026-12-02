@@ -119,6 +119,9 @@ object AriaConstitution {
         val low = text.lowercase()
         return CORE_MARKERS.any { it.lowercase() in low }
     }
+
+    fun canAutoModify(pressure: Float, touchesCore: Boolean): Boolean =
+        !touchesCore && pressure < AUTO_PRESSURE_MAX
 }
 
 object AriaTextUtils {

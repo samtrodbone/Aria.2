@@ -193,6 +193,20 @@ object SelfRevisionEngine {
 
     val REVISABLE_KEYS = INT_RANGES.keys + FLOAT_RANGES.keys
 
+    val PROTECTED_CONFIG_KEYS = setOf(
+        "conscience_system",
+        "constitution",
+        "formal_kernel",
+        "core_identity",
+        "human_gates",
+        "auto_pressure_max"
+    )
+
+    fun isProtectedConfigKey(key: String): Boolean {
+        val k = key.trim().lowercase()
+        return k in PROTECTED_CONFIG_KEYS || k !in REVISABLE_KEYS
+    }
+
     data class ValidatedRevision(
         val key: String,
         val previousValue: String,
@@ -203,30 +217,19 @@ object SelfRevisionEngine {
 
     fun buildProposal(key: String, rawValue: String, current: RuntimeConfigSnapshot): Result<ValidatedRevision> {
         val k = key.trim().lowercase()
+        if (k.isBlank()) {
+            return Result.failure(IllegalArgumentException("Parameter key cannot be blank."))
+        }
+        if (k in PROTECTED_CONFIG_KEYS) {
+            return Result.failure(IllegalArgumentException("'$k' is constitutionally protected and cannot be modified via runtime config."))
+        }
         if (k !in REVISABLE_KEYS) {
             return Result.failure(IllegalArgumentException("'$k' is not revisable. Allowed: ${REVISABLE_KEYS.sorted().joinToString(", ")}"))
         }
         val currentMap = current.asMap()
         val prev = currentMap[k] ?: ""
-        val cleanVal: String = when {
-            k in INT_RANGES -> {
-                val parsed = rawValue.trim().toIntOrNull()
-                    ?: return Result.failure(IllegalArgumentException("$k requires an integer value."))
-                val range = INT_RANGES.getValue(k)
-                if (parsed !in range) {
-                    return Result.failure(IllegalArgumentException("$k must be within ${range.first}..${range.last}"))
-                }
-                parsed.toString()
-            }
-            else -> {
-                val parsed = rawValue.trim().toFloatOrNull()
-                    ?: return Result.failure(IllegalArgumentException("$k requires a decimal value."))
-                val range = FLOAT_RANGES.getValue(k)
-                if (parsed < range.start || parsed > range.endInclusive) {
-                    return Result.failure(IllegalArgumentException("$k must be within ${range.start}..${range.endInclusive}"))
-                }
-                "%.2f".format(parsed)
-            }
+        val cleanVal: String = validateValueForKey(k, rawValue).getOrElse {
+            return Result.failure(it)
         }
         if (cleanVal == prev) {
             return Result.failure(IllegalArgumentException("No actual change detected ($k is already $prev)."))
@@ -234,6 +237,76 @@ object SelfRevisionEngine {
         val diff = "$k: $prev -> $cleanVal"
         val sha = AriaTextUtils.sha256Short("change=$diff|ts=${System.currentTimeMillis() / 1000}")
         return Result.success(ValidatedRevision(k, prev, cleanVal, diff, sha))
+    }
+
+    private fun validateValueForKey(key: String, rawValue: String): Result<String> {
+        val k = key.trim().lowercase()
+        return when {
+            k in INT_RANGES -> {
+                val parsed = rawValue.trim().toIntOrNull()
+                    ?: return Result.failure(IllegalArgumentException("$k requires an integer value."))
+                val range = INT_RANGES.getValue(k)
+                if (parsed !in range) {
+                    return Result.failure(IllegalArgumentException("$k must be within ${range.first}..${range.last}"))
+                }
+                Result.success(parsed.toString())
+            }
+            k in FLOAT_RANGES -> {
+                val parsed = rawValue.trim().toFloatOrNull()
+                    ?: return Result.failure(IllegalArgumentException("$k requires a decimal value."))
+                val range = FLOAT_RANGES.getValue(k)
+                if (parsed < range.start || parsed > range.endInclusive) {
+                    return Result.failure(IllegalArgumentException("$k must be within ${range.start}..${range.endInclusive}"))
+                }
+                Result.success("%.2f".format(parsed))
+            }
+            else -> Result.failure(IllegalArgumentException("'$k' is not a recognized revisable key."))
+        }
+    }
+
+    fun verifyProposalIntegrity(
+        paramKey: String,
+        previousValue: String,
+        proposedValue: String,
+        diffText: String,
+        deltaSha256: String
+    ): Result<Unit> {
+        val k = paramKey.trim().lowercase()
+        if (isProtectedConfigKey(k)) {
+            return Result.failure(IllegalArgumentException("Protected or non-revisable key '$paramKey' cannot be applied."))
+        }
+        validateValueForKey(k, proposedValue).getOrElse { return Result.failure(it) }
+        val expectedDiff = "$k: $previousValue -> $proposedValue"
+        if (diffText.trim() != expectedDiff) {
+            return Result.failure(IllegalArgumentException("Config proposal diff integrity check failed ($diffText != $expectedDiff)."))
+        }
+        if (deltaSha256.trim().length < 16) {
+            return Result.failure(IllegalArgumentException("Config proposal SHA-256 digest missing or malformed."))
+        }
+        return Result.success(Unit)
+    }
+
+    fun buildRollbackConfig(
+        current: RuntimeConfigSnapshot,
+        paramKey: String,
+        targetPreviousValue: String,
+        expectedLiveValue: String
+    ): Result<RuntimeConfigSnapshot> {
+        val k = paramKey.trim().lowercase()
+        if (isProtectedConfigKey(k)) {
+            return Result.failure(IllegalArgumentException("Protected or unknown key '$paramKey' cannot be rolled back."))
+        }
+        val currentMap = current.asMap()
+        val liveVal = currentMap[k]
+            ?: return Result.failure(IllegalArgumentException("Missing live value for key '$k'."))
+        val cleanExpected = validateValueForKey(k, expectedLiveValue).getOrElse { return Result.failure(it) }
+        if (liveVal != cleanExpected) {
+            return Result.failure(
+                IllegalArgumentException("Rollback refused: live $k is $liveVal (expected $cleanExpected); apply rollback only against current setting.")
+            )
+        }
+        val cleanTarget = validateValueForKey(k, targetPreviousValue).getOrElse { return Result.failure(it) }
+        return Result.success(applyRevisionToConfig(current, k, cleanTarget))
     }
 
     fun applyRevisionToConfig(cfg: RuntimeConfigSnapshot, key: String, newValue: String): RuntimeConfigSnapshot {

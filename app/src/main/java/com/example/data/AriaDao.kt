@@ -262,5 +262,23 @@ interface AriaDao {
 
     @Query("UPDATE web_revisit_reminders SET status = :status WHERE id = :id")
     suspend fun updateRevisitReminderStatus(id: String, status: String)
+
+    @Query("SELECT * FROM experience_history ORDER BY timestamp DESC LIMIT 120")
+    fun observeExperienceHistory(): Flow<List<ExperienceRecordEntity>>
+
+    @Query("SELECT * FROM experience_history ORDER BY timestamp DESC LIMIT 120")
+    suspend fun getExperienceHistoryOnce(): List<ExperienceRecordEntity>
+
+    @Query("SELECT * FROM experience_history ORDER BY timestamp DESC")
+    suspend fun getAllExperienceHistoryForMigration(): List<ExperienceRecordEntity>
+
+    @Query("SELECT * FROM experience_history WHERE linkedGoalId = :goalId ORDER BY timestamp DESC LIMIT 40")
+    suspend fun getExperienceForGoalOnce(goalId: String): List<ExperienceRecordEntity>
+
+    @Query("SELECT * FROM experience_history WHERE linkedResidueId = :residueId ORDER BY timestamp DESC LIMIT 40")
+    suspend fun getExperienceForResidueOnce(residueId: String): List<ExperienceRecordEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertExperienceRecord(item: ExperienceRecordEntity)
 }
 

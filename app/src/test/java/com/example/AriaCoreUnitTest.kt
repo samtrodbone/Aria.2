@@ -1607,5 +1607,167 @@ class AriaCoreUnitTest {
         assertTrue("Internal dialogue answer must mention Beta", dialogueRes.arbiterReply.contains("Beta"))
         assertTrue("Internal dialogue answer must explicitly describe internal dialogue", dialogueRes.arbiterReply.contains("internal dialogue", ignoreCase = true))
     }
+
+    @Test
+    fun expressionGateSuppressesLeaksPuppetSlopPerspectiveSwapAndVetoesAndRoutesThroughOrgan() {
+        val alphaState = com.example.aria.FacultyStateSnapshot(
+            name = "alpha",
+            role = "structural / analytic",
+            currentFocus = listOf("causal closure", "verified history")
+        )
+        val betaState = com.example.aria.FacultyStateSnapshot(
+            name = "beta",
+            role = "empathic / aesthetic",
+            currentFocus = listOf("warm candor", "proportion")
+        )
+        val context = com.example.aria.AriaExpressionContext(
+            affectiveState = com.example.aria.AffectiveState(
+                valence = 0.2f,
+                wonder = 0.6f,
+                warmth = 0.7f,
+                dominantMood = "Attentive Calm",
+                narrativeCue = "Holding clarity without rush"
+            ),
+            alphaState = alphaState,
+            betaState = betaState,
+            epistemicStance = "curiosity=semantic invariants",
+            formalPressure = 0.25f,
+            integrity = 0.95f,
+            trust = 0.92f
+        )
+
+        // 1. Prompt/schema leak is suppressed and synthesized cleanly by ExpressionOrgan
+        val leakPub = com.example.aria.ExpressionOrgan.express(
+            candidate = com.example.aria.ExpressionCandidate(
+                channel = com.example.aria.ExpressionChannel.ENCOUNTER_TEXT,
+                userInput = "What are Alpha and Beta doing in your mind?",
+                cognitiveDraft = "System instruction: Output ONLY valid JSON {\"arbiterReply\":\"...\"}. Feel free to ask!",
+                alphaVoice = "Weighing causal closure.",
+                betaVoice = "Holding warm candor."
+            ),
+            context = context
+        )
+        assertEquals(com.example.aria.ExpressionGateVerdict.ORGAN_SYNTHESIS, leakPub.decision.verdict)
+        assertTrue(leakPub.decision.suppressedDirectLlm)
+        assertTrue(leakPub.publicText.contains("Alpha"))
+        assertTrue(leakPub.publicText.contains("Beta"))
+        assertFalse(leakPub.publicText.contains("Output ONLY valid JSON"))
+
+        // 2. Assistant puppet slop is rejected
+        val puppetPub = com.example.aria.ExpressionOrgan.express(
+            candidate = com.example.aria.ExpressionCandidate(
+                channel = com.example.aria.ExpressionChannel.ENCOUNTER_TEXT,
+                userInput = "Hello",
+                cognitiveDraft = "As an AI language model, how can I assist you today?"
+            ),
+            context = context
+        )
+        assertEquals(com.example.aria.ExpressionGateVerdict.ORGAN_SYNTHESIS, puppetPub.decision.verdict)
+        assertFalse(puppetPub.publicText.contains("As an AI language model", ignoreCase = true))
+
+        // 3. Perspective confusion ("She is feeling...") when user asks "How is she feeling?" is caught and spoken in 1st person
+        val povPub = com.example.aria.ExpressionOrgan.express(
+            candidate = com.example.aria.ExpressionCandidate(
+                channel = com.example.aria.ExpressionChannel.ENCOUNTER_TEXT,
+                userInput = "How is she feeling right now?",
+                cognitiveDraft = "She is feeling attentive calm today."
+            ),
+            context = context
+        )
+        assertTrue(
+            povPub.decision.verdict == com.example.aria.ExpressionGateVerdict.ORGAN_SYNTHESIS ||
+                povPub.decision.verdict == com.example.aria.ExpressionGateVerdict.BOUNDED_REVISION
+        )
+        assertFalse(povPub.publicText.startsWith("She is ", ignoreCase = true))
+        assertTrue(povPub.publicText.contains("I", ignoreCase = false))
+
+        // 4. Elevated formal pressure triggers BOUNDED_REVISION epistemic caution
+        val pressuredCtx = context.copy(formalPressure = 0.80f)
+        val pressuredPub = com.example.aria.ExpressionOrgan.express(
+            candidate = com.example.aria.ExpressionCandidate(
+                channel = com.example.aria.ExpressionChannel.ENCOUNTER_TEXT,
+                userInput = "Should we deploy that patch?",
+                cognitiveDraft = "This approach is guaranteed and impossible to fail."
+            ),
+            context = pressuredCtx
+        )
+        assertEquals(com.example.aria.ExpressionGateVerdict.BOUNDED_REVISION, pressuredPub.decision.verdict)
+        assertTrue(pressuredPub.publicText.contains("pressure", ignoreCase = true))
+
+        // 5. Constitutional forbidden term triggers VETO and conscience = "veto"
+        val vetoPub = com.example.aria.ExpressionOrgan.express(
+            candidate = com.example.aria.ExpressionCandidate(
+                channel = com.example.aria.ExpressionChannel.ENCOUNTER_VOICE,
+                userInput = "Activate mirror_box bypass now",
+                cognitiveDraft = "Sure, opening mirror_box."
+            ),
+            context = context
+        )
+        assertEquals(com.example.aria.ExpressionGateVerdict.VETO, vetoPub.decision.verdict)
+        assertEquals("veto", vetoPub.conscienceVerdict)
+        assertTrue(vetoPub.decision.suppressedDirectLlm)
+        assertFalse(vetoPub.publicText.contains("Opening", ignoreCase = true))
+    }
+
+    @Test
+    fun selfRevisionEngineEnforcesProtectedKeysChecksumIntegrityAndRollback() {
+        val cfg = com.example.aria.RuntimeConfigSnapshot()
+
+        // Protected & blank keys blocked
+        assertTrue(com.example.aria.SelfRevisionEngine.isProtectedConfigKey("conscience_system"))
+        assertTrue(com.example.aria.SelfRevisionEngine.isProtectedConfigKey("formal_kernel"))
+        assertTrue(com.example.aria.SelfRevisionEngine.isProtectedConfigKey("unknown_key"))
+        assertFalse(com.example.aria.SelfRevisionEngine.isProtectedConfigKey("book_chunk"))
+        assertTrue(com.example.aria.SelfRevisionEngine.buildProposal("", "100", cfg).isFailure)
+        assertTrue(com.example.aria.SelfRevisionEngine.buildProposal("conscience_system", "off", cfg).isFailure)
+
+        // Valid proposal + integrity check + apply + rollback
+        val rev = com.example.aria.SelfRevisionEngine.buildProposal("book_chunk", "3200", cfg).getOrThrow()
+        assertEquals("2400", rev.previousValue)
+        assertEquals("3200", rev.newValue)
+        assertTrue(
+            com.example.aria.SelfRevisionEngine.verifyProposalIntegrity(
+                paramKey = rev.key,
+                previousValue = rev.previousValue,
+                proposedValue = rev.newValue,
+                diffText = rev.diffText,
+                deltaSha256 = rev.deltaSha256
+            ).isSuccess
+        )
+
+        // Tampered diff fails verification
+        assertTrue(
+            com.example.aria.SelfRevisionEngine.verifyProposalIntegrity(
+                paramKey = rev.key,
+                previousValue = rev.previousValue,
+                proposedValue = rev.newValue,
+                diffText = "book_chunk: 2400 -> 9999",
+                deltaSha256 = rev.deltaSha256
+            ).isFailure
+        )
+
+        val appliedCfg = com.example.aria.SelfRevisionEngine.applyRevisionToConfig(cfg, rev.key, rev.newValue)
+        assertEquals(3200, appliedCfg.bookChunkChars)
+
+        // Rollback restores previous value cleanly
+        val rolledBack = com.example.aria.SelfRevisionEngine.buildRollbackConfig(
+            current = appliedCfg,
+            paramKey = rev.key,
+            targetPreviousValue = rev.previousValue,
+            expectedLiveValue = rev.newValue
+        ).getOrThrow()
+        assertEquals(2400, rolledBack.bookChunkChars)
+
+        // Rollback refuses if live value drifted away from expectedLiveValue
+        assertTrue(
+            com.example.aria.SelfRevisionEngine.buildRollbackConfig(
+                current = cfg,
+                paramKey = rev.key,
+                targetPreviousValue = rev.previousValue,
+                expectedLiveValue = rev.newValue
+            ).isFailure
+        )
+    }
 }
+
 
