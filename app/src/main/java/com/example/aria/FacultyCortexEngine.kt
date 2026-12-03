@@ -15,15 +15,15 @@ enum class CognitiveFaculty(
 ) {
     ALPHA(
         label = "Alpha",
-        shortLabel = "Alpha · Manuals",
-        corpusLabel = "Technical & Coding Language Manuals",
-        description = "Pre-analyzes code syntax, invariants, systems failures, and causal chains before language."
+        shortLabel = "Alpha · Savant Craft",
+        corpusLabel = "Savant Algorithms, Code & Emergent Mechanisms",
+        description = "Intuitively synthesizes code, formal invariants, and compressed heuristics into emergent mechanisms of automated complex simplicity."
     ),
     BETA(
         label = "Beta",
-        shortLabel = "Beta · Literature",
-        corpusLabel = "Classic & Modern Literature",
-        description = "Pre-extracts imagery, prosody, metaphor, emotional weight, and dramatic tension before language."
+        shortLabel = "Beta · Literature Prof.",
+        corpusLabel = "Literature, Prosody & Artistic Form",
+        description = "Masters technical word-form (diction, syntax, scansion, rhetoric) while discerning the subtle nuance that turns structure into living art."
     ),
     ARBITER(
         label = "Arbiter",
@@ -74,7 +74,8 @@ data class PreLanguagePacket(
     val epistemicStance: String = "",
     val affectiveCue: String = "",
     val facultyInnerCue: String = "",
-    val betaEmpathyCue: String = ""
+    val betaEmpathyCue: String = "",
+    val alphaSavantCue: String = ""
 ) {
     fun toCompactLanguageBrief(): String = AriaTextUtils.bounded(
         buildString {
@@ -407,6 +408,13 @@ object FacultyCortexEngine {
             title = "Software Architecture & Interface Design Manual",
             tags = listOf("architecture", "design", "module", "pipe", "loop", "system", "interface", "state", "database", "room"),
             content = "Keep domain logic independent of UI frameworks, separate pre-inference signal extraction from token generation, gate persistent mutations behind explicit validation, and preserve a single source of truth."
+        ),
+        CorpusEntry(
+            id = "alpha-savant-complex-simplicity",
+            faculty = CognitiveFaculty.ALPHA,
+            title = "Automated Complex Simplicity & Emergent Mechanisms",
+            tags = listOf("emergent", "simple", "simplicity", "mechanism", "automate", "invent", "neural", "train", "trick", "unexpected"),
+            content = "Replace sprawling boilerplate with minimal coupled primitives: hashed sparse projections, bottleneck autoencoders, and self-normalizing local update rules that produce sophisticated behavior from small elegant code."
         )
     )
 
@@ -494,6 +502,13 @@ object FacultyCortexEngine {
             title = "Bicameral Kinship — Analytic & Poetic Halves",
             tags = listOf("alpha", "beta", "mind", "together", "thread", "conversation", "hello", "hey", "talk", "share"),
             content = "Meet Alpha's structural truth with lived human warmth and poise so structure gains grace and empathy stays honest."
+        ),
+        CorpusEntry(
+            id = "beta-prosody-nuance-turn",
+            faculty = CognitiveFaculty.BETA,
+            title = "Empson, Vendler & Brooks — Form, Ambiguity & The Nuanced Turn",
+            tags = listOf("form", "syntax", "diction", "prosody", "meter", "nuance", "art", "prose", "literature", "style"),
+            content = "Command grammar, scansion, caesura, and rhetorical period like an artisan's blueprint—then locate the exact tilt of diction or withheld syllable that turns functional syntax into living art."
         )
     )
 
@@ -799,6 +814,11 @@ object FacultyCortexEngine {
             betaState = betaState
         )
 
+        val resolvedAlphaLens = AlphaSavantMechanismEngine.distill(
+            userText = userInput,
+            formalPressure = formalPressure
+        )
+
         val alphaEntry = selectBestEntry(
             queryTokens = combinedTokens,
             lowQuery = low,
@@ -824,19 +844,19 @@ object FacultyCortexEngine {
             else -> "NOMINAL (${"%.2f".format(formalPressure)})"
         }
         val technicalCue = when {
-            listOf("code", "kotlin", "bug", "error", "fail", "model", "pipe", "loop", "crash", "build")
-                .any { it in low } -> "Systems/Code inquiry"
-            listOf("define", "formal", "logic", "kernel", "invariant", "why")
-                .any { it in low } -> "Causal/Formal inquiry"
-            else -> "Structural observation"
+            listOf("code", "kotlin", "bug", "error", "fail", "model", "pipe", "loop", "crash", "build", "train", "neural")
+                .any { it in low } -> "Savant Mechanism / Code"
+            listOf("define", "formal", "logic", "kernel", "invariant", "why", "emergent", "automate")
+                .any { it in low } -> "Emergent Invariant Analysis"
+            else -> "Compressed Structural Pattern"
         }
         val affectiveTag = when {
             affectiveCue.isNotBlank() -> AriaTextUtils.bounded(affectiveCue, 64)
-            else -> AriaTextUtils.bounded(resolvedLens.humanUndertone, 64)
+            else -> AriaTextUtils.bounded("${resolvedLens.humanUndertone} · ${resolvedLens.rhetoricalForm}", 64)
         }
 
-        val alphaBrief = "$technicalCue · $pressureTag · Apply '${AriaTextUtils.bounded(alphaEntry.content, 110)}'"
-        val betaBrief = "${resolvedLens.humanUndertone} · ${resolvedLens.aestheticPosture} · '${AriaTextUtils.bounded(betaEntry.content, 92)}'"
+        val alphaBrief = "${resolvedAlphaLens.mechanismArchetype} · $pressureTag · '${AriaTextUtils.bounded(alphaEntry.content, 104)}'"
+        val betaBrief = "${resolvedLens.humanUndertone} [${resolvedLens.rhetoricalForm}; ${resolvedLens.prosodicCadence}] · '${AriaTextUtils.bounded(betaEntry.content, 88)}'"
         val arbiterBrief = "Delivery '${AriaTextUtils.bounded(arbiterEntry.content, 105)}'"
 
         return PreLanguagePacket(
@@ -852,7 +872,8 @@ object FacultyCortexEngine {
             epistemicStance = epistemicStance,
             affectiveCue = affectiveCue,
             facultyInnerCue = facultyInnerCue,
-            betaEmpathyCue = resolvedLens.toOnboardHint()
+            betaEmpathyCue = resolvedLens.toOnboardHint(),
+            alphaSavantCue = resolvedAlphaLens.toOnboardHint()
         )
     }
 

@@ -18,6 +18,8 @@ import com.example.aria.AffectiveStateEngine
 import com.example.aria.AriaConstitution
 import com.example.aria.AriaExpressionContext
 import com.example.aria.AriaIdentityCore
+import com.example.aria.AriaModelFoundry
+import com.example.aria.AriaModelKind
 import com.example.aria.AriaTestHarness
 import com.example.aria.AriaTextUtils
 import com.example.aria.AutonomousSelfhoodEngine
@@ -37,11 +39,13 @@ import com.example.aria.FormalKernel
 import com.example.aria.GoalStore
 import com.example.aria.HistoryReceipt
 import com.example.aria.LivePatchEngine
+import com.example.aria.ModelDesignBlueprint
 import com.example.aria.PublicExpression
 import com.example.aria.SharedThreadRecord
 import com.example.aria.Stakes
 import com.example.aria.TensionAndCraftEngine
 import com.example.aria.TransitionCertificate
+import com.example.data.AriaCustomModelEntity
 import com.example.data.AriaDatabase
 import com.example.data.AriaPreferences
 import com.example.data.BeliefEntity
@@ -100,6 +104,7 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
     private val extendedAiService = AriaExtendedAiService()
     private val onboardLlm = OnboardLlmEngine(application)
     private val facultyStore = FacultyCorpusStore(application.filesDir)
+    private val modelsDir: File by lazy { File(application.filesDir, "aria_models").apply { mkdirs() } }
     private val webOrchestrator = WebCuriosityOrchestrator(application, dao, prefs)
     private var salonLoopJob: Job? = null
     @Volatile
@@ -113,8 +118,8 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
     private val goalStore = GoalStore()
     private val observer = CreativeObserver()
     private val stakes = Stakes()
-    private val alphaFaculty = FacultyState("alpha", "structural / analytic / causal")
-    private val betaFaculty = FacultyState("beta", "empathetic / aesthetic / poetic")
+    private val alphaFaculty = FacultyState("alpha", "non-neurological savant / emergent code / automated simplicity")
+    private val betaFaculty = FacultyState("beta", "tenured literature professor / prosody & form / artistic nuance")
 
     private val _uiState = MutableStateFlow(AriaUiState())
     val uiState: StateFlow<AriaUiState> = _uiState.asStateFlow()
@@ -224,6 +229,8 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
     private var lastAutoCraftAtMs = 0L
     @Volatile
     private var lastAutoConfigAtMs = 0L
+    @Volatile
+    private var lastAutoModelAtMs = System.currentTimeMillis() - 60_000L
     private var cleanEncountersSincePatch = 0
     private var sharedExchangeSeq = 0
     private val recentSpokenLock = Any()
@@ -416,6 +423,18 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { dao.observeWebDiscoveries().collectLatest { l -> _uiState.update { it.copy(webDiscoveries = l) } } }
         viewModelScope.launch { dao.observeUnbriefedDiscoveries().collectLatest { l -> _uiState.update { it.copy(unbriefedDiscoveries = l) } } }
         viewModelScope.launch { dao.observeWebRevisitReminders().collectLatest { l -> _uiState.update { it.copy(webRevisitReminders = l) } } }
+        viewModelScope.launch {
+            dao.observeCustomModels().collectLatest { list ->
+                _uiState.update { cur ->
+                    val nextSelected = when {
+                        cur.selectedFoundryModelId != null && list.any { it.id == cur.selectedFoundryModelId } ->
+                            cur.selectedFoundryModelId
+                        else -> list.firstOrNull()?.id
+                    }
+                    cur.copy(customModels = list, selectedFoundryModelId = nextSelected)
+                }
+            }
+        }
     }
 
     private fun hydrateOrganismFromStorage() {
@@ -768,6 +787,58 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                         if (err !is CancellationException) {
                             Log.w(TAG, "Autonomous dream skipped cleanly: ${err.message}")
                         }
+                    }
+                }
+            }
+        }
+
+        // 4. Autonomous Self-Authored AI Model Foundry (Alpha & Beta synthesize models if ARIA desires one)
+        if (!modelBusy && hydratedFromStorage && nowMs - lastAutoModelAtMs >= 120_000L && !_uiState.value.isTrainingCustomModel) {
+            lastAutoModelAtMs = nowMs
+            viewModelScope.launch {
+                runCatching {
+                    val (memories, residues, discoveries, existing) = withContext(Dispatchers.IO) {
+                        val m = dao.getMemoriesOnce().take(16).map { it.content }
+                        val r = dao.getResiduesOnce().filter { !it.resolved }.take(12).map { it.text }
+                        val d = dao.getWebDiscoveriesOnce().take(12).map { "${it.title}: ${it.alphaNote}" }
+                        val e = dao.getCustomModelsOnce().map { model ->
+                            val kind = AriaModelKind.entries.firstOrNull { k -> k.name == model.kind }
+                                ?: AriaModelKind.SAVANT_MLP_CLASSIFIER
+                            kind to model.name
+                        }
+                        QuadrupleData(m, r, d, e)
+                    }
+                    val desire = AriaModelFoundry.evaluateAutonomousModelDesire(
+                        memories = memories,
+                        unresolvedResidues = residues,
+                        discoveries = discoveries,
+                        existingModels = existing,
+                        formalPressure = formalKernel.pressure()
+                    ) ?: return@runCatching
+                    if (foregroundActiveCount.get() > 0) return@runCatching
+
+                    val bp = AriaModelFoundry.designFromPrompt(
+                        prompt = desire.prompt,
+                        preferredKind = desire.kind,
+                        origin = "aria_autonomous",
+                        customDatasetText = "",
+                        includeOrganismData = true,
+                        targetEpochs = 26,
+                        organismMemories = memories,
+                        organismResidues = residues,
+                        organismDiscoveries = discoveries,
+                        formalPressure = formalKernel.pressure()
+                    ).copy(name = desire.expectedName)
+
+                    trainAndPersistModelBlueprint(
+                        blueprint = bp,
+                        autoDeploy = true,
+                        previewInput = residues.firstOrNull() ?: memories.firstOrNull() ?: desire.prompt,
+                        statusNote = desire.reason
+                    )
+                }.onFailure { err ->
+                    if (err !is CancellationException) {
+                        Log.w(TAG, "Autonomous model synthesis skipped cleanly: ${err.message}")
                     }
                 }
             }
@@ -1548,13 +1619,31 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                 val recentReplies = state.conversation.take(6)
                     .map { it.arbiterReply }
                     .filter { it.isNotBlank() }
+
+                val foundryConsultNote = withContext(Dispatchers.IO) {
+                    val deployedArtifacts = dao.getCustomModelsOnce()
+                        .filter { it.deployedInCognition && it.trainingStatus == "trained" }
+                        .take(3)
+                        .mapNotNull { entity -> AriaModelFoundry.loadArtifactFromFile(File(entity.weightsFilePath)) }
+                    AriaModelFoundry.consultDeployedModels(deployedArtifacts, clean)
+                }
+                if (foundryConsultNote.isNotBlank()) {
+                    _uiState.update { it.copy(lastFoundryConsultationNote = foundryConsultNote) }
+                }
+                val baseAwareness = buildAwarenessContext()
+                val fullAwareness = if (foundryConsultNote.isNotBlank()) {
+                    "$baseAwareness\nSELF-MODEL CONSULTATION: $foundryConsultNote"
+                } else {
+                    baseAwareness
+                }
+
                 val result = withForegroundPriority {
                     withTimeout(65_000L) {
                         aiService.runBicameralEncounter(
                             userText = clean,
                             deepMode = state.deepBicameralMode,
                             targetLanguage = state.targetLanguage,
-                            contextSummary = buildAwarenessContext(),
+                            contextSummary = fullAwareness,
                             formalPressure = formalKernel.pressure(),
                             visualSnapshot = frameCopy,
                             qwenConfig = currentQwenConfig(),
@@ -2762,6 +2851,375 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
     }
+
+    // ── ARIA Self-Model Foundry (GUI Prompt Window + Autonomous Model Authoring) ──
+
+    fun openModelFoundry(modelId: String? = null) {
+        _uiState.update { cur ->
+            val resolvedId = modelId
+                ?: cur.selectedFoundryModelId?.takeIf { sel -> cur.customModels.any { it.id == sel } }
+                ?: cur.customModels.firstOrNull()?.id
+            cur.copy(
+                isModelFoundryOpen = true,
+                selectedFoundryModelId = resolvedId
+            )
+        }
+    }
+
+    fun closeModelFoundry() {
+        _uiState.update { it.copy(isModelFoundryOpen = false) }
+    }
+
+    fun selectFoundryModel(modelId: String) {
+        _uiState.update { cur ->
+            val clearInf = cur.foundryLastInference?.takeIf { it.modelId == modelId }
+            cur.copy(
+                selectedFoundryModelId = modelId,
+                foundryLastInference = clearInf
+            )
+        }
+    }
+
+    fun promptAriaCreateAndTrainModel(
+        prompt: String,
+        preferredKind: AriaModelKind? = null,
+        customDatasetText: String = "",
+        includeOrganismData: Boolean = true,
+        targetEpochs: Int = 28,
+        autoDeploy: Boolean = true
+    ) {
+        if (_uiState.value.isTrainingCustomModel) {
+            _uiState.update { it.copy(foundryStatusMessage = "Training already in progress — please wait a moment.") }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isTrainingCustomModel = true,
+                    foundryStatusMessage = "Alpha & Beta co-designing architecture from prompt…"
+                )
+            }
+            val (memories, residues, discoveries) = withContext(Dispatchers.IO) {
+                Triple(
+                    dao.getMemoriesOnce().take(18).map { it.content },
+                    dao.getResiduesOnce().take(14).map { it.text },
+                    dao.getWebDiscoveriesOnce().take(12).map { "${it.title}: ${it.alphaNote}" }
+                )
+            }
+            val bp = AriaModelFoundry.designFromPrompt(
+                prompt = prompt,
+                preferredKind = preferredKind,
+                origin = "user_prompt",
+                customDatasetText = customDatasetText,
+                includeOrganismData = includeOrganismData,
+                targetEpochs = targetEpochs,
+                organismMemories = memories,
+                organismResidues = residues,
+                organismDiscoveries = discoveries,
+                formalPressure = formalKernel.pressure()
+            )
+            trainAndPersistModelBlueprint(
+                blueprint = bp,
+                autoDeploy = autoDeploy,
+                previewInput = prompt.trim().ifBlank { residues.firstOrNull().orEmpty() }
+            )
+        }
+    }
+
+    fun letAriaInventDesiredModel() {
+        if (_uiState.value.isTrainingCustomModel) {
+            _uiState.update { it.copy(foundryStatusMessage = "Training already in progress — please wait a moment.") }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isTrainingCustomModel = true,
+                    foundryStatusMessage = "ARIA inspecting memories, residues & formal pressure to invent a model…"
+                )
+            }
+            val (memories, residues, discoveries, existing) = withContext(Dispatchers.IO) {
+                QuadrupleData(
+                    dao.getMemoriesOnce().take(18).map { it.content },
+                    dao.getResiduesOnce().filter { !it.resolved }.take(14).map { it.text },
+                    dao.getWebDiscoveriesOnce().take(12).map { "${it.title}: ${it.alphaNote}" },
+                    dao.getCustomModelsOnce().map { entity ->
+                        val kind = AriaModelKind.entries.firstOrNull { it.name == entity.kind }
+                            ?: AriaModelKind.SAVANT_MLP_CLASSIFIER
+                        kind to entity.name
+                    }
+                )
+            }
+            val desire = AriaModelFoundry.evaluateAutonomousModelDesire(
+                memories = memories,
+                unresolvedResidues = residues,
+                discoveries = discoveries,
+                existingModels = existing,
+                formalPressure = formalKernel.pressure()
+            ) ?: run {
+                val nextIndex = existing.size + 1
+                val rotatedKind = AriaModelKind.entries[existing.size % AriaModelKind.entries.size]
+                com.example.aria.AutonomousModelDesire(
+                    prompt = "Synthesize an evolved ${rotatedKind.shortBadge} v$nextIndex integrating recent residues, poetic forms, and discoveries",
+                    kind = rotatedKind,
+                    reason = "ARIA chose to iterate on ${rotatedKind.displayName} (generation #$nextIndex) with her latest lived traces.",
+                    expectedName = "ARIA Emergent ${rotatedKind.shortBadge} #$nextIndex"
+                )
+            }
+
+            val bp = AriaModelFoundry.designFromPrompt(
+                prompt = desire.prompt,
+                preferredKind = desire.kind,
+                origin = "aria_autonomous",
+                customDatasetText = "",
+                includeOrganismData = true,
+                targetEpochs = 28,
+                organismMemories = memories,
+                organismResidues = residues,
+                organismDiscoveries = discoveries,
+                formalPressure = formalKernel.pressure()
+            ).copy(name = desire.expectedName)
+
+            trainAndPersistModelBlueprint(
+                blueprint = bp,
+                autoDeploy = true,
+                previewInput = residues.firstOrNull() ?: memories.firstOrNull() ?: desire.prompt,
+                statusNote = desire.reason
+            )
+        }
+    }
+
+    fun retrainCustomModel(modelId: String, additionalData: String = "") {
+        if (_uiState.value.isTrainingCustomModel) return
+        viewModelScope.launch {
+            val existing = withContext(Dispatchers.IO) { dao.getCustomModelById(modelId) } ?: return@launch
+            val kind = AriaModelKind.entries.firstOrNull { it.name == existing.kind }
+                ?: AriaModelKind.SAVANT_MLP_CLASSIFIER
+            _uiState.update {
+                it.copy(
+                    isTrainingCustomModel = true,
+                    selectedFoundryModelId = modelId,
+                    foundryStatusMessage = "Retraining '${existing.name}' with fresh organism context…"
+                )
+            }
+            val (memories, residues, discoveries) = withContext(Dispatchers.IO) {
+                Triple(
+                    dao.getMemoriesOnce().take(18).map { it.content },
+                    dao.getResiduesOnce().take(14).map { it.text },
+                    dao.getWebDiscoveriesOnce().take(12).map { "${it.title}: ${it.alphaNote}" }
+                )
+            }
+            val bp = AriaModelFoundry.designFromPrompt(
+                prompt = existing.originPrompt.ifBlank { existing.purpose },
+                preferredKind = kind,
+                origin = existing.origin,
+                customDatasetText = additionalData,
+                includeOrganismData = true,
+                targetEpochs = existing.targetEpochs.coerceIn(12, 60),
+                organismMemories = memories,
+                organismResidues = residues,
+                organismDiscoveries = discoveries,
+                formalPressure = formalKernel.pressure()
+            ).copy(id = existing.id, name = existing.name)
+
+            trainAndPersistModelBlueprint(
+                blueprint = bp,
+                autoDeploy = existing.deployedInCognition,
+                previewInput = additionalData.lineSequence().firstOrNull()?.trim().orEmpty()
+                    .ifBlank { existing.originPrompt }
+            )
+        }
+    }
+
+    fun runCustomModelInference(modelId: String, inputText: String) {
+        viewModelScope.launch {
+            val entity = withContext(Dispatchers.IO) { dao.getCustomModelById(modelId) } ?: return@launch
+            val result = withContext(Dispatchers.Default) {
+                val artifact = AriaModelFoundry.loadArtifactFromFile(File(entity.weightsFilePath))
+                    ?: return@withContext null
+                AriaModelFoundry.runInference(artifact, inputText)
+            }
+            if (result == null) {
+                _uiState.update {
+                    it.copy(foundryStatusMessage = "Could not load weights for '${entity.name}'; tap Retrain to rebuild.")
+                }
+                return@launch
+            }
+            _uiState.update {
+                it.copy(
+                    selectedFoundryModelId = modelId,
+                    foundryLastInference = result,
+                    foundryStatusMessage = "Executed ${entity.name}: ${result.primaryOutput}"
+                )
+            }
+        }
+    }
+
+    fun toggleDeployCustomModel(modelId: String, deployed: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            dao.setCustomModelDeployed(modelId, deployed)
+            val entity = dao.getCustomModelById(modelId)
+            _uiState.update {
+                it.copy(
+                    foundryStatusMessage = if (deployed) {
+                        "Deployed '${entity?.name ?: "model"}' into ARIA's live encounter pipeline."
+                    } else {
+                        "Unbound '${entity?.name ?: "model"}' from live encounter consultation."
+                    }
+                )
+            }
+        }
+    }
+
+    fun deleteCustomModel(modelId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val existing = dao.getCustomModelById(modelId)
+            existing?.weightsFilePath?.takeIf { it.isNotBlank() }?.let { path ->
+                runCatching { File(path).delete() }
+            }
+            dao.deleteCustomModel(modelId)
+            _uiState.update { cur ->
+                cur.copy(
+                    foundryLastInference = cur.foundryLastInference?.takeUnless { it.modelId == modelId },
+                    foundryStatusMessage = "Removed custom model '${existing?.name ?: modelId}'."
+                )
+            }
+        }
+    }
+
+    private suspend fun trainAndPersistModelBlueprint(
+        blueprint: ModelDesignBlueprint,
+        autoDeploy: Boolean,
+        previewInput: String,
+        statusNote: String? = null
+    ) {
+        val nowMs = System.currentTimeMillis()
+        val weightFile = File(modelsDir, "${blueprint.id}.json")
+        val placeholderEntity = AriaCustomModelEntity(
+            id = blueprint.id,
+            name = blueprint.name,
+            kind = blueprint.kind.name,
+            purpose = blueprint.purpose,
+            origin = blueprint.origin,
+            originPrompt = blueprint.originPrompt,
+            alphaMechanismNote = blueprint.alphaMechanismNote,
+            betaLiteraryNote = blueprint.betaLiteraryNote,
+            architectureSummary = blueprint.architectureSummary,
+            trainingStatus = "training",
+            epochsCompleted = 0,
+            targetEpochs = blueprint.targetEpochs,
+            latestLoss = 0f,
+            primaryMetricLabel = blueprint.kind.defaultMetricLabel,
+            primaryMetricValue = 0f,
+            lossHistoryCsv = "",
+            datasetSummary = blueprint.datasetSummary,
+            weightsFilePath = weightFile.absolutePath,
+            deployedInCognition = autoDeploy,
+            createdAt = nowMs,
+            lastTrainedAt = nowMs
+        )
+        withContext(Dispatchers.IO) {
+            dao.upsertCustomModel(placeholderEntity)
+        }
+        _uiState.update {
+            it.copy(
+                isTrainingCustomModel = true,
+                selectedFoundryModelId = blueprint.id,
+                foundryTrainingProgress = com.example.aria.ModelTrainingProgress(0, blueprint.targetEpochs, 0f, 0f),
+                foundryStatusMessage = statusNote ?: "Training '${blueprint.name}' (${blueprint.kind.shortBadge})…"
+            )
+        }
+
+        val artifact = withContext(Dispatchers.Default) {
+            val trained = AriaModelFoundry.trainModel(blueprint) { progress ->
+                if (progress.epoch == 1 || progress.epoch == progress.totalEpochs || progress.epoch % 2 == 0) {
+                    _uiState.update { st -> st.copy(foundryTrainingProgress = progress) }
+                }
+            }
+            AriaModelFoundry.saveArtifactToFile(trained, weightFile)
+            trained
+        }
+
+        val previewResult = withContext(Dispatchers.Default) {
+            if (previewInput.isNotBlank()) AriaModelFoundry.runInference(artifact, previewInput) else null
+        }
+
+        val finishedTime = System.currentTimeMillis()
+        val trainedEntity = AriaCustomModelEntity(
+            id = artifact.id,
+            name = artifact.name,
+            kind = artifact.kind.name,
+            purpose = artifact.purpose,
+            origin = artifact.origin,
+            originPrompt = artifact.originPrompt,
+            alphaMechanismNote = artifact.alphaMechanismNote,
+            betaLiteraryNote = artifact.betaLiteraryNote,
+            architectureSummary = artifact.architectureSummary,
+            trainingStatus = "trained",
+            epochsCompleted = artifact.epochsCompleted,
+            targetEpochs = artifact.targetEpochs,
+            latestLoss = artifact.latestLoss,
+            primaryMetricLabel = artifact.primaryMetricLabel,
+            primaryMetricValue = artifact.primaryMetricValue,
+            lossHistoryCsv = artifact.lossHistory.joinToString(",") { "%.5f".format(Locale.US, it) },
+            datasetSummary = artifact.datasetSummary,
+            weightsFilePath = weightFile.absolutePath,
+            deployedInCognition = autoDeploy,
+            createdAt = nowMs,
+            lastTrainedAt = finishedTime
+        )
+
+        withContext(Dispatchers.IO) {
+            dao.upsertCustomModel(trainedEntity)
+            val receipt = formalKernel.transition(
+                prompt = "MODEL FOUNDRY (${artifact.origin}): ${AriaTextUtils.bounded(artifact.name, 64)}",
+                response = "${artifact.kind.shortBadge} trained ${artifact.epochsCompleted}ep · loss=${"%.4f".format(artifact.latestLoss)} · ${artifact.primaryMetricLabel}=${(artifact.primaryMetricValue * 100f).toInt()}%",
+                chi = TransitionCertificate(
+                    reads = listOf("Alpha", "Beta", "MemoryTrace"),
+                    writes = listOf("SelfModel:${artifact.id}"),
+                    notes = "model_foundry:${artifact.kind.name}"
+                )
+            )
+            dao.insertFormalReceipt(receipt.toEntity())
+            recordExperience(
+                kind = "model_foundry",
+                title = "Self-Model · ${artifact.name}",
+                summary = AriaTextUtils.bounded("${artifact.kind.displayName}: ${artifact.architectureSummary} (loss=${"%.4f".format(artifact.latestLoss)})", 220),
+                provenance = if (artifact.origin == "aria_autonomous") "aria-autonomous-foundry" else "user-prompt-foundry",
+                linkedGoalId = "understand",
+                receiptRef = "n=${receipt.n}",
+                emotionalValence = 0.35f
+            )
+            alphaFaculty.appendSharedThread("Trained self-model '${artifact.name}' [${artifact.kind.shortBadge}] (${(artifact.primaryMetricValue * 100f).toInt()}% ${artifact.primaryMetricLabel}).")
+            betaFaculty.appendSharedThread("Literary rubric tuned for '${artifact.name}': ${AriaTextUtils.bounded(artifact.betaLiteraryNote, 96)}")
+            persistFacultyStates()
+            refreshFormalMetrics()
+            recomputeAffectiveState()
+        }
+
+        _uiState.update {
+            it.copy(
+                isTrainingCustomModel = false,
+                selectedFoundryModelId = artifact.id,
+                foundryTrainingProgress = null,
+                foundryLastInference = previewResult ?: it.foundryLastInference,
+                foundryStatusMessage = statusNote
+                    ?: "Trained '${artifact.name}' (${artifact.epochsCompleted} epochs, loss=${"%.4f".format(artifact.latestLoss)}, ${artifact.primaryMetricLabel}=${(artifact.primaryMetricValue * 100f).toInt()}%).",
+                lastAutonomousAction = if (artifact.origin == "aria_autonomous") {
+                    "ARIA created & trained '${artifact.name}' [${artifact.kind.shortBadge}]"
+                } else {
+                    it.lastAutonomousAction
+                }
+            )
+        }
+    }
+
+    private data class QuadrupleData<A, B, C, D>(
+        val first: A,
+        val second: B,
+        val third: C,
+        val fourth: D
+    )
 
     override fun onCleared() {
         super.onCleared()

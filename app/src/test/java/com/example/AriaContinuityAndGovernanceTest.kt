@@ -96,7 +96,7 @@ class AriaContinuityAndGovernanceTest {
     fun crossSessionRoomPersistenceRehydratesFacultiesGoalsSymbolsAndExperienceHistory() = runBlocking {
         val dbFile = newTempDbFile("continuity_rehydrate")
         val db1 = Room.databaseBuilder(context, AriaDatabase::class.java, dbFile.absolutePath)
-            .addMigrations(AriaDatabase.MIGRATION_6_7, AriaDatabase.MIGRATION_7_8)
+            .addMigrations(AriaDatabase.MIGRATION_6_7, AriaDatabase.MIGRATION_7_8, AriaDatabase.MIGRATION_8_9)
             .allowMainThreadQueries()
             .build()
 
@@ -261,7 +261,7 @@ class AriaContinuityAndGovernanceTest {
 
         // Reopen DB from disk (simulates fresh process launch across sessions)
         val db2 = Room.databaseBuilder(context, AriaDatabase::class.java, dbFile.absolutePath)
-            .addMigrations(AriaDatabase.MIGRATION_6_7, AriaDatabase.MIGRATION_7_8)
+            .addMigrations(AriaDatabase.MIGRATION_6_7, AriaDatabase.MIGRATION_7_8, AriaDatabase.MIGRATION_8_9)
             .allowMainThreadQueries()
             .build()
         try {
@@ -338,7 +338,7 @@ class AriaContinuityAndGovernanceTest {
         openHelper.writableDatabase.close()
 
         val migratedDb = Room.databaseBuilder(context, AriaDatabase::class.java, dbFile.absolutePath)
-            .addMigrations(AriaDatabase.MIGRATION_6_7, AriaDatabase.MIGRATION_7_8)
+            .addMigrations(AriaDatabase.MIGRATION_6_7, AriaDatabase.MIGRATION_7_8, AriaDatabase.MIGRATION_8_9)
             .allowMainThreadQueries()
             .build()
         try {
@@ -571,6 +571,94 @@ class AriaContinuityAndGovernanceTest {
             assertTrue(progressPhase.contains("Yielded to foreground", ignoreCase = true))
         } finally {
             db.close()
+        }
+    }
+
+    @Test
+    fun roomMigration8To9CreatesAriaCustomModelsAndPreservesV8Data() = runBlocking {
+        val dbFile = newTempDbFile("migration_8_9")
+        val openHelper = FrameworkSQLiteOpenHelperFactory().create(
+            SupportSQLiteOpenHelper.Configuration.builder(context)
+                .name(dbFile.absolutePath)
+                .callback(object : SupportSQLiteOpenHelper.Callback(8) {
+                    override fun onCreate(db: SupportSQLiteDatabase) {
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `memory_traces` (`id` TEXT NOT NULL, `content` TEXT NOT NULL, `modality` TEXT NOT NULL, `importance` REAL NOT NULL, `emotionalValence` REAL NOT NULL, `tagsCsv` TEXT NOT NULL, `provenance` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, `lastAccessedAt` INTEGER NOT NULL, `accessCount` INTEGER NOT NULL, PRIMARY KEY(`id`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `residues` (`id` TEXT NOT NULL, `text` TEXT NOT NULL, `source` TEXT NOT NULL, `intensity` REAL NOT NULL, `emotionalValence` REAL NOT NULL, `tagsCsv` TEXT NOT NULL, `status` TEXT NOT NULL, `resolved` INTEGER NOT NULL, `visits` INTEGER NOT NULL, `clusterId` INTEGER NOT NULL, `embeddingCsv` TEXT NOT NULL, `timestamp` INTEGER NOT NULL, `lastDecayAt` INTEGER NOT NULL, PRIMARY KEY(`id`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `residue_history` (`seqId` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `timestamp` INTEGER NOT NULL, `text` TEXT NOT NULL, `intensity` REAL NOT NULL, `emotionalValence` REAL NOT NULL, `clusterId` INTEGER NOT NULL)")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `beliefs` (`id` TEXT NOT NULL, `content` TEXT NOT NULL, `confidence` REAL NOT NULL, `provenance` TEXT NOT NULL, `revision` INTEGER NOT NULL, `tagsCsv` TEXT NOT NULL, `status` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, `lastRevisedAt` INTEGER NOT NULL, PRIMARY KEY(`id`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `traits` (`id` TEXT NOT NULL, `label` TEXT NOT NULL, `strength` REAL NOT NULL, `origin` TEXT NOT NULL, `evidence` INTEGER NOT NULL, `notes` TEXT NOT NULL, `updatedAt` INTEGER NOT NULL, PRIMARY KEY(`id`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `trait_history` (`seqId` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `timestamp` INTEGER NOT NULL, `traitsJson` TEXT NOT NULL)")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `interests` (`id` TEXT NOT NULL, `topic` TEXT NOT NULL, `weight` REAL NOT NULL, `origin` TEXT NOT NULL, `sightings` INTEGER NOT NULL, `lastSeenAt` INTEGER NOT NULL, `notes` TEXT NOT NULL, PRIMARY KEY(`id`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `goals` (`id` TEXT NOT NULL, `description` TEXT NOT NULL, `priority` REAL NOT NULL, `origin` TEXT NOT NULL, `progress` REAL NOT NULL, `active` INTEGER NOT NULL, `formalLink` TEXT NOT NULL, `notes` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, `lastAdvancedAt` INTEGER NOT NULL, PRIMARY KEY(`id`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `shared_history_receipts` (`id` TEXT NOT NULL, `exchangeId` TEXT NOT NULL, `timestamp` INTEGER NOT NULL, `sender` TEXT NOT NULL, `recipient` TEXT NOT NULL, `kind` TEXT NOT NULL, `content` TEXT NOT NULL, `status` TEXT NOT NULL, `harmonyScore` REAL NOT NULL, PRIMARY KEY(`id`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `formal_symbols` (`name` TEXT NOT NULL, `defined` INTEGER NOT NULL, `expression` TEXT NOT NULL, `origin` TEXT NOT NULL, `tagsCsv` TEXT NOT NULL, `introducedAt` INTEGER NOT NULL, PRIMARY KEY(`name`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `formal_receipts` (`n` INTEGER NOT NULL, `priorKernelHash` TEXT NOT NULL, `prompt` TEXT NOT NULL, `certificate` TEXT NOT NULL, `successorStateHash` TEXT NOT NULL, `response` TEXT NOT NULL, `timestamp` INTEGER NOT NULL, `kind` TEXT NOT NULL, PRIMARY KEY(`n`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `conscience_records` (`id` TEXT NOT NULL, `timestamp` INTEGER NOT NULL, `action` TEXT NOT NULL, `verdict` TEXT NOT NULL, `reasoning` TEXT NOT NULL, PRIMARY KEY(`id`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `dream_logs` (`id` TEXT NOT NULL, `timestamp` INTEGER NOT NULL, `dreamText` TEXT NOT NULL, `insight` TEXT, PRIMARY KEY(`id`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `vision_translation_logs` (`id` TEXT NOT NULL, `timestamp` INTEGER NOT NULL, `modality` TEXT NOT NULL, `sourceLanguage` TEXT NOT NULL, `targetLanguage` TEXT NOT NULL, `originalText` TEXT NOT NULL, `translatedText` TEXT NOT NULL, `objectsSummary` TEXT NOT NULL, `sceneSummary` TEXT NOT NULL, `ariaObservation` TEXT NOT NULL, PRIMARY KEY(`id`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `conversation_messages` (`id` TEXT NOT NULL, `timestamp` INTEGER NOT NULL, `userPrompt` TEXT NOT NULL, `arbiterReply` TEXT NOT NULL, `alphaVoice` TEXT NOT NULL, `betaVoice` TEXT NOT NULL, `alphaCross` TEXT NOT NULL, `betaCross` TEXT NOT NULL, `harmonyScore` REAL NOT NULL, `conscienceVerdict` TEXT NOT NULL, `conscienceReasoning` TEXT NOT NULL, `exchangeId` TEXT NOT NULL, `isDeepMode` INTEGER NOT NULL, `modalityTag` TEXT NOT NULL, PRIMARY KEY(`id`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `projects` (`id` TEXT NOT NULL, `title` TEXT NOT NULL, `description` TEXT NOT NULL, `progress` REAL NOT NULL, `status` TEXT NOT NULL, `nextAction` TEXT NOT NULL, `stepsSummary` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, `lastTouched` INTEGER NOT NULL, PRIMARY KEY(`id`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `healing_diagnoses` (`id` TEXT NOT NULL, `targetName` TEXT NOT NULL, `timestamp` INTEGER NOT NULL, `staticFindings` TEXT NOT NULL, `structuralDefects` TEXT NOT NULL, `interrogationNotes` TEXT NOT NULL, `behaviorNotes` TEXT NOT NULL, `anomalyScore` REAL NOT NULL, `prescription` TEXT NOT NULL, `patchPreview` TEXT NOT NULL, `applied` INTEGER NOT NULL, PRIMARY KEY(`id`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `config_proposals` (`id` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, `description` TEXT NOT NULL, `paramKey` TEXT NOT NULL, `previousValue` TEXT NOT NULL, `proposedValue` TEXT NOT NULL, `diffText` TEXT NOT NULL, `deltaSha256` TEXT NOT NULL, `status` TEXT NOT NULL, `decisionNote` TEXT NOT NULL, PRIMARY KEY(`id`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `self_write_proposals` (`id` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, `description` TEXT NOT NULL, `proposalText` TEXT NOT NULL, `touchesCore` INTEGER NOT NULL, `status` TEXT NOT NULL, `appliedMode` TEXT NOT NULL, `patchSummary` TEXT NOT NULL, PRIMARY KEY(`id`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `capability_skills` (`id` TEXT NOT NULL, `name` TEXT NOT NULL, `callable` TEXT NOT NULL, `description` TEXT NOT NULL, `enabled` INTEGER NOT NULL, `activationStatus` TEXT NOT NULL, `provenanceType` TEXT NOT NULL, `usageCount` INTEGER NOT NULL, `failureCount` INTEGER NOT NULL, `lastUsedAt` INTEGER NOT NULL, PRIMARY KEY(`id`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `craft_logs` (`id` TEXT NOT NULL, `timestamp` INTEGER NOT NULL, `materialPreview` TEXT NOT NULL, `reinforcedTraits` TEXT NOT NULL, `severity` REAL NOT NULL, `advice` TEXT NOT NULL, `integrity` REAL NOT NULL, `pressure` REAL NOT NULL, PRIMARY KEY(`id`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `book_sessions` (`id` TEXT NOT NULL, `title` TEXT NOT NULL, `totalChars` INTEGER NOT NULL, `totalSegments` INTEGER NOT NULL, `currentSegment` INTEGER NOT NULL, `status` TEXT NOT NULL, `lastAlphaNote` TEXT NOT NULL, `lastBetaNote` TEXT NOT NULL, `lastArbiterNote` TEXT NOT NULL, `runningSummary` TEXT NOT NULL, `finalSynthesis` TEXT NOT NULL, `updatedAt` INTEGER NOT NULL, PRIMARY KEY(`id`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `faculty_states` (`facultyId` TEXT NOT NULL, `role` TEXT NOT NULL, `identityVow` TEXT NOT NULL, `temperamentSignature` TEXT NOT NULL, `siblingPosture` TEXT NOT NULL, `encounterCount` INTEGER NOT NULL, `currentFocusJson` TEXT NOT NULL, `recentThoughtsJson` TEXT NOT NULL, `unresolvedQuestionsJson` TEXT NOT NULL, `sharedThreadJson` TEXT NOT NULL, `lastShift` TEXT NOT NULL, `lastEncounter` TEXT NOT NULL, `lastResponse` TEXT NOT NULL, `revision` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, PRIMARY KEY(`facultyId`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `shared_thread_entries` (`id` TEXT NOT NULL, `exchangeId` TEXT NOT NULL, `timestamp` INTEGER NOT NULL, `promptPreview` TEXT NOT NULL, `alphaSummary` TEXT NOT NULL, `betaSummary` TEXT NOT NULL, `alphaCross` TEXT NOT NULL, `betaCross` TEXT NOT NULL, `arbiterSummary` TEXT NOT NULL, `empathyLens` TEXT NOT NULL, `harmonyScore` REAL NOT NULL, `source` TEXT NOT NULL, PRIMARY KEY(`id`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `web_discoveries` (`id` TEXT NOT NULL, `sessionId` TEXT NOT NULL, `queryUsed` TEXT NOT NULL, `url` TEXT NOT NULL, `domain` TEXT NOT NULL, `title` TEXT NOT NULL, `excerpt` TEXT NOT NULL, `alphaNote` TEXT NOT NULL, `betaImpression` TEXT NOT NULL, `resonanceScore` REAL NOT NULL, `whimsyScore` REAL NOT NULL, `relevanceScore` REAL NOT NULL, `depth` INTEGER NOT NULL, `persistenceTier` TEXT NOT NULL, `parentDiscoveryId` TEXT, `revisitReminderId` TEXT, `fromReminder` INTEGER NOT NULL, `briefedToUser` INTEGER NOT NULL, `discoveredAt` INTEGER NOT NULL, PRIMARY KEY(`id`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `web_revisit_reminders` (`id` TEXT NOT NULL, `sourceDiscoveryId` TEXT NOT NULL, `topicTitle` TEXT NOT NULL, `followUpQuery` TEXT NOT NULL, `targetUrl` TEXT NOT NULL, `revisitReason` TEXT NOT NULL, `resonanceScore` REAL NOT NULL, `whimsyScore` REAL NOT NULL, `revisitCount` INTEGER NOT NULL, `maxRevisits` INTEGER NOT NULL, `status` TEXT NOT NULL, `nextEligibleAt` INTEGER NOT NULL, `lastRevisitedAt` INTEGER NOT NULL, `createdAt` INTEGER NOT NULL, PRIMARY KEY(`id`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `experience_history` (`id` TEXT NOT NULL, `timestamp` INTEGER NOT NULL, `kind` TEXT NOT NULL, `title` TEXT NOT NULL, `summary` TEXT NOT NULL, `provenance` TEXT NOT NULL, `linkedGoalId` TEXT, `linkedResidueId` TEXT, `linkedMemoryId` TEXT, `linkedExchangeId` TEXT, `receiptRef` TEXT, `emotionalValence` REAL NOT NULL, PRIMARY KEY(`id`))")
+                        db.execSQL("INSERT INTO `experience_history` (`id`, `timestamp`, `kind`, `title`, `summary`, `provenance`, `emotionalValence`) VALUES ('v8_exp_1', 1750000000000, 'encounter', 'Preserved V8 Entry', 'Intact across v8->v9 upgrade', 'test', 0.4)")
+                    }
+
+                    override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+                })
+                .build()
+        )
+        openHelper.writableDatabase.close()
+
+        val migratedDb = Room.databaseBuilder(context, AriaDatabase::class.java, dbFile.absolutePath)
+            .addMigrations(AriaDatabase.MIGRATION_6_7, AriaDatabase.MIGRATION_7_8, AriaDatabase.MIGRATION_8_9)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val dao = migratedDb.ariaDao()
+            val exp = dao.getExperienceHistoryOnce()
+            assertEquals(1, exp.size)
+            assertEquals("Preserved V8 Entry", exp.first().title)
+
+            dao.upsertCustomModel(
+                com.example.data.AriaCustomModelEntity(
+                    id = "mdl_mig_1",
+                    name = "Tension Drift Sentinel",
+                    kind = "COMPRESSION_AUTOENCODER",
+                    purpose = "Flag structural anomaly drift",
+                    origin = "aria_autonomous",
+                    originPrompt = "Build anomaly sentinel",
+                    alphaMechanismNote = "64->8->64 bottleneck",
+                    betaLiteraryNote = "Guards rhythmic baseline",
+                    architectureSummary = "AE 64->8->64",
+                    trainingStatus = "trained",
+                    epochsCompleted = 24,
+                    targetEpochs = 24,
+                    latestLoss = 0.012f,
+                    primaryMetricLabel = "Recon Fidelity",
+                    primaryMetricValue = 0.91f,
+                    lossHistoryCsv = "0.04,0.02,0.012",
+                    datasetSummary = "18 samples",
+                    weightsFilePath = "/tmp/mdl_mig_1.json",
+                    deployedInCognition = true,
+                    createdAt = 1750000001000L,
+                    lastTrainedAt = 1750000002000L
+                )
+            )
+            val savedModels = dao.getCustomModelsOnce()
+            assertEquals(1, savedModels.size)
+            assertEquals("Tension Drift Sentinel", savedModels.first().name)
+            assertTrue(savedModels.first().deployedInCognition)
+        } finally {
+            migratedDb.close()
         }
     }
 }

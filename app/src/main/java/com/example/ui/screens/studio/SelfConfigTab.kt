@@ -31,6 +31,7 @@ import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.ModelTraining
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Tune
@@ -101,7 +102,8 @@ fun SelfConfigTab(
     onOpenInstallDiagnostics: () -> Unit = {},
     onRollbackConfig: (ConfigProposalEntity) -> Unit = {},
     onRollbackSelfWrite: (SelfWriteProposalEntity) -> Unit = {},
-    onRecoverOnboardCpuSafe: () -> Unit = {}
+    onRecoverOnboardCpuSafe: () -> Unit = {},
+    onOpenModelFoundry: () -> Unit = {}
 ) {
     val cfgMap = uiState.runtimeConfig.asMap()
     var selectedKey by remember { mutableStateOf("book_chunk") }
@@ -154,6 +156,38 @@ fun SelfConfigTab(
                         Icon(Icons.Rounded.BugReport, contentDescription = null, tint = BetaAmber)
                         Spacer(Modifier.width(6.dp))
                         Text("Open Install Blocker Overlay")
+                    }
+                }
+            }
+        }
+
+        // ── ARIA Self-Model Foundry Trigger ──────────────────────────────────
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, AlphaCyan.copy(alpha = 0.55f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Rounded.ModelTraining, contentDescription = null, tint = AlphaCyan)
+                        Text("ARIA Self-Model Foundry", style = MaterialTheme.typography.titleMedium, color = AlphaCyan)
+                    }
+                    Text(
+                        text = "Prompt ARIA (or let her autonomously decide) to synthesize, train, and deploy functional MLP classifiers, autoencoders, prosodic sequence LMs, Q-policy agents, and Hebbian attractors (${uiState.customModels.size} saved).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Button(
+                        onClick = onOpenModelFoundry,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("self_config_open_foundry_button")
+                    ) {
+                        Icon(Icons.Rounded.ModelTraining, contentDescription = null)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Open Self-Model Prompt Window")
                     }
                 }
             }

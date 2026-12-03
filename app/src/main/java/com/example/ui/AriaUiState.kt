@@ -9,6 +9,7 @@ import com.example.ai.QwenProtocol
 import com.example.ai.RecognizedObjectItem
 import com.example.ai.StochasticSwarmResult
 import com.example.aria.AffectiveState
+import com.example.aria.AriaModelKind
 import com.example.aria.BetaEmpathyLensSnapshot
 import com.example.aria.CorpusEntry
 import com.example.aria.ExpressionDecision
@@ -18,8 +19,11 @@ import com.example.aria.HarnessRunReport
 import com.example.aria.LivePatchCycleReport
 import com.example.aria.LoopBackEvaluation
 import com.example.aria.MigrationReadiness
+import com.example.aria.ModelInferenceResult
+import com.example.aria.ModelTrainingProgress
 import com.example.aria.PreLanguagePacket
 import com.example.aria.RuntimeConfigSnapshot
+import com.example.data.AriaCustomModelEntity
 import com.example.data.BeliefEntity
 import com.example.data.BookReadingSessionEntity
 import com.example.data.CapabilitySkillEntity
@@ -224,8 +228,14 @@ data class AriaUiState(
     val lastInferenceBackend: String = "Standby",
 
     // Emergent Epistemic Interiority & Autonomous Selfhood (ARIA v3.2)
-    val alphaFacultyState: FacultyStateSnapshot = FacultyStateSnapshot("alpha", "structural / analytic / causal"),
-    val betaFacultyState: FacultyStateSnapshot = FacultyStateSnapshot("beta", "empathetic / aesthetic / poetic"),
+    val alphaFacultyState: FacultyStateSnapshot = FacultyStateSnapshot(
+        name = "alpha",
+        role = "non-neurological savant / emergent code / automated simplicity"
+    ),
+    val betaFacultyState: FacultyStateSnapshot = FacultyStateSnapshot(
+        name = "beta",
+        role = "tenured literature professor / prosody & form / artistic nuance"
+    ),
     val sharedThread: List<SharedThreadEntryEntity> = emptyList(),
     val betaEmpathyLens: BetaEmpathyLensSnapshot = BetaEmpathyLensSnapshot(),
     val affectiveState: AffectiveState = AffectiveState(),
@@ -236,6 +246,16 @@ data class AriaUiState(
     val webDiscoveries: List<WebDiscoveryEntity> = emptyList(),
     val unbriefedDiscoveries: List<WebDiscoveryEntity> = emptyList(),
     val webRevisitReminders: List<WebRevisitReminderEntity> = emptyList(),
+
+    // ARIA Self-Model Foundry (Menu-Selectable GUI Prompt Window + Autonomous Creation)
+    val customModels: List<AriaCustomModelEntity> = emptyList(),
+    val isModelFoundryOpen: Boolean = false,
+    val selectedFoundryModelId: String? = null,
+    val isTrainingCustomModel: Boolean = false,
+    val foundryTrainingProgress: ModelTrainingProgress? = null,
+    val foundryStatusMessage: String? = null,
+    val foundryLastInference: ModelInferenceResult? = null,
+    val lastFoundryConsultationNote: String = "",
 
     // APK Install & Signature Blocker Diagnostics Overlay
     val isInstallDiagnosticsOpen: Boolean = false,

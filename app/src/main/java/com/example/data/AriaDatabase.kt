@@ -35,9 +35,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         SharedThreadEntryEntity::class,
         WebDiscoveryEntity::class,
         WebRevisitReminderEntity::class,
-        ExperienceRecordEntity::class
+        ExperienceRecordEntity::class,
+        AriaCustomModelEntity::class
     ],
-    version = 8,
+    version = 9,
     exportSchema = false
 )
 abstract class AriaDatabase : RoomDatabase() {
@@ -123,6 +124,39 @@ abstract class AriaDatabase : RoomDatabase() {
             }
         }
 
+        internal val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `aria_custom_models` (
+                        `id` TEXT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `kind` TEXT NOT NULL,
+                        `purpose` TEXT NOT NULL,
+                        `origin` TEXT NOT NULL,
+                        `originPrompt` TEXT NOT NULL,
+                        `alphaMechanismNote` TEXT NOT NULL,
+                        `betaLiteraryNote` TEXT NOT NULL,
+                        `architectureSummary` TEXT NOT NULL,
+                        `trainingStatus` TEXT NOT NULL,
+                        `epochsCompleted` INTEGER NOT NULL,
+                        `targetEpochs` INTEGER NOT NULL,
+                        `latestLoss` REAL NOT NULL,
+                        `primaryMetricLabel` TEXT NOT NULL,
+                        `primaryMetricValue` REAL NOT NULL,
+                        `lossHistoryCsv` TEXT NOT NULL,
+                        `datasetSummary` TEXT NOT NULL,
+                        `weightsFilePath` TEXT NOT NULL,
+                        `deployedInCognition` INTEGER NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        `lastTrainedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): AriaDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -130,7 +164,7 @@ abstract class AriaDatabase : RoomDatabase() {
                     AriaDatabase::class.java,
                     "aria_organism_v32.db"
                 )
-                    .addMigrations(MIGRATION_6_7, MIGRATION_7_8)
+                    .addMigrations(MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
                     .fallbackToDestructiveMigration(true)
                     .build()
                     .also { INSTANCE = it }

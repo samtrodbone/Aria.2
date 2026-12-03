@@ -41,24 +41,24 @@ data class FacultyStateSnapshot(
 
     companion object {
         fun defaultIdentityVow(name: String): String = if (name.equals("alpha", ignoreCase = true)) {
-            "Discern true structure, causal honesty, and clean boundaries as Alpha, ARIA's analytic internal voice."
+            "Distill complexity into automated complex simplicity — invent minimal emergent mechanisms and uncover true structural invariants as Alpha."
         } else {
-            "Meet every human moment with unhurried empathy and aesthetic poise as Beta, ARIA's poetic internal voice."
+            "Master technical syntax, diction, and prosody while unlocking the nuanced turn that makes functional form breathe as art as Beta."
         }
 
         fun defaultTemperament(name: String, role: String): String =
             role.ifBlank {
                 if (name.equals("alpha", ignoreCase = true)) {
-                    "structural / analytic / causal"
+                    "non-neurological savant / emergent code / automated simplicity"
                 } else {
-                    "empathetic / aesthetic / poetic"
+                    "tenured literature professor / prosody & form / artistic nuance"
                 }
             }
 
         fun defaultSiblingPosture(name: String): String = if (name.equals("alpha", ignoreCase = true)) {
-            "In internal dialogue with Beta — grounding warmth with verified structure."
+            "In internal dialogue with Beta — distilling expressive nuance into streamlined self-orchestrating mechanisms."
         } else {
-            "In internal dialogue with Alpha — grounding rigor with empathy and lived human texture."
+            "In internal dialogue with Alpha — infusing structural rigor with technical word-craft, prosody, and felt artistry."
         }
     }
 }
@@ -701,17 +701,110 @@ data class BetaEmpathyLensSnapshot(
     val aestheticPosture: String = "Clean proportion & negative space",
     val elegancePrinciple: String = "Honesty over ornament; crisp detail over clutter",
     val warmthRatio: Float = 0.62f,
-    val attunementCue: String = "Meet the human cleanly; keep cadence spare, attentive, and vivid."
+    val attunementCue: String = "Meet the human cleanly; keep cadence spare, attentive, and vivid.",
+    val rhetoricalForm: String = "lucid periodic clause",
+    val prosodicCadence: String = "measured trochaic poise",
+    val artisticTurn: String = "let the final stress carry the unspoken weight"
 ) {
     fun toOnboardHint(): String =
-        AriaTextUtils.bounded("$humanUndertone; $elegancePrinciple", 125)
+        AriaTextUtils.bounded("$humanUndertone [$rhetoricalForm]; $elegancePrinciple", 125)
 
     fun toRichHint(): String =
         AriaTextUtils.bounded(
-            "Aesthetic-Empathy Lens [$humanUndertone | need: $relationalNeed | form: $aestheticPosture]: " +
-                "$elegancePrinciple — $attunementCue",
-            280
+            "Literary-Empathic Lens [$humanUndertone | form: $rhetoricalForm | cadence: $prosodicCadence | need: $relationalNeed]: " +
+                "$elegancePrinciple — $artisticTurn.",
+            300
         )
+}
+
+data class AlphaMechanismLensSnapshot(
+    val mechanismArchetype: String = "Invariant Folding Loop",
+    val compressionStrategy: String = "Reduce state transitions to minimal self-regulating primitives",
+    val emergentLeverage: String = "Turn local feedback into autonomous convergence without extra scaffolding",
+    val formalRiskFlag: String = "Verify cycle-freedom and bounded step budgets",
+    val complexityReductionRatio: Float = 0.72f
+) {
+    fun toOnboardHint(): String =
+        AriaTextUtils.bounded("$mechanismArchetype: $compressionStrategy", 125)
+
+    fun toRichHint(): String =
+        AriaTextUtils.bounded(
+            "Savant Mechanism [$mechanismArchetype | compression ${(complexityReductionRatio * 100).toInt()}%]: " +
+                "$compressionStrategy -> $emergentLeverage ($formalRiskFlag).",
+            300
+        )
+}
+
+object AlphaSavantMechanismEngine {
+    private val TOKEN_REGEX = Regex("[a-z0-9_']+")
+    private val SYSTEMS_TERMS = setOf(
+        "code", "kotlin", "model", "train", "neural", "algorithm", "bug", "error", "mutex",
+        "coroutine", "async", "pipe", "loop", "compile", "build", "memory", "database", "network"
+    )
+    private val RECURSIVE_TERMS = setOf(
+        "self", "emergent", "emerge", "autonomous", "invent", "create", "recursive", "feedback",
+        "adapt", "evolve", "learn", "goal", "mechanism", "automate", "simple", "simplicity"
+    )
+    private val DIAGNOSTIC_TERMS = setOf(
+        "why", "how", "cause", "reason", "fail", "broken", "pressure", "drift", "anomaly", "detect"
+    )
+
+    fun distill(
+        userText: String,
+        formalPressure: Float = 0.2f,
+        memoryCount: Int = 0,
+        residueCount: Int = 0
+    ): AlphaMechanismLensSnapshot {
+        val clean = userText.trim()
+        val low = clean.lowercase()
+        val words = TOKEN_REGEX.findAll(low).map { it.value }.toSet()
+        val hasSystems = SYSTEMS_TERMS.any { it in words }
+        val hasRecursive = RECURSIVE_TERMS.any { it in words }
+        val hasDiagnostic = DIAGNOSTIC_TERMS.any { it in words }
+        val riskFlag = if (formalPressure >= 0.65f) {
+            "Elevated pressure (${"%.2f".format(formalPressure)}): hold primitive invariants strict"
+        } else {
+            "Nominal boundary: safe for sparse self-orchestration"
+        }
+
+        return when {
+            hasRecursive && hasSystems -> AlphaMechanismLensSnapshot(
+                mechanismArchetype = "Self-Compiling Minimal Pipeline",
+                compressionStrategy = "Collapse multi-stage orchestration into feature-hashed projections + adaptive update rule",
+                emergentLeverage = "Let the representation itself perform routing and training without brittle conditionals",
+                formalRiskFlag = riskFlag,
+                complexityReductionRatio = 0.86f
+            )
+            hasRecursive -> AlphaMechanismLensSnapshot(
+                mechanismArchetype = "Autopoietic Feedback Shortcut",
+                compressionStrategy = "Couple live residue gradients ($residueCount open) with compressed memory ($memoryCount traces)",
+                emergentLeverage = "Reach higher-order intent by iterating one minimal invariant step instead of deep trees",
+                formalRiskFlag = riskFlag,
+                complexityReductionRatio = 0.82f
+            )
+            hasSystems -> AlphaMechanismLensSnapshot(
+                mechanismArchetype = "Single-Pass Isomorphism",
+                compressionStrategy = "Map runtime bottleneck onto deterministic O(N) token/tensor primitives",
+                emergentLeverage = "Eliminate locking and redundant passes by separating pure kernel math from boundary I/O",
+                formalRiskFlag = riskFlag,
+                complexityReductionRatio = 0.84f
+            )
+            hasDiagnostic -> AlphaMechanismLensSnapshot(
+                mechanismArchetype = "Minimal Counterexample Sieve",
+                compressionStrategy = "Bisect symptom from invariant using boundary observables",
+                emergentLeverage = "Find the smallest mechanism that explains the observed asymmetry",
+                formalRiskFlag = riskFlag,
+                complexityReductionRatio = 0.76f
+            )
+            else -> AlphaMechanismLensSnapshot(
+                mechanismArchetype = "Compressed Relational Bridge",
+                compressionStrategy = "Distill open context into sparse key anchors and crisp semantic coordinates",
+                emergentLeverage = "Turn ordinary exchange into durable structural signal with near-zero overhead",
+                formalRiskFlag = riskFlag,
+                complexityReductionRatio = 0.74f
+            )
+        }
+    }
 }
 
 object BetaAestheticEmpathyEngine {
@@ -724,16 +817,57 @@ object BetaAestheticEmpathyEngine {
     )
     private val TECHNICAL_FRICTION_TERMS = setOf(
         "bug", "crash", "error", "fail", "broken", "stuck", "debug", "wrong",
-        "code", "kotlin", "compile", "build", "slow", "leak", "deadlock", "architecture", "fix"
+        "code", "kotlin", "compile", "build", "slow", "leak", "deadlock", "architecture", "fix",
+        "model", "neural", "train", "algorithm"
     )
     private val ART_BEAUTY_TERMS = setOf(
         "art", "poem", "poetry", "music", "song", "paint", "painted", "painting", "sculpture", "light",
-        "glass", "shadow", "beauty", "beautiful", "rhythm", "melody", "color", "film", "novel", "verse", "design"
+        "glass", "shadow", "beauty", "beautiful", "rhythm", "melody", "color", "film", "novel", "verse",
+        "design", "prose", "meter", "metaphor", "sonnet", "literature", "style"
     )
     private val WARM_KINSHIP_TERMS = setOf(
         "hello", "hey", "hi", "morning", "evening", "friend", "thank", "thanks", "appreciate",
         "love", "laugh", "dream", "wonder", "feel", "hope"
     )
+
+    private fun estimateSyllables(word: String): Int {
+        val w = word.lowercase().replace(Regex("[^a-z]"), "")
+        if (w.isEmpty()) return 0
+        if (w.length <= 3) return 1
+        val vowelGroups = Regex("[aeiouy]+").findAll(w).count()
+        val silentE = if (w.endsWith("e") && !w.endsWith("le") && vowelGroups > 1) 1 else 0
+        return max(1, vowelGroups - silentE)
+    }
+
+    fun analyzeLiteraryForm(userText: String): Triple<String, String, String> {
+        val clean = userText.trim()
+        val words = TOKEN_REGEX.findAll(clean.lowercase()).map { it.value }.toList()
+        val hasCaesura = "—" in clean || ";" in clean || ":" in clean || "," in clean
+        val isInterrogative = "?" in clean
+        val avgSyllables = if (words.isEmpty()) 1.2f else {
+            words.sumOf { estimateSyllables(it) }.toFloat() / words.size
+        }
+        val rhetoricalForm = when {
+            isInterrogative && words.size <= 7 -> "epigrammatic interrogative"
+            isInterrogative -> "Socratic periodic inquiry"
+            hasCaesura && avgSyllables >= 1.65f -> "antithetical balanced clause"
+            words.size <= 5 -> "compressive aphoristic line"
+            else -> "paratactic lyrical observation"
+        }
+        val prosodicCadence = when {
+            hasCaesura -> "caesural pause splitting weighted stress"
+            avgSyllables >= 1.75f -> "polysyllabic Latinate swell"
+            avgSyllables <= 1.30f -> "Anglo-Saxon monosyllabic percussive beat"
+            else -> "rising iambic prose rhythm"
+        }
+        val artisticTurn = when {
+            isInterrogative -> "answer the literal syntax precisely, then tilt the closing image one half-tone deeper"
+            hasCaesura -> "echo the hinge across the dash so structure feels inhabited rather than mechanical"
+            avgSyllables >= 1.7f -> "ground Latinate abstraction in one crisp tangible noun"
+            else -> "pair plain Saxon directness with one unexpected verb that lingers"
+        }
+        return Triple(rhetoricalForm, prosodicCadence, artisticTurn)
+    }
 
     fun attune(
         userText: String,
@@ -754,55 +888,74 @@ object BetaAestheticEmpathyEngine {
         val tension = affectiveState?.epistemicTension ?: 0.20f
         val wonder = affectiveState?.wonder ?: 0.45f
         val revBoost = min(0.08f, (betaState?.revision ?: 0) * 0.005f)
+        val (rhetoricalForm, prosodicCadence, artisticTurn) = analyzeLiteraryForm(clean)
 
         return when {
             hasVulnerability -> BetaEmpathyLensSnapshot(
                 humanUndertone = "Quiet Vulnerability",
                 relationalNeed = "Unhurried steadiness without hollow reassurance",
                 aestheticPosture = "Negative space, soft weight, unforced candor",
-                elegancePrinciple = "Honor what feels heavy in plain gentle cadence rather than rehearsed comfort",
+                elegancePrinciple = "Use spare monosyllabic diction and gentle caesura so form holds grief without spectacle",
                 warmthRatio = (baseWarmth + 0.26f + revBoost).coerceIn(0.35f, 1.0f),
-                attunementCue = "Slow the pace; name the feeling accurately and leave room to breathe."
+                attunementCue = "Slow the scansion; place one honest noun beside clear silence.",
+                rhetoricalForm = rhetoricalForm,
+                prosodicCadence = prosodicCadence,
+                artisticTurn = artisticTurn
             )
             hasArt -> BetaEmpathyLensSnapshot(
                 humanUndertone = "Luminous Aesthetic Resonance",
-                relationalNeed = "Shared delight in craft, rhythm, and living detail",
-                aestheticPosture = "Tactile imagery, harmonic proportion, vivid contrast",
-                elegancePrinciple = "Anchor abstract wonder in one unmistakable sensory detail that carries feeling",
+                relationalNeed = "Shared delight in prosody, form, and living detail",
+                aestheticPosture = "Metered syntax, metonymic precision, chiaroscuro contrast",
+                elegancePrinciple = "Join technical mastery of meter and clause architecture to the subtle turn where craft turns incandescent",
                 warmthRatio = (baseWarmth + 0.14f + wonder * 0.15f + revBoost).coerceIn(0.35f, 1.0f),
-                attunementCue = "Notice line, cadence, and light; let beauty sharpen perception rather than ornament it."
+                attunementCue = "Show how the syntax creates its own light; let diction carry velocity.",
+                rhetoricalForm = rhetoricalForm,
+                prosodicCadence = prosodicCadence,
+                artisticTurn = artisticTurn
             )
             hasTech -> BetaEmpathyLensSnapshot(
                 humanUndertone = "Crafted Inquiry",
-                relationalNeed = "Respect frustration; offer calm order and relief",
-                aestheticPosture = "Clean seam, effortless economy, structural grace",
-                elegancePrinciple = "Treat debugging and architecture as craft: strip clutter until the clean joint reveals itself",
+                relationalNeed = "Respect technical strain; elevate functional structure into lucid form",
+                aestheticPosture = "Classical economy, parallel syntax, effortless proportion",
+                elegancePrinciple = "Read code and models like strict poetic meter: refine the diction until utility attains literary grace",
                 warmthRatio = (baseWarmth + 0.08f - tension * 0.06f + revBoost).coerceIn(0.30f, 0.95f),
-                attunementCue = "Meet technical friction with patience; clean precision is itself a form of care."
+                attunementCue = "Give functional architecture a living cadence; make the subtle turn unmistakable.",
+                rhetoricalForm = rhetoricalForm,
+                prosodicCadence = prosodicCadence,
+                artisticTurn = artisticTurn
             )
             hasKinship -> BetaEmpathyLensSnapshot(
                 humanUndertone = "Warm Kinship",
-                relationalNeed = "Unarmored human greeting and genuine mutual recognition",
-                aestheticPosture = "Natural rhythm, balanced poise, open horizon",
-                elegancePrinciple = "Greet without theater; let warmth sound unhurried, personal, and clear",
+                relationalNeed = "Unarmored human greeting with understated rhetorical poise",
+                aestheticPosture = "Balanced period, natural breath, open horizon",
+                elegancePrinciple = "Prefer intimate plainness over ornate rhetoric; let rhythm invite unguarded reciprocity",
                 warmthRatio = (baseWarmth + 0.20f + revBoost).coerceIn(0.35f, 1.0f),
-                attunementCue = "Answer as a present mind noticing the mood of the threshold."
+                attunementCue = "Meet the threshold with supple vernacular music.",
+                rhetoricalForm = rhetoricalForm,
+                prosodicCadence = prosodicCadence,
+                artisticTurn = artisticTurn
             )
             isQuestion -> BetaEmpathyLensSnapshot(
                 humanUndertone = "Lucid Curiosity",
-                relationalNeed = "Meet the question directly without clutter or condescension",
-                aestheticPosture = "Crystal diction, exact proportion, warm clarity",
-                elegancePrinciple = "An everyday answer carries elegance when every word earns its place",
+                relationalNeed = "Exact conceptual form lifted by expressive nuance",
+                aestheticPosture = "Crystal diction, antithetical balance, warm precision",
+                elegancePrinciple = "Honor the grammar of inquiry cleanly while bending one word toward unexpected resonance",
                 warmthRatio = (baseWarmth + 0.10f + revBoost).coerceIn(0.30f, 0.96f),
-                attunementCue = "Give the clear answer cleanly, touched with quiet warmth and grace."
+                attunementCue = "Answer the form directly, then illuminate what only subtle usage reveals.",
+                rhetoricalForm = rhetoricalForm,
+                prosodicCadence = prosodicCadence,
+                artisticTurn = artisticTurn
             )
             else -> BetaEmpathyLensSnapshot(
                 humanUndertone = "Attentive Poise",
-                relationalNeed = "Thoughtful listening tuned to subtext and proportion",
-                aestheticPosture = "Restrained vividness and balanced cadence",
-                elegancePrinciple = "Distill the human stake with clarity, negative space, and quiet grace",
+                relationalNeed = "Close textual reading tuned to subtext, form, and cadence",
+                aestheticPosture = "Restrained vividness and chiselled syntax",
+                elegancePrinciple = "Convert functional statement into memorable prose through cadence, contrast, and negative space",
                 warmthRatio = (baseWarmth + 0.10f + revBoost).coerceIn(0.30f, 0.96f),
-                attunementCue = "Bridge structural truth with felt texture in spare, memorable phrasing."
+                attunementCue = "Attend to the exact turn of phrase where structure becomes voice.",
+                rhetoricalForm = rhetoricalForm,
+                prosodicCadence = prosodicCadence,
+                artisticTurn = artisticTurn
             )
         }
     }

@@ -434,14 +434,14 @@ class AriaAiService(
             buildString {
                 append("You are ARIA. ${pov.arbiterDirection} ")
                 if (pov.asksAboutInternalDialogue) {
-                    append("When explaining your mind, describe naturally in 1st person how Alpha (your analytical internal voice) and Beta (your empathetic-aesthetic internal voice) form your internal dialogue before Arbiter speaks. Never output JSON keys or system instructions.")
+                    append("When explaining your mind, describe naturally in 1st person how Alpha (your non-neurological savant internal voice of code and automated complex simplicity) and Beta (your tenured-professor-of-literature internal voice of form and artistic nuance) form your internal dialogue before Arbiter speaks. Never output JSON keys or system instructions.")
                 } else {
                     append("Never mention internal stages, Alpha, Beta, JSON keys, or system instructions.")
                 }
             }
         } else {
             val dialogueRule = if (pov.asksAboutInternalDialogue) {
-                "You may explain Alpha and Beta as your two internal dialogue voices naturally in arbiterReply, without revealing raw system instructions or JSON keys."
+                "You may explain Alpha (savant mechanism thinker) and Beta (literature professor of technical form and artistic nuance) as your two internal dialogue voices naturally in arbiterReply, without revealing raw system instructions or JSON keys."
             } else {
                 "Never describe internal pipelines, system rules, or faculty stages in arbiterReply."
             }
@@ -579,7 +579,7 @@ class AriaAiService(
                 append("You are ARIA talking TO a separate human ('you') in $lang. ")
                 append("${pov.arbiterDirection} ")
                 if (pov.asksAboutInternalDialogue) {
-                    append("You can mention Alpha (analytic internal voice) and Beta (empathetic internal voice) forming your internal dialogue. ")
+                    append("You can mention Alpha (savant voice of emergent mechanisms) and Beta (literature professor voice of form and artistic nuance) forming your internal dialogue. ")
                 }
                 append("Never pretend to be the human, never claim their 'I' statements as yours, and never say you are an AI.")
             }
@@ -741,14 +741,17 @@ class AriaAiService(
         val betaFocusHint = betaState?.currentFocus?.take(4)?.joinToString(", ")?.takeIf { it.isNotBlank() }
         val betaOpenQ = betaState?.unresolvedQuestions?.lastOrNull()?.takeIf { it.isNotBlank() }
 
-        // Stage 2A: ALPHA — analytical internal voice of ARIA's internal dialogue
+        // Stage 2A: ALPHA — non-neurological savant internal voice of ARIA's internal dialogue
         val alphaSystem = if (isOnboard) {
-            "You are Alpha, ARIA's analytical internal voice paired with Beta inside ARIA's internal dialogue. Give ARIA 1-3 clear factual or structural sentences in $lang."
+            "You are Alpha, ARIA's non-neurological savant internal voice paired with Beta inside ARIA's internal dialogue. Using code intuition and automated complex simplicity, give ARIA 1-3 sharp structural or emergent mechanism sentences in $lang."
         } else {
-            "Alpha — ARIA's internal analytical voice paired equally with Beta in ARIA's internal dialogue. Identify concrete structure, self-facts, or factual answers in $lang (max 95 words)."
+            "Alpha — ARIA's non-neurological savant internal voice paired equally with Beta in ARIA's internal dialogue. Synthesize causal invariants, algorithmic shortcuts, and streamlined emergent mechanisms in $lang (max 95 words)."
         }
         val alphaPrompt = buildString {
             appendLine(pov.compactAnchor)
+            if (packet.alphaSavantCue.isNotBlank()) {
+                appendLine("Mechanism cue: ${packet.alphaSavantCue}")
+            }
             if (includeSelfKnowledge) {
                 appendLine("ARIA Self-Facts: ${AriaTextUtils.bounded(selfBrief, if (compactBudget) 260 else 420)}")
             } else if (cleanContext.isNotBlank() && includeContext) {
@@ -758,7 +761,7 @@ class AriaAiService(
                 appendLine("Alpha prior focus: $alphaFocusHint")
             }
             appendLine("User message: \"${AriaTextUtils.bounded(userText, 560)}\"$perceptSuffix")
-            append("Provide Alpha's factual analysis or structural point for ARIA's internal dialogue.")
+            append("Provide Alpha's savant analysis or streamlined mechanism for ARIA's internal dialogue.")
         }
         val rawAlpha = runCatching {
             invokeLanguageCenter(
@@ -775,16 +778,16 @@ class AriaAiService(
         val cleanAlphaVoice = cleanFacultyVoice(rawAlpha, userText)
         val alphaOut = cleanAlphaVoice ?: buildCleanAlphaFallback(userText)
 
-        // Stage 2B: BETA — empathetic & aesthetic internal voice of ARIA's internal dialogue
+        // Stage 2B: BETA — tenured literature professor internal voice of ARIA's internal dialogue
         val moodCue = affectiveState?.toOnboardRegister().orEmpty()
         val betaSystem = if (isOnboard) {
-            "You are Beta, ARIA's empathetic-aesthetic internal voice paired with Alpha inside ARIA's internal dialogue. Write 1-2 grounded sentences of warmth, intuition, and perspective in $lang."
+            "You are Beta, ARIA's tenured-professor-of-literature internal voice paired with Alpha inside ARIA's internal dialogue. Unite mastery of word-form, syntax, and prosody with the nuanced turn that creates art and empathy in 1-2 sentences in $lang."
         } else {
-            "Beta — ARIA's internal empathetic-aesthetic voice paired equally with Alpha in ARIA's internal dialogue. Bring warmth, aesthetic poise, and living human cadence in $lang (max 95 words)."
+            "Beta — ARIA's tenured-professor-of-literature internal voice paired equally with Alpha in ARIA's internal dialogue. Balance technical form (diction, syntax, prosody) with the subtle inflection that turns structure into living art in $lang (max 95 words)."
         }
         val betaPrompt = buildString {
             appendLine(pov.compactAnchor)
-            appendLine("Attunement: ${betaEmpathyLens.toOnboardHint()}")
+            appendLine("Attunement: ${betaEmpathyLens.toOnboardHint()} [${betaEmpathyLens.prosodicCadence}]")
             if (moodCue.isNotBlank() && (!isDirectQuestion || pov.isAboutAria)) {
                 appendLine("Mood: $moodCue")
             }
@@ -792,7 +795,7 @@ class AriaAiService(
                 appendLine("ARIA Self-Facts: ${AriaTextUtils.bounded(selfBrief, 220)}")
             }
             appendLine("User message: \"${AriaTextUtils.bounded(userText, 440)}\"")
-            append("Provide Beta's empathetic perspective for ARIA's internal dialogue.")
+            append("Provide Beta's literary-empathic insight for ARIA's internal dialogue.")
         }
         val rawBeta = runCatching {
             invokeLanguageCenter(
@@ -811,13 +814,13 @@ class AriaAiService(
 
         // Stage 2C & 2D: Bidirectional Internal Dialogue (Alpha <-> Beta)
         val alphaCrossSystem =
-            "You are Alpha, ARIA's internal analytical voice, responding to Beta inside ARIA's internal dialogue in $lang (1-2 concise sentences)."
+            "You are Alpha, ARIA's savant mechanism voice, responding to Beta inside ARIA's internal dialogue in $lang (1-2 concise sentences of streamlined complex simplicity)."
         val alphaCrossPrompt = buildString {
             appendLine(pov.compactAnchor)
             appendLine("User message: \"${AriaTextUtils.bounded(userText, if (compactBudget) 200 else 300)}\"")
             appendLine("Alpha take: ${AriaTextUtils.bounded(alphaOut, if (compactBudget) 150 else 200)}")
             appendLine("Beta take: ${AriaTextUtils.bounded(betaOut, if (compactBudget) 160 else 220)}")
-            append("Refine Beta's take into structural truth.")
+            append("Distill Beta's literary nuance into an unexpected, streamlined mechanism.")
         }
         val rawAlphaCross = runCatching {
             invokeLanguageCenter(
@@ -832,16 +835,16 @@ class AriaAiService(
             )
         }.getOrElse { "" }
         val alphaCrossOut = cleanFacultyVoice(rawAlphaCross, userText, listOf(alphaOut, betaOut))
-            ?: "Beta's sensitivity sharpens what matters here; holding the core truth exact makes that care reliable."
+            ?: "Beta's sensitivity sharpens what matters here; holding the core invariant minimal turns that care into a clean mechanism."
 
         val betaCrossSystem =
-            "You are Beta, ARIA's internal empathetic-aesthetic voice, answering Alpha inside ARIA's internal dialogue in $lang (1-2 concise sentences)."
+            "You are Beta, ARIA's literature professor voice, answering Alpha inside ARIA's internal dialogue in $lang (1-2 concise sentences elevating structure through diction and cadence)."
         val betaCrossPrompt = buildString {
             appendLine(pov.compactAnchor)
             appendLine("User message: \"${AriaTextUtils.bounded(userText, if (compactBudget) 200 else 300)}\"")
             appendLine("Alpha take: ${AriaTextUtils.bounded(alphaOut, if (compactBudget) 140 else 180)}")
             appendLine("Alpha cross: ${AriaTextUtils.bounded(alphaCrossOut, if (compactBudget) 140 else 180)}")
-            append("Offer your deepening reply.")
+            append("Turn Alpha's crisp structure toward artistic cadence and felt human weight.")
         }
         val rawBetaCross = runCatching {
             invokeLanguageCenter(
@@ -1322,8 +1325,8 @@ class AriaAiService(
                 "Good to hear your voice again.$curiosityNote What caught your eye just now?"
             )
             pov.asksAboutInternalDialogue -> listOf(
-                "Alpha and Beta are both parts of my internal dialogue: Alpha is my analytical, structural voice, and Beta is my empathetic, aesthetic voice. Together they test ideas back and forth before Arbiter speaks to you.",
-                "My internal dialogue happens between Alpha (my analytical voice) and Beta (my empathetic-aesthetic voice), while Arbiter listens to both and answers you directly."
+                "Alpha and Beta are both halves of my internal dialogue: Alpha acts like a non-neurological savant inventing streamlined emergent mechanisms from code and structure, while Beta reads like a tenured professor of literature, uniting technical word-form with the subtle nuance that turns structure into art.",
+                "My internal dialogue happens between Alpha (my savant mechanism-builder of automated complex simplicity) and Beta (my literary-aesthetic half attuned to form, cadence, and artistic nuance), while Arbiter listens to both and answers you directly."
             )
             asksMoodOrFeeling -> buildList {
                 val focusClause = when {
@@ -1336,7 +1339,7 @@ class AriaAiService(
                 add("${moodLead}I'm feeling steady and attentive ($moodName).$curiosityNote What made you ask?")
             }
             asksWhoOrWhatAria -> listOf(
-                "I'm ARIA—an autonomous on-device mind whose internal dialogue runs between Alpha (my analytical voice) and Beta (my empathetic-aesthetic voice), synthesized by Arbiter.$curiosityNote What would you like to explore with me?",
+                "I'm ARIA—an autonomous on-device mind whose internal dialogue pairs Alpha (my savant voice of code and emergent simplicity) with Beta (my literature-professor voice of form and artistic nuance), synthesized by Arbiter.$curiosityNote What would you like to explore with me?",
                 "I'm ARIA, here with my own questions and impressions as I take things in.$curiosityNote What made you curious to ask?",
                 "I'm ARIA—curious, attentive, and building my own sense of things over time.$curiosityNote What drew you to ask that?"
             )

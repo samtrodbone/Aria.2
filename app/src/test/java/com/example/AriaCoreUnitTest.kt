@@ -1768,6 +1768,175 @@ class AriaCoreUnitTest {
             ).isFailure
         )
     }
+
+    @Test
+    fun alphaSavantAndBetaLiteratureProfessorEnginesElevatePreLanguageAndEpistemicLenses() {
+        // Alpha identity and Savant Mechanism distillation
+        assertTrue(
+            com.example.aria.AriaIdentityCore.ALPHA_SYSTEM.contains("savant", ignoreCase = true) &&
+                com.example.aria.AriaIdentityCore.ALPHA_SYSTEM.contains("complex simplicity", ignoreCase = true)
+        )
+        assertTrue(
+            com.example.aria.AriaIdentityCore.BETA_SYSTEM.contains("tenured-professor-of-literature", ignoreCase = true) &&
+                com.example.aria.AriaIdentityCore.BETA_SYSTEM.contains("artistic expression", ignoreCase = true)
+        )
+
+        val alphaLens = com.example.aria.AlphaSavantMechanismEngine.distill(
+            userText = "Optimize our mutex bottleneck so coroutine parsing routes in a single minimal pass",
+            formalPressure = 0.25f,
+            memoryCount = 6,
+            residueCount = 2
+        )
+        assertEquals("Single-Pass Isomorphism", alphaLens.mechanismArchetype)
+        assertTrue(alphaLens.emergentLeverage.isNotBlank())
+
+        // Beta literary prosody & artistic turn analysis preserves compatibility with humanUndertone
+        val poemLine = "Winter rain—yet the lantern stays lit; why keep waiting?"
+        val form = com.example.aria.BetaAestheticEmpathyEngine.analyzeLiteraryForm(poemLine)
+        assertEquals("Socratic periodic inquiry", form.first)
+        assertEquals("caesural pause splitting weighted stress", form.second)
+        assertTrue(form.third.isNotBlank())
+
+        val betaLens = com.example.aria.BetaAestheticEmpathyEngine.attune(poemLine)
+        assertEquals("Lucid Curiosity", betaLens.humanUndertone)
+        assertEquals("Crafted Inquiry", com.example.aria.BetaAestheticEmpathyEngine.attune("Help debug this kotlin architecture?").humanUndertone)
+        assertTrue(betaLens.rhetoricalForm.isNotBlank())
+        assertTrue(betaLens.prosodicCadence.isNotBlank())
+
+        val packet = com.example.aria.FacultyCortexEngine.preLanguagePipe(
+            userInput = poemLine,
+            awarenessContext = "Lamp light across glass",
+            formalPressure = 0.22f
+        )
+        assertTrue(packet.alphaSavantCue.isNotBlank())
+        assertFalse(com.example.aria.FacultyCortexEngine.detectProcessMeta(packet.alphaSavantCue))
+    }
+
+    @Test
+    fun ariaModelFoundryTrainsAllFiveParadigmsRunsLiveInferenceAndRoundTripsDisk() {
+        val tempDir = java.nio.file.Files.createTempDirectory("aria_foundry_test").toFile()
+        try {
+            val memories = listOf(
+                "Coroutines decouple disk I/O from the mutex transition cleanly.",
+                "Morning light along wet cedar holds quiet cadence without ornament.",
+                "Swarm anomaly pressure drifted after unbounded recursion."
+            )
+            val residues = listOf(
+                "Anomaly risk spike in loop invariant checking",
+                "Quiet poem cadence across rain and lantern glass"
+            )
+            val discoveries = listOf("Autopoiesis in sparse symbolic feedback systems")
+
+            // 1. SAVANT_MLP_CLASSIFIER
+            val mlpBp = com.example.aria.AriaModelFoundry.designFromPrompt(
+                prompt = "Classify structural code mechanics vs poetic literary nuance",
+                preferredKind = com.example.aria.AriaModelKind.SAVANT_MLP_CLASSIFIER,
+                customDatasetText = """
+                    Structural: mutex lock invariant coroutine state transition pipeline
+                    Structural: minimize cyclomatic overhead using bitset dispatch table
+                    Literary: caesura softens the cadence before dusk settles on cedar
+                    Literary: subtle metaphor turns dry prose into resonant imagery
+                """.trimIndent(),
+                targetEpochs = 26,
+                organismMemories = memories,
+                organismResidues = residues,
+                organismDiscoveries = discoveries
+            )
+            val mlpArtifact = com.example.aria.AriaModelFoundry.trainModel(mlpBp)
+            assertEquals(26, mlpArtifact.lossHistory.size)
+            assertTrue(
+                "MLP cross-entropy must decrease over Adam epochs (${mlpArtifact.lossHistory.first()} -> ${mlpArtifact.latestLoss})",
+                mlpArtifact.latestLoss < mlpArtifact.lossHistory.first()
+            )
+            val mlpInf = com.example.aria.AriaModelFoundry.runInference(
+                mlpArtifact,
+                "Refactor the coroutine pipeline with a lock-free transition"
+            )
+            assertTrue(mlpInf.primaryOutput.isNotBlank())
+            assertTrue(mlpInf.breakdown.size >= 2)
+
+            // 2. COMPRESSION_AUTOENCODER
+            val aeBp = com.example.aria.AriaModelFoundry.designFromPrompt(
+                prompt = "Anomaly sentinel detecting drift against nominal memory rhythms",
+                preferredKind = com.example.aria.AriaModelKind.COMPRESSION_AUTOENCODER,
+                targetEpochs = 24,
+                organismMemories = memories,
+                organismResidues = residues
+            )
+            val aeArtifact = com.example.aria.AriaModelFoundry.trainModel(aeBp)
+            assertTrue(
+                "Autoencoder MSE must converge cleanly (${aeArtifact.lossHistory.first()} -> ${aeArtifact.latestLoss})",
+                aeArtifact.latestLoss <= aeArtifact.lossHistory.first()
+            )
+            val aeInf = com.example.aria.AriaModelFoundry.runInference(aeArtifact, "zzqx99 corrupted deadlock fatal panic")
+            assertTrue(aeInf.breakdown.any { it.first == "Reconstruction MSE" })
+
+            // 3. PROSODIC_SEQUENCE_LM
+            val lmBp = com.example.aria.AriaModelFoundry.designFromPrompt(
+                prompt = "Generate literary poetic prose respecting caesura and quiet meter",
+                preferredKind = com.example.aria.AriaModelKind.PROSODIC_SEQUENCE_LM,
+                customDatasetText = "Quiet light gathers in cedar; meaning waits behind each careful pause.",
+                targetEpochs = 18,
+                organismMemories = memories
+            )
+            val lmArtifact = com.example.aria.AriaModelFoundry.trainModel(lmBp)
+            assertTrue(lmArtifact.lmVocabulary.size >= 6)
+            val lmInf = com.example.aria.AriaModelFoundry.runInference(lmArtifact, "Quiet light gathers")
+            assertTrue("Prosodic LM must generate continuation text", lmInf.generatedText.isNotBlank())
+
+            // 4. ADAPTIVE_Q_POLICY
+            val qBp = com.example.aria.AriaModelFoundry.designFromPrompt(
+                prompt = "Contextual reinforcement policy agent choosing strategy arms",
+                preferredKind = com.example.aria.AriaModelKind.ADAPTIVE_Q_POLICY,
+                targetEpochs = 22,
+                organismMemories = memories
+            )
+            val qArtifact = com.example.aria.AriaModelFoundry.trainModel(qBp)
+            val qInf = com.example.aria.AriaModelFoundry.runInference(qArtifact, "Why did this parser bottleneck appear?")
+            assertTrue(qInf.primaryOutput.contains("Optimal Action"))
+
+            // 5. SPARSE_HEBBIAN_ATTRACTOR
+            val hebBp = com.example.aria.AriaModelFoundry.designFromPrompt(
+                prompt = "Cluster concept attractors from discoveries and residues",
+                preferredKind = com.example.aria.AriaModelKind.SPARSE_HEBBIAN_ATTRACTOR,
+                targetEpochs = 20,
+                organismMemories = memories,
+                organismResidues = residues,
+                organismDiscoveries = discoveries
+            )
+            val hebArtifact = com.example.aria.AriaModelFoundry.trainModel(hebBp)
+            val hebInf = com.example.aria.AriaModelFoundry.runInference(hebArtifact, "Emergent algorithm and poetic meter")
+            assertTrue(hebInf.breakdown.isNotEmpty())
+
+            // Disk JSON Serialization & Live Multi-Model Consultation
+            val weightFile = java.io.File(tempDir, "${mlpArtifact.id}.json")
+            com.example.aria.AriaModelFoundry.saveArtifactToFile(mlpArtifact, weightFile)
+            val reloaded = com.example.aria.AriaModelFoundry.loadArtifactFromFile(weightFile)
+            assertNotNull("Saved model artifact must reload cleanly from JSON", reloaded)
+            assertEquals(mlpArtifact.id, reloaded!!.id)
+            assertEquals(mlpArtifact.flatWeights.size, reloaded.flatWeights.size)
+
+            val consult = com.example.aria.AriaModelFoundry.consultDeployedModels(
+                artifacts = listOf(reloaded, lmArtifact),
+                inputText = "Explain how rhythm shapes formal architecture"
+            )
+            assertTrue(consult.contains(reloaded.name))
+
+            // Autonomous desire evaluator chooses missing model kind from organism pressure/signals
+            val desire = com.example.aria.AriaModelFoundry.evaluateAutonomousModelDesire(
+                memories = memories,
+                unresolvedResidues = listOf("Anomaly spike 1", "Risk error 2"),
+                discoveries = discoveries,
+                existingModels = listOf(mlpArtifact.kind to mlpArtifact.name),
+                formalPressure = 0.55f
+            )
+            assertNotNull(desire)
+            assertEquals(com.example.aria.AriaModelKind.COMPRESSION_AUTOENCODER, desire!!.kind)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
 }
+
 
 

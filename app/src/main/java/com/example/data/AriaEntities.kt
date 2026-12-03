@@ -371,3 +371,28 @@ data class ExperienceRecordEntity(
     val receiptRef: String? = null,
     val emotionalValence: Float = 0f
 )
+
+@Entity(tableName = "aria_custom_models")
+data class AriaCustomModelEntity(
+    @PrimaryKey val id: String,
+    val name: String,
+    val kind: String,
+    val purpose: String,
+    val origin: String, // "user_prompt" | "aria_autonomous"
+    val originPrompt: String,
+    val alphaMechanismNote: String,
+    val betaLiteraryNote: String,
+    val architectureSummary: String,
+    val trainingStatus: String, // "designed" | "training" | "trained" | "failed"
+    val epochsCompleted: Int,
+    val targetEpochs: Int,
+    val latestLoss: Float,
+    val primaryMetricLabel: String,
+    val primaryMetricValue: Float,
+    val lossHistoryCsv: String,
+    val datasetSummary: String,
+    val weightsFilePath: String,
+    val deployedInCognition: Boolean,
+    val createdAt: Long,
+    val lastTrainedAt: Long
+)

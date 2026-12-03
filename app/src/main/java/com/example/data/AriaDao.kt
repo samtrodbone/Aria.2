@@ -280,5 +280,23 @@ interface AriaDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertExperienceRecord(item: ExperienceRecordEntity)
+
+    @Query("SELECT * FROM aria_custom_models ORDER BY lastTrainedAt DESC, createdAt DESC LIMIT 60")
+    fun observeCustomModels(): Flow<List<AriaCustomModelEntity>>
+
+    @Query("SELECT * FROM aria_custom_models ORDER BY lastTrainedAt DESC, createdAt DESC LIMIT 60")
+    suspend fun getCustomModelsOnce(): List<AriaCustomModelEntity>
+
+    @Query("SELECT * FROM aria_custom_models WHERE id = :id LIMIT 1")
+    suspend fun getCustomModelById(id: String): AriaCustomModelEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertCustomModel(item: AriaCustomModelEntity)
+
+    @Query("DELETE FROM aria_custom_models WHERE id = :id")
+    suspend fun deleteCustomModel(id: String)
+
+    @Query("UPDATE aria_custom_models SET deployedInCognition = :deployed WHERE id = :id")
+    suspend fun setCustomModelDeployed(id: String, deployed: Boolean)
 }
 

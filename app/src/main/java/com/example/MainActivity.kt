@@ -15,25 +15,44 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesomeMosaic
+import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.ModelTraining
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.NightsStay
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -43,8 +62,10 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -63,6 +84,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.ui.AriaViewModel
+import com.example.ui.components.AriaModelFoundryWindow
 import com.example.ui.components.IdleDeskSalonOverlay
 import com.example.ui.components.InstallDiagnosticsOverlay
 import com.example.ui.components.SensorPermissionUiState
@@ -72,7 +94,12 @@ import com.example.ui.screens.LiveScreen
 import com.example.ui.screens.MemoryScreen
 import com.example.ui.screens.MindScreen
 import com.example.ui.screens.StudioScreen
+import com.example.ui.theme.AlphaCyan
+import com.example.ui.theme.ArbiterEmerald
 import com.example.ui.theme.AriaTheme
+import com.example.ui.theme.BetaAmber
+import com.example.ui.theme.DreamViolet
+import com.example.ui.theme.GlassBorder
 
 private const val ROUTE_LIVE = "live"
 private const val ROUTE_MIND = "mind"
@@ -310,9 +337,141 @@ fun AriaRootApp(
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val useRail = maxWidth >= 600.dp
+        var menuExpanded by remember { mutableStateOf(false) }
 
         Scaffold(
             contentWindowInsets = WindowInsets.safeDrawing,
+            topBar = {
+                Surface(
+                    color = MaterialTheme.colorScheme.surface,
+                    tonalElevation = 2.dp,
+                    border = BorderStroke(1.dp, GlassBorder.copy(alpha = 0.55f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "ARIA · Self-Authoring Organism",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "Alpha (Savant Code) × Beta (Literary Form)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = BetaAmber
+                            )
+                        }
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedButton(
+                                onClick = { viewModel.openModelFoundry() },
+                                contentPadding = PaddingValues(horizontal = 10.dp),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("topbar_foundry_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ModelTraining,
+                                    contentDescription = "Open ARIA Self-Model Foundry",
+                                    tint = AlphaCyan,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = if (uiState.customModels.isNotEmpty()) {
+                                        "Foundry (${uiState.customModels.size})"
+                                    } else {
+                                        "Foundry"
+                                    },
+                                    color = AlphaCyan
+                                )
+                            }
+
+                            Box {
+                                IconButton(
+                                    onClick = { menuExpanded = true },
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .testTag("main_menu_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.MoreVert,
+                                        contentDescription = "Open ARIA Menu",
+                                        tint = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                                DropdownMenu(
+                                    expanded = menuExpanded,
+                                    onDismissRequest = { menuExpanded = false },
+                                    modifier = Modifier.testTag("main_dropdown_menu")
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text("Model Foundry (GUI Prompt)") },
+                                        leadingIcon = {
+                                            Icon(Icons.Rounded.ModelTraining, contentDescription = null, tint = AlphaCyan)
+                                        },
+                                        onClick = {
+                                            menuExpanded = false
+                                            viewModel.openModelFoundry()
+                                        },
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("menu_model_foundry")
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Idle Desk Salon") },
+                                        leadingIcon = {
+                                            Icon(Icons.Rounded.NightsStay, contentDescription = null, tint = DreamViolet)
+                                        },
+                                        onClick = {
+                                            menuExpanded = false
+                                            viewModel.setIdleSalonActive(true)
+                                        },
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("menu_idle_salon")
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Bicameral Mind") },
+                                        leadingIcon = {
+                                            Icon(Icons.Rounded.Psychology, contentDescription = null, tint = ArbiterEmerald)
+                                        },
+                                        onClick = {
+                                            menuExpanded = false
+                                            navigateTo(ROUTE_MIND)
+                                        },
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("menu_bicameral_mind")
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Install Diagnostics") },
+                                        leadingIcon = {
+                                            Icon(Icons.Rounded.BugReport, contentDescription = null, tint = BetaAmber)
+                                        },
+                                        onClick = {
+                                            menuExpanded = false
+                                            viewModel.openInstallDiagnostics()
+                                        },
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("menu_install_diagnostics")
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
             bottomBar = {
                 if (!useRail) {
                     NavigationBar {
@@ -475,7 +634,8 @@ fun AriaRootApp(
                             onOpenInstallDiagnostics = { viewModel.openInstallDiagnostics() },
                             onRollbackConfig = { prop -> viewModel.extended.rollbackConfigProposal(prop) },
                             onRollbackSelfWrite = { sw -> viewModel.extended.rollbackSelfWriteProposal(sw) },
-                            onRecoverOnboardCpuSafe = { viewModel.recoverOnboardCpuSafe() }
+                            onRecoverOnboardCpuSafe = { viewModel.recoverOnboardCpuSafe() },
+                            onOpenModelFoundry = { viewModel.openModelFoundry() }
                         )
                     }
                     composable(ROUTE_MEMORY) {
@@ -530,6 +690,29 @@ fun AriaRootApp(
                 onClearTargetApk = { viewModel.clearTargetApkComparison() },
                 onOpenAppSettings = { openAppSettings(context) },
                 onClose = { viewModel.closeInstallDiagnostics() }
+            )
+        }
+
+        if (uiState.isModelFoundryOpen) {
+            AriaModelFoundryWindow(
+                uiState = uiState,
+                onCreateAndTrainModel = { prompt, preferredKind, customData, includeOrg, epochs, autoDeploy ->
+                    viewModel.promptAriaCreateAndTrainModel(
+                        prompt = prompt,
+                        preferredKind = preferredKind,
+                        customDatasetText = customData,
+                        includeOrganismData = includeOrg,
+                        targetEpochs = epochs,
+                        autoDeploy = autoDeploy
+                    )
+                },
+                onLetAriaInvent = { viewModel.letAriaInventDesiredModel() },
+                onSelectModel = { id -> viewModel.selectFoundryModel(id) },
+                onRunInference = { id, input -> viewModel.runCustomModelInference(id, input) },
+                onToggleDeploy = { id, deployed -> viewModel.toggleDeployCustomModel(id, deployed) },
+                onRetrainModel = { id, extra -> viewModel.retrainCustomModel(id, extra) },
+                onDeleteModel = { id -> viewModel.deleteCustomModel(id) },
+                onClose = { viewModel.closeModelFoundry() }
             )
         }
     }
