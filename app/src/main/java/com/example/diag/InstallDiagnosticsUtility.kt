@@ -613,7 +613,11 @@ object InstallDiagnosticsUtility {
             summary = summary,
             detail = "Device ABIs=[${deviceAbis.joinToString(", ")}] · APK native libs=[${apkBundledAbis.ifEmpty { listOf("none/universal") }.joinToString(", ")}].",
             remediation = if (severity == DiagnosticSeverity.BLOCKER) {
-                "32-bit-only armeabi-v7a devices cannot install an arm64-v8a/x86_64 APK; add armeabi-v7a only if needed and supported by native libs."
+                if ("x86_64" in deviceAbis && "x86_64" !in apkBundledAbis) {
+                    "x86_64 native libs are on standby to keep the Android APK light. Set aria.includeX86_64=true in gradle.properties and rebuild if targeting an x86_64 emulator."
+                } else {
+                    "32-bit-only armeabi-v7a devices cannot install an arm64-v8a APK; add armeabi-v7a only if needed and supported by native libs."
+                }
             } else {
                 ""
             }

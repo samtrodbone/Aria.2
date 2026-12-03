@@ -69,6 +69,7 @@ import com.example.data.VisionOperatingMode
 import com.example.data.VisionTranslationLogEntity
 import com.example.diag.InstallDiagnosticsUtility
 import com.example.sensors.AriaVoiceManager
+import com.example.sensors.CameraBackpressurePolicy
 import com.example.sensors.CameraFrameAnalyzer
 import com.example.sensors.ContinuousSpeechManager
 import com.example.web.WebCuriosityOrchestrator
@@ -214,6 +215,10 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
     @Volatile
     private var visionBackoffUntilMs = 0L
     @Volatile
+    private var voiceCooldownUntilMs = 0L
+    @Volatile
+    private var voicePacingUntilMs = 0L
+    @Volatile
     private var ollamaCheckedOnStart = false
     @Volatile
     private var onboardCheckedOnStart = false
@@ -253,6 +258,24 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun speakWithBackpressure(
+        text: String,
+        targetLanguage: String,
+        priorityInterrupt: Boolean = true
+    ) {
+        val clean = text.trim()
+        if (clean.isBlank()) return
+        val now = System.currentTimeMillis()
+        val estSpokenMs = AriaVoiceManager.estimateSpokenDurationMs(clean)
+        lastSpokenAt = now
+        voicePacingUntilMs = maxOf(
+            voicePacingUntilMs,
+            now + estSpokenMs + CameraBackpressurePolicy.DEFAULT_VOICE_SETTLE_MS
+        )
+        recordAriaSpoken(clean)
+        voiceManager.speak(clean, targetLanguage, flushQueue = priorityInterrupt)
+    }
+
     private fun recentAriaSpokenSnapshot(windowMs: Long = 18_000L): List<String> {
         val now = System.currentTimeMillis()
         return synchronized(recentSpokenLock) {
@@ -268,7 +291,22 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.value.hasCameraPermission &&
                 System.currentTimeMillis() >= visionBackoffUntilMs
         },
-        isBusy = { visionBusy.get() || onboardLlm.state.value.busy },
+        isVisionBusy = { visionBusy.get() },
+        isLlmBusy = { onboardLlm.state.value.busy },
+        isForegroundActive = { foregroundActiveCount.get() > 0 },
+        isSpeaking = { _uiState.value.isSpeaking || voiceManager.isSpeaking.value },
+        voiceCooldownUntilMsProvider = { voiceCooldownUntilMs },
+        voicePacingUntilMsProvider = { voicePacingUntilMs },
+        onBackpressureChanged = { reason, heldCount ->
+            _uiState.update {
+                it.copy(
+                    liveVision = it.liveVision.copy(
+                        backpressureReason = reason,
+                        framesHeldByBackpressure = heldCount
+                    )
+                )
+            }
+        },
         onLatestFrameAvailable = { bmp ->
             latestFrameRef.set(bmp)
         },
@@ -282,7 +320,24 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
             onSpokenUtterance(utterance)
         }
         voiceManager = AriaVoiceManager(application) { speaking ->
-            _uiState.update { it.copy(isSpeaking = speaking) }
+            val now = System.currentTimeMillis()
+            if (!speaking) {
+                voiceCooldownUntilMs = maxOf(
+                    voiceCooldownUntilMs,
+                    now + CameraBackpressurePolicy.DEFAULT_VOICE_SETTLE_MS
+                )
+            }
+            _uiState.update { state ->
+                val updatedReason = when {
+                    speaking && state.continuousVisionEnabled -> "Speaking — camera yielded"
+                    !speaking && state.liveVision.backpressureReason == "Speaking — camera yielded" -> "Cooling after voice"
+                    else -> state.liveVision.backpressureReason
+                }
+                state.copy(
+                    isSpeaking = speaking,
+                    liveVision = state.liveVision.copy(backpressureReason = updatedReason)
+                )
+            }
             speechManager.setPausedForTts(speaking)
         }
 
@@ -858,6 +913,10 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun toggleContinuousVision(enabled: Boolean) {
         viewModelScope.launch { prefs.setContinuousVision(enabled) }
+        if (!enabled) {
+            pendingManualSnap.set(false)
+            cameraAnalyzer.resetBackpressureCounters()
+        }
     }
 
     fun toggleContinuousMic(enabled: Boolean) {
@@ -882,7 +941,11 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun toggleContinuousVoice(enabled: Boolean) {
         viewModelScope.launch { prefs.setContinuousVoice(enabled) }
-        if (!enabled) voiceManager.stop()
+        if (!enabled) {
+            voiceManager.stop()
+            voiceCooldownUntilMs = 0L
+            voicePacingUntilMs = 0L
+        }
     }
 
     fun toggleDeepBicameral(enabled: Boolean) {
@@ -892,6 +955,8 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
     fun setTargetLanguage(language: String) {
         val cleanLang = AriaAiService.normalizeTargetLanguage(language)
         voiceManager.stop()
+        voiceCooldownUntilMs = 0L
+        voicePacingUntilMs = 0L
         viewModelScope.launch { prefs.setTargetLanguage(cleanLang) }
         val state = _uiState.value
         speechManager.setContinuousEnabled(
@@ -1203,6 +1268,17 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun analyzeBitmapFrame(frame: Bitmap, isManualSnap: Boolean) {
+        val entryNow = System.currentTimeMillis()
+        if (!isManualSnap && (
+                _uiState.value.isSpeaking ||
+                    voiceManager.isSpeakingOrCoolingDown(entryNow) ||
+                    entryNow < voiceCooldownUntilMs ||
+                    foregroundActiveCount.get() > 0
+                )
+        ) {
+            if (!frame.isRecycled) frame.recycle()
+            return
+        }
         if (!visionBusy.compareAndSet(false, true)) {
             if (!frame.isRecycled) frame.recycle()
             return
@@ -1211,7 +1287,10 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
             val state = _uiState.value
             _uiState.update {
                 it.copy(
-                    liveVision = it.liveVision.copy(isVisionAnalyzing = true),
+                    liveVision = it.liveVision.copy(
+                        isVisionAnalyzing = true,
+                        backpressureReason = ""
+                    ),
                     inferenceState = if (isManualSnap) InferenceState.Running("Analyzing visual field…") else it.inferenceState
                 )
             }
@@ -1273,7 +1352,7 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                 val nowMs = System.currentTimeMillis()
                 _uiState.update {
                     it.copy(
-                        liveVision = LiveVisionState(
+                        liveVision = it.liveVision.copy(
                             recognizedObjects = result.objects,
                             detectedOriginalText = result.detectedOriginalText,
                             translatedText = result.translatedText,
@@ -1368,13 +1447,19 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                 }
 
                 if (state.continuousVoiceEnabled && finalSpoken.isNotBlank()) {
-                    val cooldownPassed = (nowMs - lastSpokenAt) > 6_500L
+                    val cooldownPassed = (nowMs - lastSpokenAt) > 6_500L && nowMs >= voicePacingUntilMs
                     val novelty = !finalSpoken.equals(lastSpokenObservation, ignoreCase = true)
-                    if (isManualSnap || (cooldownPassed && novelty)) {
+                    val voiceChannelClear = !voiceManager.isSpeakingOrCoolingDown(nowMs) &&
+                        !_uiState.value.isSpeaking &&
+                        nowMs >= voiceCooldownUntilMs &&
+                        foregroundActiveCount.get() == 0
+                    if (isManualSnap || (voiceChannelClear && cooldownPassed && novelty)) {
                         lastSpokenObservation = finalSpoken
-                        lastSpokenAt = nowMs
-                        recordAriaSpoken(finalSpoken)
-                        voiceManager.speak(finalSpoken, state.targetLanguage)
+                        speakWithBackpressure(
+                            text = finalSpoken,
+                            targetLanguage = state.targetLanguage,
+                            priorityInterrupt = isManualSnap
+                        )
                     }
                 }
                 visionBackoffUntilMs = 0L
@@ -1555,8 +1640,7 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                     if (state.continuousVoiceEnabled && pub.decision.verdict != ExpressionGateVerdict.VETO) {
                         val toSpeak = pub.spokenText
                         if (toSpeak.isNotBlank()) {
-                            recordAriaSpoken(toSpeak)
-                            voiceManager.speak(toSpeak, state.targetLanguage)
+                            speakWithBackpressure(toSpeak, state.targetLanguage, priorityInterrupt = true)
                         }
                     }
                 } catch (e: TimeoutCancellationException) {
@@ -1940,8 +2024,7 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                 if (state.continuousVoiceEnabled && pub.decision.verdict != ExpressionGateVerdict.VETO) {
                     val toSpeak = pub.spokenText
                     if (toSpeak.isNotBlank()) {
-                        recordAriaSpoken(toSpeak)
-                        voiceManager.speak(toSpeak, state.targetLanguage)
+                        speakWithBackpressure(toSpeak, state.targetLanguage, priorityInterrupt = true)
                     }
                 }
             } catch (e: TimeoutCancellationException) {
@@ -2155,8 +2238,7 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                     !cleanInsight.isNullOrBlank()
                 ) {
                     val spoken = AriaTextUtils.bounded(cleanInsight, 320)
-                    recordAriaSpoken(spoken)
-                    voiceManager.speak(spoken, _uiState.value.targetLanguage)
+                    speakWithBackpressure(spoken, _uiState.value.targetLanguage, priorityInterrupt = true)
                 }
             } catch (e: TimeoutCancellationException) {
                 Log.e(TAG, "Dream generation timed out", e)

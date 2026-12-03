@@ -2,16 +2,12 @@ package com.example.ui.screens
 
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
-import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
-import androidx.camera.view.PreviewView
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -22,7 +18,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -62,23 +57,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.R
-import com.example.ai.RecognizedObjectItem
 import com.example.data.VisionOperatingMode
 import com.example.data.WebDiscoveryEntity
 import com.example.sensors.CameraFrameAnalyzer
@@ -130,69 +119,73 @@ fun LiveScreen(
 ) {
     var promptText by remember { mutableStateOf("") }
     val showLiveCamera = uiState.continuousVisionEnabled && uiState.hasCameraPermission
+    val hasBottomCards = uiState.liveVision.recognizedObjects.isNotEmpty() ||
+        uiState.liveVision.translatedText.isNotBlank() ||
+        uiState.liveVision.sceneSummary.isNotBlank() ||
+        uiState.speechStatus.isListening ||
+        uiState.continuousMicEnabled ||
+        uiState.speechStatus.partialTranscript.isNotBlank() ||
+        uiState.liveSpoken.translatedText.isNotBlank() ||
+        uiState.liveSpoken.arbiterReply.isNotBlank()
 
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(ObsidianCanvas)
     ) {
-        // Background Layer: Real CameraX Viewfinder OR Ambient ARIA Observatory Orb
+        // Headless CameraX Analyzer (zero graphic PreviewView rendering overhead)
         if (showLiveCamera) {
-            CameraPreviewSurface(
+            HeadlessCameraBinder(
                 cameraAnalyzer = cameraAnalyzer,
                 useFrontCamera = uiState.useFrontCamera,
-                onCameraError = onCameraError,
-                modifier = Modifier.fillMaxSize()
+                onCameraError = onCameraError
             )
-            ObjectDetectionOverlay(
-                objects = uiState.liveVision.recognizedObjects,
-                mirrorHorizontal = uiState.useFrontCamera,
-                modifier = Modifier.fillMaxSize()
+        }
+
+        // Lightweight Ambient ARIA Observatory Orb (kept light across active & standby states)
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 24.dp)
+                .alpha(if (hasBottomCards) 0.30f else 1.0f),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            AriaResonanceOrb(
+                isVisionActive = showLiveCamera,
+                isListening = uiState.speechStatus.isListening,
+                isSpeaking = uiState.isSpeaking,
+                isThinking = uiState.inferenceState is InferenceState.Running,
+                rmsDb = uiState.speechStatus.rmsDb,
+                modifier = Modifier.size(if (hasBottomCards) 156.dp else 204.dp)
             )
-            // Subtle top & bottom gradient scrim so HUD overlays stay legible over bright scenes
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            0.0f to ObsidianCanvas.copy(alpha = 0.78f),
-                            0.25f to Color.Transparent,
-                            0.62f to ObsidianCanvas.copy(alpha = 0.25f),
-                            1.0f to ObsidianCanvas.copy(alpha = 0.92f)
-                        )
-                    )
-            )
-        } else {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 24.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
-            ) {
-                AriaResonanceOrb(
-                    isVisionActive = false,
-                    isListening = uiState.speechStatus.isListening,
-                    isSpeaking = uiState.isSpeaking,
-                    isThinking = uiState.inferenceState is InferenceState.Running,
-                    rmsDb = uiState.speechStatus.rmsDb,
-                    modifier = Modifier.size(210.dp)
-                )
+            if (!hasBottomCards) {
                 Spacer(modifier = Modifier.height(12.dp))
                 Text(
-                    text = "ARIA Continuous Awareness",
+                    text = if (showLiveCamera) {
+                        stringResource(R.string.headless_vision_active_title)
+                    } else {
+                        "ARIA Continuous Awareness"
+                    },
                     style = MaterialTheme.typography.headlineMedium,
-                    color = MaterialTheme.colorScheme.onBackground
+                    color = MaterialTheme.colorScheme.onBackground,
+                    textAlign = TextAlign.Center
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = if (!uiState.hasCameraPermission) {
-                        stringResource(R.string.camera_permission_rationale)
-                    } else {
-                        "Camera standby. Toggle CAM above for live object recognition & translation."
+                    text = when {
+                        !uiState.hasCameraPermission ->
+                            stringResource(R.string.camera_permission_rationale)
+                        showLiveCamera && uiState.liveVision.backpressureReason.isNotBlank() ->
+                            "Voice backpressure: ${uiState.liveVision.backpressureReason} · Camera frame held"
+                        showLiveCamera ->
+                            stringResource(R.string.headless_vision_active_subtitle)
+                        else ->
+                            "Camera standby. Toggle CAM above for lightweight headless object recognition & translation."
                     },
                     style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
                 )
                 Spacer(modifier = Modifier.height(16.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -204,6 +197,15 @@ fun LiveScreen(
                             Icon(Icons.Rounded.CameraAlt, contentDescription = null)
                             Spacer(Modifier.width(8.dp))
                             Text("Enable Camera")
+                        }
+                    } else if (showLiveCamera) {
+                        OutlinedButton(
+                            onClick = { onToggleCamera(false) },
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("stop_camera_button")
+                        ) {
+                            Icon(Icons.Rounded.VideocamOff, contentDescription = null)
+                            Spacer(Modifier.width(8.dp))
+                            Text(stringResource(R.string.headless_vision_pause))
                         }
                     } else {
                         Button(
@@ -326,10 +328,13 @@ fun LiveScreen(
                 )
 
                 if (showLiveCamera) {
+                    val backpressureText = uiState.liveVision.backpressureReason
+                    val isHeld = backpressureText.isNotBlank() && !uiState.liveVision.isVisionAnalyzing
+                    val pillColor = if (isHeld) BetaAmber else AlphaCyan
                     Surface(
                         shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.78f),
-                        border = BorderStroke(1.dp, AlphaCyan.copy(alpha = 0.35f)),
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.82f),
+                        border = BorderStroke(1.dp, pillColor.copy(alpha = 0.45f)),
                         modifier = Modifier.testTag("live_vision_telemetry_pill")
                     ) {
                         Row(
@@ -345,13 +350,16 @@ fun LiveScreen(
                                 )
                             }
                             Text(
-                                text = if (uiState.liveVision.isVisionAnalyzing) {
-                                    "VISION ANALYZING CAMERAX FRAME…"
-                                } else {
-                                    "VISION READY (${uiState.aiBackendMode.shortLabel}) · ${uiState.liveVision.framesAnalyzed} frames · ${uiState.liveVision.recognizedObjects.size} objects"
+                                text = when {
+                                    uiState.liveVision.isVisionAnalyzing ->
+                                        "HEADLESS VISION · ANALYZING FRAME…"
+                                    isHeld ->
+                                        "BACKPRESSURE: ${backpressureText.uppercase()} · ${uiState.liveVision.framesHeldByBackpressure} held"
+                                    else ->
+                                        "HEADLESS VISION (${uiState.aiBackendMode.shortLabel}) · ${uiState.liveVision.framesAnalyzed} frames · ${uiState.liveVision.framesHeldByBackpressure} held · ${uiState.liveVision.recognizedObjects.size} objects"
                                 },
                                 style = MaterialTheme.typography.labelSmall,
-                                color = AlphaCyan
+                                color = pillColor
                             )
                         }
                     }
@@ -776,71 +784,16 @@ fun LiveScreen(
 }
 
 @Composable
-private fun ObjectDetectionOverlay(
-    objects: List<RecognizedObjectItem>,
-    mirrorHorizontal: Boolean,
-    modifier: Modifier = Modifier
-) {
-    val boxed = objects.filter {
-        it.boxXMin != null && it.boxYMin != null && it.boxXMax != null && it.boxYMax != null
-    }
-    if (boxed.isEmpty()) return
-
-    BoxWithConstraints(modifier = modifier) {
-        val wPx = constraints.maxWidth.toFloat()
-        val hPx = constraints.maxHeight.toFloat()
-
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            boxed.forEach { obj ->
-                val rawX1 = obj.boxXMin ?: 0f
-                val rawX2 = obj.boxXMax ?: 0f
-                val x1 = (if (mirrorHorizontal) 1f - rawX2 else rawX1).coerceIn(0f, 1f) * size.width
-                val x2 = (if (mirrorHorizontal) 1f - rawX1 else rawX2).coerceIn(0f, 1f) * size.width
-                val y1 = (obj.boxYMin ?: 0f).coerceIn(0f, 1f) * size.height
-                val y2 = (obj.boxYMax ?: 0f).coerceIn(0f, 1f) * size.height
-                drawRect(
-                    color = AlphaCyan.copy(alpha = 0.85f),
-                    topLeft = Offset(x1, y1),
-                    size = Size((x2 - x1).coerceAtLeast(16f), (y2 - y1).coerceAtLeast(16f)),
-                    style = Stroke(width = 2.5.dp.toPx())
-                )
-            }
-        }
-
-        boxed.forEach { obj ->
-            val normLeft = if (mirrorHorizontal) 1f - (obj.boxXMax ?: 0f) else (obj.boxXMin ?: 0f)
-            val xPx = (normLeft.coerceIn(0f, 1f) * wPx).toInt().coerceIn(8, (wPx - 140f).toInt().coerceAtLeast(8))
-            val yPx = ((obj.boxYMin ?: 0f).coerceIn(0f, 1f) * hPx).toInt().coerceIn(8, (hPx - 48f).toInt().coerceAtLeast(8))
-            Surface(
-                shape = RoundedCornerShape(8.dp),
-                color = ObsidianCanvas.copy(alpha = 0.82f),
-                border = BorderStroke(1.dp, AlphaCyan),
-                modifier = Modifier.offset { IntOffset(xPx, yPx) }
-            ) {
-                Text(
-                    text = "${obj.label} ${(obj.confidence * 100).toInt()}%",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = AlphaCyan,
-                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun CameraPreviewSurface(
+private fun HeadlessCameraBinder(
     cameraAnalyzer: CameraFrameAnalyzer,
     useFrontCamera: Boolean,
-    onCameraError: (String?) -> Unit,
-    modifier: Modifier = Modifier
+    onCameraError: (String?) -> Unit
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    val previewView = remember { PreviewView(context) }
     val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
 
-    DisposableEffect(lifecycleOwner, previewView, useFrontCamera) {
+    DisposableEffect(lifecycleOwner, useFrontCamera) {
         val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
         val mainExecutor = ContextCompat.getMainExecutor(context)
         val listener = Runnable {
@@ -865,9 +818,7 @@ private fun CameraPreviewSurface(
                     }
                 }
 
-                val preview = Preview.Builder().build().also {
-                    it.surfaceProvider = previewView.surfaceProvider
-                }
+                // Headless ImageAnalysis only: no Preview use case or PreviewView surface allocation.
                 val imageAnalysis = ImageAnalysis.Builder()
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                     .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
@@ -879,12 +830,11 @@ private fun CameraPreviewSurface(
                 cameraProvider.bindToLifecycle(
                     lifecycleOwner,
                     selector,
-                    preview,
                     imageAnalysis
                 )
                 onCameraError(null)
             } catch (e: Exception) {
-                onCameraError(e.localizedMessage ?: "CameraX failed to start preview.")
+                onCameraError(e.localizedMessage ?: "CameraX headless analyzer failed to start.")
             }
         }
         cameraProviderFuture.addListener(listener, mainExecutor)
@@ -904,9 +854,4 @@ private fun CameraPreviewSurface(
             analysisExecutor.shutdown()
         }
     }
-
-    AndroidView(
-        factory = { previewView },
-        modifier = modifier.testTag("camerax_preview")
-    )
 }

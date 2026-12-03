@@ -1936,7 +1936,113 @@ class AriaCoreUnitTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun cameraBackpressurePolicyYieldsWhileSpeakingCoolingOrBusyAndReleasesWhenClear() {
+        val now = 100_000L
+
+        // 1. Holds continuous frames while ARIA is speaking TTS
+        val speakingDecision = com.example.sensors.CameraBackpressurePolicy.evaluate(
+            nowMs = now,
+            lastAnalyzedAtMs = 0L,
+            intervalMs = 5_000L,
+            continuousActive = true,
+            manualSnapRequested = false,
+            visionBusy = false,
+            llmBusy = false,
+            foregroundActive = false,
+            isSpeaking = true,
+            voiceCooldownUntilMs = 0L,
+            voicePacingUntilMs = 0L
+        )
+        assertEquals(com.example.sensors.FrameBackpressureAction.HOLD_BACKPRESSURE, speakingDecision.action)
+        assertTrue(speakingDecision.countAsHeldFrame)
+        assertTrue(speakingDecision.reason.contains("Speaking", ignoreCase = true))
+
+        // 2. Holds during post-speech settle cooldown
+        val coolingDecision = com.example.sensors.CameraBackpressurePolicy.evaluate(
+            nowMs = now,
+            lastAnalyzedAtMs = 0L,
+            intervalMs = 5_000L,
+            continuousActive = true,
+            manualSnapRequested = false,
+            visionBusy = false,
+            llmBusy = false,
+            foregroundActive = false,
+            isSpeaking = false,
+            voiceCooldownUntilMs = now + 1_500L,
+            voicePacingUntilMs = 0L
+        )
+        assertEquals(com.example.sensors.FrameBackpressureAction.HOLD_BACKPRESSURE, coolingDecision.action)
+        assertTrue(coolingDecision.reason.contains("Cooling", ignoreCase = true))
+
+        // 3. Holds during voice-paced articulation window even if interval elapsed
+        val pacingDecision = com.example.sensors.CameraBackpressurePolicy.evaluate(
+            nowMs = now,
+            lastAnalyzedAtMs = now - 6_000L,
+            intervalMs = 5_000L,
+            continuousActive = true,
+            manualSnapRequested = false,
+            visionBusy = false,
+            llmBusy = false,
+            foregroundActive = false,
+            isSpeaking = false,
+            voiceCooldownUntilMs = 0L,
+            voicePacingUntilMs = now + 2_000L
+        )
+        assertEquals(com.example.sensors.FrameBackpressureAction.HOLD_BACKPRESSURE, pacingDecision.action)
+        assertTrue(pacingDecision.reason.contains("Voice-paced", ignoreCase = true))
+
+        // 4. Explicit manual Snap preempts voice pacing once no frame is currently in flight
+        val snapDecision = com.example.sensors.CameraBackpressurePolicy.evaluate(
+            nowMs = now,
+            lastAnalyzedAtMs = now - 1_000L,
+            intervalMs = 5_000L,
+            continuousActive = true,
+            manualSnapRequested = true,
+            visionBusy = false,
+            llmBusy = false,
+            foregroundActive = false,
+            isSpeaking = true,
+            voiceCooldownUntilMs = now + 2_000L,
+            voicePacingUntilMs = now + 4_000L
+        )
+        assertEquals(com.example.sensors.FrameBackpressureAction.CAPTURE_MANUAL_SNAP, snapDecision.action)
+
+        // 5. Releases cleanly once speaking, cooldown, pacing, and busy states clear
+        val clearDecision = com.example.sensors.CameraBackpressurePolicy.evaluate(
+            nowMs = now + 5_000L,
+            lastAnalyzedAtMs = now - 1_000L,
+            intervalMs = 5_000L,
+            continuousActive = true,
+            manualSnapRequested = false,
+            visionBusy = false,
+            llmBusy = false,
+            foregroundActive = false,
+            isSpeaking = false,
+            voiceCooldownUntilMs = now + 1_000L,
+            voicePacingUntilMs = now + 3_000L
+        )
+        assertEquals(com.example.sensors.FrameBackpressureAction.CAPTURE_CONTINUOUS, clearDecision.action)
+
+        // 6. Voice duration estimator scales within safe bounds
+        val shortMs = com.example.sensors.AriaVoiceManager.estimateSpokenDurationMs("Hello")
+        val longMs = com.example.sensors.AriaVoiceManager.estimateSpokenDurationMs(
+            List(50) { "word" }.joinToString(" ")
+        )
+        assertTrue(shortMs in 1_400L..18_000L)
+        assertTrue(longMs > shortMs && longMs <= 18_000L)
+
+        // 7. x86_64 standby check surfaces clear toggle remediation when running on x86_64 with arm64-only APK
+        val standbyCheck = com.example.diag.InstallDiagnosticsUtility.evaluateAbiCheck(
+            deviceAbis = listOf("x86_64"),
+            apkBundledAbis = listOf("arm64-v8a")
+        )
+        assertEquals(com.example.diag.DiagnosticSeverity.BLOCKER, standbyCheck.severity)
+        assertTrue(standbyCheck.remediation.contains("aria.includeX86_64=true"))
+    }
 }
+
 
 
 

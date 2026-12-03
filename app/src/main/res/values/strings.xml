@@ -12,4 +12,7 @@
     <string name="permissions_grant_all">Grant Camera &amp; Mic</string>
     <string name="permissions_open_settings">Open Settings</string>
     <string name="permissions_continue_standby">Continue in Standby</string>
+    <string name="headless_vision_active_title">ARIA Headless Vision</string>
+    <string name="headless_vision_active_subtitle">Camera feed rendering disabled for light weight · Frames gated by voice backpressure.</string>
+    <string name="headless_vision_pause">Pause Camera</string>
 </resources>

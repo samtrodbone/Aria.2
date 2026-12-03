@@ -22,9 +22,29 @@ class AriaVoiceManager(
     private var pendingUtterance: Triple<String, String, Boolean>? = null
     private val utteranceLock = Any()
     private val activeUtteranceIds = LinkedHashSet<String>()
+    @Volatile
+    private var lastSpeechFinishedAtMs: Long = 0L
+    @Volatile
+    private var activeSpeechExpectedEndAtMs: Long = 0L
 
     private val _isSpeaking = MutableStateFlow(false)
     val isSpeaking: StateFlow<Boolean> = _isSpeaking.asStateFlow()
+
+    fun isSpeakingOrCoolingDown(nowMs: Long = System.currentTimeMillis(), settleCooldownMs: Long = 2_800L): Boolean {
+        if (_isSpeaking.value) return true
+        val finishedAt = lastSpeechFinishedAtMs
+        return finishedAt > 0L && (nowMs - finishedAt) in 0 until settleCooldownMs
+    }
+
+    fun msUntilSpeechClear(nowMs: Long = System.currentTimeMillis(), settleCooldownMs: Long = 2_800L): Long {
+        if (_isSpeaking.value) {
+            return (activeSpeechExpectedEndAtMs - nowMs).coerceAtLeast(1_500L) + settleCooldownMs
+        }
+        val finishedAt = lastSpeechFinishedAtMs
+        if (finishedAt <= 0L) return 0L
+        val elapsed = nowMs - finishedAt
+        return (settleCooldownMs - elapsed).coerceAtLeast(0L)
+    }
 
     override fun onInit(status: Int) {
         if (status == TextToSpeech.SUCCESS) {
@@ -71,6 +91,8 @@ class AriaVoiceManager(
             activeUtteranceIds.isEmpty()
         }
         if (remainingEmpty) {
+            lastSpeechFinishedAtMs = System.currentTimeMillis()
+            activeSpeechExpectedEndAtMs = 0L
             _isSpeaking.value = false
             onSpeakingChanged(false)
         }
@@ -102,6 +124,9 @@ class AriaVoiceManager(
             }
             activeUtteranceIds.addAll(chunkIds)
         }
+        val now = System.currentTimeMillis()
+        val estMs = estimateSpokenDurationMs(clean)
+        activeSpeechExpectedEndAtMs = if (flushQueue) now + estMs else maxOf(activeSpeechExpectedEndAtMs, now) + estMs
         _isSpeaking.value = true
         onSpeakingChanged(true)
 
@@ -156,6 +181,8 @@ class AriaVoiceManager(
         synchronized(utteranceLock) {
             activeUtteranceIds.clear()
         }
+        activeSpeechExpectedEndAtMs = 0L
+        lastSpeechFinishedAtMs = System.currentTimeMillis()
         tts?.stop()
         _isSpeaking.value = false
         onSpeakingChanged(false)
@@ -183,6 +210,11 @@ class AriaVoiceManager(
             "Portuguese",
             "Italian"
         )
+
+        fun estimateSpokenDurationMs(text: String): Long {
+            val words = text.trim().split(Regex("\\s+")).count { it.isNotBlank() }
+            return (words.coerceAtLeast(1) * 430L + 650L).coerceIn(1_400L, 18_000L)
+        }
 
         fun languageToLocale(language: String): Locale = when (language.trim().lowercase()) {
             "english", "" -> Locale.US

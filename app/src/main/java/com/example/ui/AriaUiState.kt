@@ -70,7 +70,9 @@ data class LiveVisionState(
     val ariaObservation: String = "",
     val lastUpdatedAt: Long = 0L,
     val isVisionAnalyzing: Boolean = false,
-    val framesAnalyzed: Int = 0
+    val framesAnalyzed: Int = 0,
+    val backpressureReason: String = "",
+    val framesHeldByBackpressure: Int = 0
 )
 
 data class LiveSpokenTranslationState(

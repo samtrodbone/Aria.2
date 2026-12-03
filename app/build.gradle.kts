@@ -16,8 +16,14 @@ android {
     versionName = "1.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    val includeX86_64 = providers.gradleProperty("aria.includeX86_64")
+      .map { it.toBoolean() }
+      .getOrElse(false)
     ndk {
-      abiFilters += listOf("arm64-v8a", "x86_64")
+      abiFilters += "arm64-v8a"
+      if (includeX86_64) {
+        abiFilters += "x86_64"
+      }
     }
   }
 
@@ -90,7 +96,8 @@ dependencies {
   implementation(libs.androidx.camera.camera2)
   implementation(libs.androidx.camera.core)
   implementation(libs.androidx.camera.lifecycle)
-  implementation(libs.androidx.camera.view)
+  // PreviewView removed in favor of lightweight headless ImageAnalysis
+  // implementation(libs.androidx.camera.view)
   implementation(libs.androidx.compose.material.icons.core)
   implementation(libs.androidx.compose.material.icons.extended)
   implementation(libs.androidx.compose.material3)
