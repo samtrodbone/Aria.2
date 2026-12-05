@@ -2,6 +2,7 @@ package com.example.aria
 
 import org.json.JSONArray
 import org.json.JSONObject
+import org.json.JSONTokener
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.TimeZone
@@ -209,10 +210,15 @@ object LegacyStateMigration {
         }
         return runCatching {
             val out = mutableListOf<ParsedStateSnapshot>()
-            val ndjsonLines = clean.lineSequence()
-                .map { it.trim() }
-                .filter { it.startsWith("{") && it.endsWith("}") }
-                .toList()
+            val singleJsonDoc = isSingleCompleteJsonDocument(clean)
+            val ndjsonLines = if (!singleJsonDoc) {
+                clean.lineSequence()
+                    .map { it.trim() }
+                    .filter { isSingleCompleteJsonObject(it) }
+                    .toList()
+            } else {
+                emptyList()
+            }
             when {
                 ndjsonLines.size >= 2 -> {
                     val mergedNdjson = buildLazarusNdjsonObject(ndjsonLines)
@@ -598,6 +604,28 @@ object LegacyStateMigration {
             return "Lazarus Canvas restored: epoch $epoch · mood '$mood' · element '$elem' · $strokes brush strokes."
         }
         return null
+    }
+
+    private fun isSingleCompleteJsonDocument(clean: String): Boolean {
+        if (!clean.startsWith("{") && !clean.startsWith("[")) return false
+        return try {
+            val tokener = JSONTokener(clean)
+            val value = tokener.nextValue()
+            (value is JSONObject || value is JSONArray) && tokener.nextClean() == '\u0000'
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun isSingleCompleteJsonObject(line: String): Boolean {
+        if (!line.startsWith("{") || !line.endsWith("}")) return false
+        return try {
+            val tokener = JSONTokener(line)
+            val value = tokener.nextValue()
+            value is JSONObject && tokener.nextClean() == '\u0000'
+        } catch (_: Exception) {
+            false
+        }
     }
 
     private fun buildLazarusNdjsonObject(lines: List<String>): JSONObject {
