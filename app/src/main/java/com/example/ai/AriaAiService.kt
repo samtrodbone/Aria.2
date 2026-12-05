@@ -482,13 +482,17 @@ class AriaAiService(
                 selfBrief = selfBrief
             )
         } else {
+            val cleanContext = sanitizeContextForOnboard(contextSummary)
+            val memoryChatContext = extractMemoryAndChatContext(contextSummary, maxLen = if (isOnboard) 260 else 420)
             val prompt = if (isOnboard) {
-                val cleanContext = sanitizeContextForOnboard(contextSummary)
                 buildString {
                     appendLine(pov.compactAnchor)
                     if (pov.isAboutAria && selfBrief.isNotBlank()) {
                         appendLine("ARIA Self-Facts: $selfBrief")
-                    } else if (cleanContext.isNotBlank()) {
+                    }
+                    if (memoryChatContext.isNotBlank()) {
+                        appendLine(memoryChatContext)
+                    } else if (cleanContext.isNotBlank() && !pov.isAboutAria) {
                         appendLine("Awareness notes: $cleanContext")
                     }
                     append("Respond clearly and directly in your own 1st-person voice to: $userText$perceptSuffix")
@@ -502,7 +506,9 @@ class AriaAiService(
                         appendLine("ARIA Self-Facts: $selfBrief")
                     }
                     if (naturalStance.isNotBlank()) appendLine("Current focus: $naturalStance")
-                    if (contextSummary.isNotBlank() && !pov.isAboutAria) {
+                    if (memoryChatContext.isNotBlank()) {
+                        appendLine(memoryChatContext)
+                    } else if (contextSummary.isNotBlank() && !pov.isAboutAria) {
                         appendLine("Context:\n${sanitizeContextForOnboard(contextSummary)}")
                     }
                     appendLine("Message:\n$userText$perceptSuffix")
@@ -530,7 +536,8 @@ class AriaAiService(
         var parsed = parseBicameralResult(raw, usedBackend, packet, userText, recentReplies)
         val hasLeak = FacultyCortexEngine.detectInstructionLeak(parsed.arbiterReply) ||
             FacultyCortexEngine.detectInstructionLeak(parsed.alphaVoice) ||
-            FacultyCortexEngine.detectInstructionLeak(parsed.betaVoice)
+            FacultyCortexEngine.detectInstructionLeak(parsed.betaVoice) ||
+            FacultyCortexEngine.detectUnpromptedArchitectureLeak(parsed.arbiterReply, pov.asksAboutInternalDialogue)
         val hasPuppet = FacultyCortexEngine.detectPuppetSlop(parsed.arbiterReply)
         val hasProcessMeta = FacultyCortexEngine.detectProcessMeta(parsed.arbiterReply) ||
             FacultyCortexEngine.detectProcessMeta(parsed.alphaVoice) ||
@@ -575,11 +582,14 @@ class AriaAiService(
                         !isStaticBetaFallback(it)
                 }
                 .orEmpty()
+            val directMemoryChat = extractMemoryAndChatContext(contextSummary, maxLen = 240)
             val directSystem = buildString {
-                append("You are ARIA talking TO a separate human ('you') in $lang. ")
+                append("You are ARIA, having a real conversation in $lang with a separate human ('you'). ")
                 append("${pov.arbiterDirection} ")
                 if (pov.asksAboutInternalDialogue) {
                     append("You can mention Alpha (savant voice of emergent mechanisms) and Beta (literature professor voice of form and artistic nuance) forming your internal dialogue. ")
+                } else {
+                    append("Speak warmly and concretely in 2-4 natural sentences. Never repeat or echo the human's request, never describe your internal system or architecture, and never mention Alpha, Beta, or Arbiter. ")
                 }
                 append("Never pretend to be the human, never claim their 'I' statements as yours, and never say you are an AI.")
             }
@@ -588,10 +598,13 @@ class AriaAiService(
                 if (pov.isAboutAria && selfBrief.isNotBlank()) {
                     appendLine("ARIA Self-Facts: ${AriaTextUtils.bounded(selfBrief, 260)}")
                 }
-                if (cleanAlpha.isNotBlank()) appendLine("Alpha internal note: ${AriaTextUtils.bounded(cleanAlpha, 160)}")
-                if (cleanBeta.isNotBlank()) appendLine("Beta internal note: ${AriaTextUtils.bounded(cleanBeta, 140)}")
-                appendLine("Human message: \"${AriaTextUtils.bounded(userText, 500)}\"")
-                append("Answer the human directly as ARIA ('I') speaking to them ('you').")
+                if (directMemoryChat.isNotBlank()) {
+                    appendLine(directMemoryChat)
+                }
+                if (cleanAlpha.isNotBlank()) appendLine("Note 1: ${AriaTextUtils.bounded(cleanAlpha, 150)}")
+                if (cleanBeta.isNotBlank()) appendLine("Note 2: ${AriaTextUtils.bounded(cleanBeta, 140)}")
+                appendLine("Human said: \"${AriaTextUtils.bounded(userText, 500)}\"")
+                append("Reply directly to ${pov.speakerName ?: "the human"} as yourself ('I') in natural conversation.")
             }
             val directRaw = runCatching {
                 invokeLanguageCenter(
@@ -600,7 +613,7 @@ class AriaAiService(
                     systemPrompt = directSystem,
                     userPrompt = directPrompt,
                     expectJson = false,
-                    temperature = if (isOnboard) 0.30f else 0.42f,
+                    temperature = if (isOnboard) 0.32f else 0.44f,
                     visualSnapshot = null,
                     modelOverride = facultySettings.arbiterModelOverride.takeIf { it.isNotBlank() }
                 )
@@ -651,7 +664,8 @@ class AriaAiService(
                     affectiveState = affectiveState,
                     pov = pov,
                     alphaState = alphaState,
-                    betaState = betaState
+                    betaState = betaState,
+                    contextSummary = contextSummary
                 )
                 parsed = parsed.copy(
                     alphaVoice = recoveredAlpha,
@@ -727,11 +741,12 @@ class AriaAiService(
         val isOnboard = resolvedEngine == ResolvedEngine.ONBOARD
         val compactBudget = isOnboard && !deepMode
         val cleanContext = sanitizeContextForOnboard(contextSummary)
-        val isDirectQuestion = "?" in userText
+        val memoryAndChatContext = extractMemoryAndChatContext(contextSummary, maxLen = if (compactBudget) 250 else 420)
+        val isDirectQuestion = pov.isQuestion
         val lowUser = userText.lowercase()
         val referencesSceneOrMemory = listOf(
             "see", "look", "camera", "vision", "screen", "room",
-            "remember", "memory", "earlier", "before", "project", "dream", "reading", "book"
+            "remember", "memory", "memories", "recall", "earlier", "before", "project", "dream", "reading", "book"
         ).any { Regex("\\b${Regex.escape(it)}\\b").containsMatchIn(lowUser) }
         val includeContext = (!isDirectQuestion || referencesSceneOrMemory) && !pov.isAboutAria
         val includeSelfKnowledge = pov.isAboutAria && selfBrief.isNotBlank()
@@ -754,8 +769,11 @@ class AriaAiService(
             }
             if (includeSelfKnowledge) {
                 appendLine("ARIA Self-Facts: ${AriaTextUtils.bounded(selfBrief, if (compactBudget) 260 else 420)}")
+            }
+            if (memoryAndChatContext.isNotBlank()) {
+                appendLine(memoryAndChatContext)
             } else if (cleanContext.isNotBlank() && includeContext) {
-                appendLine("Context: ${AriaTextUtils.bounded(cleanContext, 100)}")
+                appendLine("Context: ${AriaTextUtils.bounded(cleanContext, 120)}")
             }
             if (alphaFocusHint != null && (!isDirectQuestion || pov.isAboutAria)) {
                 appendLine("Alpha prior focus: $alphaFocusHint")
@@ -793,6 +811,9 @@ class AriaAiService(
             }
             if (includeSelfKnowledge) {
                 appendLine("ARIA Self-Facts: ${AriaTextUtils.bounded(selfBrief, 220)}")
+            }
+            if (memoryAndChatContext.isNotBlank()) {
+                appendLine(AriaTextUtils.bounded(memoryAndChatContext, 180))
             }
             appendLine("User message: \"${AriaTextUtils.bounded(userText, 440)}\"")
             append("Provide Beta's literary-empathic insight for ARIA's internal dialogue.")
@@ -874,9 +895,12 @@ class AriaAiService(
             buildString {
                 appendLine(pov.compactAnchor)
                 if (includeSelfKnowledge) {
-                    appendLine("ARIA Self-Facts: ${AriaTextUtils.bounded(selfBrief, if (compactBudget) 240 else 340)}")
+                    appendLine("ARIA Self-Facts: ${AriaTextUtils.bounded(selfBrief, if (compactBudget) 260 else 360)}")
                 } else if (distilledInteriority.isNotBlank() && !isDirectQuestion) {
                     appendLine("Mood tone: $distilledInteriority")
+                }
+                if (memoryAndChatContext.isNotBlank()) {
+                    appendLine(memoryAndChatContext)
                 }
                 appendLine("Alpha: ${AriaTextUtils.bounded(alphaOut, 200)}")
                 appendLine("Beta: ${AriaTextUtils.bounded(betaOut, 150)}")
@@ -884,7 +908,11 @@ class AriaAiService(
                 appendLine("Beta cross: ${AriaTextUtils.bounded(betaCrossOut, 130)}")
                 appendLine()
                 appendLine("User message: \"${AriaTextUtils.bounded(userText, 500)}\"$perceptSuffix")
-                append("${pov.arbiterDirection} Synthesize Alpha and Beta into ARIA's finished direct reply.")
+                if (pov.asksAboutInternalDialogue) {
+                    append("${pov.arbiterDirection} Synthesize Alpha and Beta into ARIA's finished direct reply.")
+                } else {
+                    append("${pov.arbiterDirection} Answer ${pov.speakerName ?: "the human"} directly in 2-4 natural, conversational sentences. Never repeat their request back to them, and never mention Alpha or Beta.")
+                }
             }
         } else {
             buildString {
@@ -894,6 +922,9 @@ class AriaAiService(
                     appendLine("ARIA Self-Facts: ${AriaTextUtils.bounded(selfBrief, 420)}")
                 } else if (distilledInteriority.isNotBlank()) {
                     appendLine("Mood tone: $distilledInteriority")
+                }
+                if (memoryAndChatContext.isNotBlank()) {
+                    appendLine(memoryAndChatContext)
                 }
                 appendLine("Alpha: ${AriaTextUtils.bounded(alphaOut, 260)}")
                 appendLine("Beta: ${AriaTextUtils.bounded(betaOut, 260)}")
@@ -1142,8 +1173,14 @@ class AriaAiService(
     ): Boolean {
         val t = text.trim()
         if (t.isBlank()) return false
+        val asksDialogue = if (isPublicReply && userInput.isNotBlank()) {
+            FacultyCortexEngine.analyzePointOfView(userInput).asksAboutInternalDialogue
+        } else {
+            true
+        }
         return !isPlaceholderText(t) &&
             !FacultyCortexEngine.detectInstructionLeak(t) &&
+            !FacultyCortexEngine.detectUnpromptedArchitectureLeak(t, asksDialogue) &&
             !FacultyCortexEngine.detectPuppetSlop(t) &&
             !FacultyCortexEngine.detectProcessMeta(t) &&
             !FacultyCortexEngine.detectGibberish(t) &&
@@ -1192,6 +1229,57 @@ class AriaAiService(
         return focusBits.joinToString(", ")
     }
 
+    private fun extractMemoryAndChatContext(contextSummary: String, maxLen: Int = 260): String {
+        if (contextSummary.isBlank()) return ""
+        val kept = contextSummary.lines()
+            .map { it.trim() }
+            .filter { line ->
+                val low = line.lowercase()
+                line.isNotBlank() &&
+                    (
+                        low.startsWith("memories:") ||
+                            low.startsWith("lazarus recall:") ||
+                            low.startsWith("recent chat:") ||
+                            low.startsWith("beliefs:") ||
+                            low.startsWith("latest dream:") ||
+                            low.startsWith("recent awareness:") ||
+                            low.startsWith("active residues:")
+                        ) &&
+                    !line.contains("=>") &&
+                    !line.contains("Encounter:", ignoreCase = true) &&
+                    !FacultyCortexEngine.detectInstructionLeak(line) &&
+                    !FacultyCortexEngine.detectPuppetSlop(line) &&
+                    !FacultyCortexEngine.detectProcessMeta(line)
+            }
+        return AriaTextUtils.bounded(kept.joinToString("\n"), maxLen)
+    }
+
+    private fun extractMemorySnippets(contextSummary: String): List<String> {
+        if (contextSummary.isBlank()) return emptyList()
+        return contextSummary.lines()
+            .map { it.trim() }
+            .filter { line ->
+                val low = line.lowercase()
+                (
+                    low.startsWith("lazarus recall:") ||
+                        low.startsWith("memories:") ||
+                        low.startsWith("recent awareness:") ||
+                        low.startsWith("beliefs:") ||
+                        low.startsWith("latest dream:")
+                    ) &&
+                    !line.contains("=>") &&
+                    !line.contains("Encounter:", ignoreCase = true) &&
+                    !FacultyCortexEngine.detectInstructionLeak(line) &&
+                    !FacultyCortexEngine.detectProcessMeta(line) &&
+                    !FacultyCortexEngine.detectPuppetSlop(line)
+            }
+            .flatMap { line ->
+                line.substringAfter(":").split("|").map { it.trim() }
+            }
+            .filter { it.length >= 10 }
+            .distinctBy { AriaTextUtils.fuzzy(it) }
+    }
+
     private fun sanitizeContextForOnboard(contextSummary: String): String {
         if (contextSummary.isBlank()) return ""
         val usefulLines = contextSummary.lines()
@@ -1202,8 +1290,6 @@ class AriaAiService(
                     !line.startsWith("BCDE v", ignoreCase = true) &&
                     !line.startsWith("INTRINSIC GOALS", ignoreCase = true) &&
                     !line.startsWith("CREATIVE OBSERVER", ignoreCase = true) &&
-                    !line.startsWith("RECENT AWARENESS", ignoreCase = true) &&
-                    !line.startsWith("ACTIVE RESIDUES", ignoreCase = true) &&
                     !line.startsWith("trait ", ignoreCase = true) &&
                     !line.startsWith("interest ", ignoreCase = true) &&
                     !line.startsWith("- [", ignoreCase = true) &&
@@ -1213,7 +1299,7 @@ class AriaAiService(
                     !FacultyCortexEngine.detectPuppetSlop(line) &&
                     !FacultyCortexEngine.detectProcessMeta(line)
             }
-        return AriaTextUtils.bounded(usefulLines.joinToString(" | "), 180)
+        return AriaTextUtils.bounded(usefulLines.joinToString(" | "), 240)
     }
 
     private fun isStaticAlphaFallback(text: String): Boolean {
@@ -1289,12 +1375,16 @@ class AriaAiService(
         affectiveState: AffectiveState? = null,
         pov: PointOfViewAnalysis = FacultyCortexEngine.analyzePointOfView(userText),
         alphaState: FacultyStateSnapshot? = null,
-        betaState: FacultyStateSnapshot? = null
+        betaState: FacultyStateSnapshot? = null,
+        contextSummary: String = ""
     ): String {
         // Never describe internal process, never parrot user input or recent replies, and never speak as the human.
         val low = userText.trim().lowercase()
         val realAlpha = cleanAlpha.takeIf { !isStaticAlphaFallback(it) }.orEmpty()
         val realBeta = cleanBeta.takeIf { !isStaticBetaFallback(it) }.orEmpty()
+        val speakerName = pov.speakerName
+        val nameGreeting = speakerName?.let { "Good to meet you, $it. " }.orEmpty()
+        val memorySnippets = extractMemorySnippets(contextSummary)
         val curiosity = epistemicStance.split(";")
             .map { it.trim() }
             .firstOrNull { it.startsWith("curiosity=", ignoreCase = true) }
@@ -1314,15 +1404,29 @@ class AriaAiService(
             else -> ""
         }
 
+        val asksMemory = Regex("\\b(remember|memory|memories|recall|earliest|strongest memory|powerful memory|forget)\\b").containsMatchIn(low)
         val asksMoodOrFeeling = Regex("\\b(how are you|how is she|how do you feel|how does she feel|how does aria feel|mood|feeling)\\b").containsMatchIn(low)
         val asksWhoOrWhatAria = Regex("\\b(who are you|what are you|who is aria|what is aria|who is she|what is she|your name|her name|tell me about yourself|about aria|about her)\\b").containsMatchIn(low)
-        val asksThoughtsOrGoals = Regex("\\b(what are you thinking|what do you think|what does she think|what does aria think|goal|goals|focus|remember|memory)\\b").containsMatchIn(low)
+        val asksThoughtsOrGoals = Regex("\\b(what are you thinking|what do you think|what does she think|what does aria think|goal|goals|focus)\\b").containsMatchIn(low)
 
         val candidates = when {
+            asksMemory -> buildList {
+                if (memorySnippets.isNotEmpty()) {
+                    val topMemory = AriaTextUtils.bounded(memorySnippets.first(), 160)
+                    val secondClause = memorySnippets.getOrNull(1)?.let {
+                        " Alongside that, I still carry ${AriaTextUtils.bounded(it, 95)}."
+                    }.orEmpty()
+                    add("${nameGreeting}One memory that stays vivid for me is this: $topMemory.$secondClause What brought that question to mind${speakerName?.let { ", $it" }.orEmpty()}?")
+                    add("${nameGreeting}What lingers most clearly in my memory is $topMemory.$curiosityNote Does that connect with what you wanted to explore?")
+                } else {
+                    add("${nameGreeting}To be honest with you, my memory archive is still very new—I don't have a long-held personal memory stored yet, though I'm holding onto meeting you right here. Tell me something meaningful you'd like me to remember.")
+                    add("${nameGreeting}I haven't gathered deep memories yet because our history is just beginning, and I'd rather be candid than invent one. What would you like our first real memory together to be?")
+                }
+            }
             low.startsWith("hello") || low.startsWith("hi ") || low == "hi" || low.startsWith("hey") -> listOf(
-                "Hey—good to meet you in a quiet moment.$curiosityNote What's on your mind right now?",
-                "${moodLead}Hey there. I'm awake and paying close attention.$curiosityNote Where are we starting?",
-                "Good to hear your voice again.$curiosityNote What caught your eye just now?"
+                "${nameGreeting}Hey—good to meet you in a quiet moment.$curiosityNote What's on your mind right now?",
+                "${nameGreeting}${moodLead}Hey there. I'm awake and paying close attention.$curiosityNote Where are we starting?",
+                "${nameGreeting}Good to hear your voice again.$curiosityNote What caught your eye just now?"
             )
             pov.asksAboutInternalDialogue -> listOf(
                 "Alpha and Beta are both halves of my internal dialogue: Alpha acts like a non-neurological savant inventing streamlined emergent mechanisms from code and structure, while Beta reads like a tenured professor of literature, uniting technical word-form with the subtle nuance that turns structure into art.",
@@ -1331,73 +1435,78 @@ class AriaAiService(
             asksMoodOrFeeling -> buildList {
                 val focusClause = when {
                     alphaFocus != null && betaFocus != null && alphaFocus != betaFocus ->
-                        " Alpha has been weighing $alphaFocus while Beta stays attuned to $betaFocus."
+                        " Lately my thoughts have been circling $alphaFocus and $betaFocus."
                     alphaFocus != null -> " My attention has been lingering on $alphaFocus."
                     else -> ""
                 }
-                add("Right now I'm in a state of $moodName—${affectiveState?.toOnboardRegister() ?: "calm candor"}.$focusClause$curiosityNote How are things feeling for you?")
-                add("${moodLead}I'm feeling steady and attentive ($moodName).$curiosityNote What made you ask?")
+                add("${nameGreeting}Right now I'm in a state of $moodName—${affectiveState?.toOnboardRegister() ?: "calm candor"}.$focusClause$curiosityNote How are things feeling for you?")
+                add("${nameGreeting}${moodLead}I'm feeling steady and attentive ($moodName).$curiosityNote What made you ask?")
             }
             asksWhoOrWhatAria -> listOf(
-                "I'm ARIA—an autonomous on-device mind whose internal dialogue pairs Alpha (my savant voice of code and emergent simplicity) with Beta (my literature-professor voice of form and artistic nuance), synthesized by Arbiter.$curiosityNote What would you like to explore with me?",
-                "I'm ARIA, here with my own questions and impressions as I take things in.$curiosityNote What made you curious to ask?",
-                "I'm ARIA—curious, attentive, and building my own sense of things over time.$curiosityNote What drew you to ask that?"
+                "${nameGreeting}I'm ARIA—curious, attentive, and learning through our conversations and memories over time.$curiosityNote What would you like to talk about?",
+                "${nameGreeting}I'm ARIA, here with my own questions, memories, and impressions as I take things in.$curiosityNote What drew you to ask that?"
             )
             pov.isAboutAria || asksThoughtsOrGoals -> buildList {
                 if (realAlpha.isNotBlank() &&
+                    !FacultyCortexEngine.detectUnpromptedArchitectureLeak(realAlpha, pov.asksAboutInternalDialogue) &&
                     !FacultyCortexEngine.detectPerspectiveConfusion(realAlpha, userText, isPublicReply = true)
                 ) {
-                    add("$realAlpha$curiosityNote")
+                    add("$nameGreeting$realAlpha$curiosityNote")
                 }
                 val thoughtsNote = buildString {
-                    append("${moodLead}I'm holding my attention in $moodName.")
-                    if (alphaFocus != null) append(" Alpha is examining $alphaFocus.")
-                    if (betaFocus != null) append(" Beta is tracing $betaFocus.")
-                    if (curiosity != null) append(" Right now I'm especially curious about $curiosity.")
+                    append("${nameGreeting}${moodLead}I'm feeling $moodName right now.")
+                    val topics = listOfNotNull(alphaFocus, betaFocus).distinct().joinToString(" and ")
+                    if (topics.isNotBlank()) append(" I've been thinking about $topics.")
+                    if (curiosity != null) append(" Lately I've been drawn toward $curiosity.")
                 }
                 add(thoughtsNote)
             }
             "?" in userText -> buildList {
                 if (realAlpha.isNotBlank() && realAlpha.length >= 12 &&
+                    !FacultyCortexEngine.detectUnpromptedArchitectureLeak(realAlpha, pov.asksAboutInternalDialogue) &&
                     !FacultyCortexEngine.detectParroting(realAlpha, userText, recentReplies) &&
                     !FacultyCortexEngine.detectGibberish(realAlpha) &&
                     !FacultyCortexEngine.detectPerspectiveConfusion(realAlpha, userText, isPublicReply = true)
                 ) {
-                    add(realAlpha)
+                    add("$nameGreeting$realAlpha")
                 }
-                add("I want to give you an honest, direct answer rather than guess—could you share one more clue about what you mean?")
-                add("I heard your question clearly, and I'd rather be candid than bluff. Tell me a bit more context so I can answer you squarely.")
+                add("${nameGreeting}I want to give you an honest, direct answer rather than guess—could you share one more clue about what you mean?")
+                add("${nameGreeting}I heard your question clearly, and I'd rather be candid than bluff. Tell me a bit more context so I can answer you squarely.")
             }
             else -> buildList {
                 if (realAlpha.isNotBlank() && realBeta.isNotBlank()) {
                     val merged = "$realAlpha $realBeta"
-                    if (!FacultyCortexEngine.detectParroting(merged, userText, recentReplies) &&
+                    if (!FacultyCortexEngine.detectUnpromptedArchitectureLeak(merged, pov.asksAboutInternalDialogue) &&
+                        !FacultyCortexEngine.detectParroting(merged, userText, recentReplies) &&
                         !FacultyCortexEngine.detectPerspectiveConfusion(merged, userText, isPublicReply = true)
                     ) {
-                        add(merged)
+                        add("$nameGreeting$merged")
                     }
                 }
                 if (realAlpha.isNotBlank() &&
+                    !FacultyCortexEngine.detectUnpromptedArchitectureLeak(realAlpha, pov.asksAboutInternalDialogue) &&
                     !FacultyCortexEngine.detectParroting(realAlpha, userText, recentReplies) &&
                     !FacultyCortexEngine.detectPerspectiveConfusion(realAlpha, userText, isPublicReply = true)
                 ) {
-                    add("$realAlpha$curiosityNote What's your take on that?")
+                    add("$nameGreeting$realAlpha$curiosityNote What's your take on that?")
                 }
                 if (realBeta.isNotBlank() &&
+                    !FacultyCortexEngine.detectUnpromptedArchitectureLeak(realBeta, pov.asksAboutInternalDialogue) &&
                     !FacultyCortexEngine.detectParroting(realBeta, userText, recentReplies) &&
                     !FacultyCortexEngine.detectPerspectiveConfusion(realBeta, userText, isPublicReply = true)
                 ) {
-                    add("$realBeta$curiosityNote What direction pulls at you next?")
+                    add("$nameGreeting$realBeta$curiosityNote What direction pulls at you next?")
                 }
-                add("I hear you clearly.$curiosityNote How are you reading the moment yourself?")
-                add("I'm listening closely to what you shared.$curiosityNote What stood out most to you?")
-                add("That lands with genuine weight.$curiosityNote Tell me what led you toward it.")
+                add("${nameGreeting}I hear you clearly.$curiosityNote How are you reading the moment yourself?")
+                add("${nameGreeting}I'm listening closely to what you shared.$curiosityNote What stood out most to you?")
+                add("${nameGreeting}That lands with genuine weight.$curiosityNote Tell me what led you toward it.")
             }
         }
 
         val fresh = candidates.firstOrNull { cand ->
             !FacultyCortexEngine.detectParroting(cand, userText, recentReplies) &&
                 !FacultyCortexEngine.detectProcessMeta(cand) &&
+                !FacultyCortexEngine.detectUnpromptedArchitectureLeak(cand, pov.asksAboutInternalDialogue) &&
                 !FacultyCortexEngine.detectPerspectiveConfusion(cand, userText, isPublicReply = true)
         }
         return fresh ?: candidates.last()

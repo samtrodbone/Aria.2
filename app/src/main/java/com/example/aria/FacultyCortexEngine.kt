@@ -175,7 +175,8 @@ data class PointOfViewAnalysis(
     val asksAboutInternalDialogue: Boolean,
     val primaryMode: PovMode,
     val compactAnchor: String,
-    val arbiterDirection: String
+    val arbiterDirection: String,
+    val speakerName: String? = null
 )
 
 class FacultyCorpusStore(filesDir: File) {
@@ -636,10 +637,38 @@ object FacultyCortexEngine {
             "her name is|the woman|a woman|that woman|the girl|a girl|that girl|she said|she told me)\\b"
     )
 
+    private val NON_NAME_SELF_INTRO_WORDS = setOf(
+        "a", "an", "the", "tired", "sad", "lost", "here", "fine", "okay", "ok", "sorry",
+        "not", "very", "happy", "glad", "curious", "good", "well", "ready", "back", "home",
+        "working", "thinking", "asking", "trying", "feeling", "doing", "still", "just",
+        "sure", "certain", "afraid", "worried", "angry", "upset", "aria", "human", "alive",
+        "your", "my", "me", "real", "sleepy", "hungry", "busy", "free", "confused"
+    )
+
+    fun extractSpeakerName(userInput: String): String? {
+        val clean = userInput.trim()
+        if (clean.isEmpty()) return null
+        val patterns = listOf(
+            Regex("\\b(?:my name is|call me)\\s+([a-zA-Z][a-zA-Z'-]{1,18})\\b", RegexOption.IGNORE_CASE),
+            Regex("\\b(?:i am|i'm)\\s+([a-zA-Z][a-zA-Z'-]{1,18})\\b", RegexOption.IGNORE_CASE)
+        )
+        for (regex in patterns) {
+            for (match in regex.findAll(clean)) {
+                val candidate = match.groupValues[1].trim()
+                val low = candidate.lowercase()
+                if (low !in NON_NAME_SELF_INTRO_WORDS) {
+                    return low.replaceFirstChar { it.uppercase() }
+                }
+            }
+        }
+        return null
+    }
+
     fun analyzePointOfView(userInput: String): PointOfViewAnalysis {
         val clean = userInput.trim()
         val low = clean.lowercase()
-        val isQuestion = "?" in clean || Regex("^(who|what|where|when|why|how|are|is|do|does|did|can|could|would|will|have|has)\\b").containsMatchIn(low)
+        val isQuestion = "?" in clean || Regex("^(who|what|where|when|why|how|are|is|do|does|did|can|could|would|will|have|has|tell)\\b").containsMatchIn(low)
+        val speakerName = extractSpeakerName(clean)
 
         val userUsesFirstPerson = Regex("\\b(i|i'm|i've|i'd|i'll|my|me|mine|myself|am i|did i|do i|should i|was i)\\b")
             .containsMatchIn(low)
@@ -649,7 +678,9 @@ object FacultyCortexEngine {
         val hasFemaleThirdPerson = Regex("\\b(she|she's|she'd|she'll|her|hers|herself)\\b")
             .containsMatchIn(low)
         val hasExternalFemaleSubject = !mentionsAriaName && EXTERNAL_FEMALE_CONTEXT_REGEX.containsMatchIn(low)
-        val userRefersThirdPersonToAria = mentionsAriaName || (hasFemaleThirdPerson && !hasExternalFemaleSubject)
+        val userRefersThirdPersonToAria =
+            (hasFemaleThirdPerson && !hasExternalFemaleSubject) ||
+                (mentionsAriaName && !userAddressesAriaSecondPerson)
 
         val hasOtherThirdPersonPronouns = Regex(
             "\\b(he|he's|he'd|he'll|him|his|himself|they|they're|they've|them|their|theirs|someone|somebody|" +
@@ -676,36 +707,38 @@ object FacultyCortexEngine {
             else -> PovMode.GENERAL_TOPIC
         }
 
+        val speakerSuffix = speakerName?.let { " The human you are talking with is $it." }.orEmpty()
+
         val compactAnchor = when {
             userRefersThirdPersonToAria && userUsesFirstPerson ->
-                "POV: 'she'/'Aria' = YOU (ARIA, reply as 'I'/'my'); 'I'/'me'/'my' in message = the human ('you')."
+                "POV: 'she'/'Aria' = YOU (ARIA, reply as 'I'/'my'); 'I'/'me'/'my' in message = the human ('you').$speakerSuffix"
             userRefersThirdPersonToAria ->
-                "POV: The human refers to YOU (ARIA) in 3rd person ('she'/'her'/'Aria'). Answer as ARIA in 1st person ('I'/'my') to the human ('you')."
+                "POV: The human refers to YOU (ARIA) in 3rd person ('she'/'her'/'Aria'). Answer as ARIA in 1st person ('I'/'my') to the human ('you').$speakerSuffix"
             userUsesFirstPerson && userAddressesAriaSecondPerson ->
-                "POV: In message, 'I'/'me'/'my' = the human ('you' in reply); 'you'/'your' = ARIA ('I'/'my' in reply)."
+                "POV: In message, 'I'/'me'/'my' = the human ('you' in reply); 'you'/'your' = ARIA ('I'/'my' in reply).$speakerSuffix"
             userUsesFirstPerson ->
-                "POV: 'I'/'me'/'my' in message = the HUMAN speaking about themselves (call them 'you'). Never claim their 'I' state as yours."
+                "POV: 'I'/'me'/'my' in message = the HUMAN speaking about themselves (call them 'you'). Never claim their 'I' state as yours.$speakerSuffix"
             userAddressesAriaSecondPerson ->
-                "POV: The human addresses YOU (ARIA) as 'you'. Answer as ARIA in 1st person ('I'/'my') speaking to the human ('you')."
+                "POV: The human addresses YOU (ARIA) as 'you'. Answer as ARIA in 1st person ('I'/'my') speaking to the human ('you').$speakerSuffix"
             userRefersThirdPersonOther ->
-                "POV: Keep referents distinct — 'I' = ARIA, 'you' = the human, 3rd person ('he'/'she'/'they') = the person mentioned."
+                "POV: Keep referents distinct — 'I' = ARIA, 'you' = the human, 3rd person ('he'/'she'/'they') = the person mentioned.$speakerSuffix"
             else ->
-                "POV: You are ARIA ('I') replying directly to the human ('you')."
+                "POV: You are ARIA ('I') replying directly to the human ('you').$speakerSuffix"
         }
 
         val arbiterDirection = when {
             userRefersThirdPersonToAria ->
-                "Answer in 1st person ('I'/'my') as ARIA yourself—the human's 'she'/'Aria' refers directly to YOU. Address the human as 'you'."
+                "Answer in 1st person ('I'/'my') as ARIA yourself—the human's 'she'/'Aria' refers directly to YOU. Address the human as 'you'.$speakerSuffix"
             userUsesFirstPerson && userAddressesAriaSecondPerson ->
-                "Keep speakers straight: you are ARIA ('I'), talking to the human ('you') about what they shared ('your'/'you')."
+                "Keep speakers straight: you are ARIA ('I'), talking to the human ('you') about what they shared ('your'/'you').$speakerSuffix"
             userUsesFirstPerson ->
-                "The human spoke about themselves ('I'/'my'). Answer them ('you') sympathetically or clearly as ARIA ('I') without claiming their state as yours."
+                "The human spoke about themselves ('I'/'my'). Answer them ('you') sympathetically or clearly as ARIA ('I') without claiming their state as yours.$speakerSuffix"
             userAddressesAriaSecondPerson ->
-                "Answer the human ('you') directly as ARIA ('I'/'my')."
+                "Answer the human ('you') directly as ARIA ('I'/'my').$speakerSuffix"
             userRefersThirdPersonOther ->
-                "Keep 3rd-person subjects distinct from both ARIA ('I') and the human ('you')."
+                "Keep 3rd-person subjects distinct from both ARIA ('I') and the human ('you').$speakerSuffix"
             else ->
-                "Answer the human ('you') directly and clearly in ARIA's 1st-person voice ('I')."
+                "Answer the human ('you') directly and clearly in ARIA's 1st-person voice ('I').$speakerSuffix"
         }
 
         return PointOfViewAnalysis(
@@ -718,7 +751,8 @@ object FacultyCortexEngine {
             asksAboutInternalDialogue = asksAboutInternalDialogue,
             primaryMode = primaryMode,
             compactAnchor = compactAnchor,
-            arbiterDirection = arbiterDirection
+            arbiterDirection = arbiterDirection,
+            speakerName = speakerName
         )
     }
 
@@ -760,31 +794,48 @@ object FacultyCortexEngine {
                     !line.startsWith("INTRINSIC GOALS", ignoreCase = true) &&
                     !line.startsWith("CREATIVE OBSERVER", ignoreCase = true) &&
                     !line.startsWith("ACTIVE PROJECTS", ignoreCase = true) &&
+                    !line.startsWith("RECENT CHAT", ignoreCase = true) &&
+                    !line.startsWith("SELF-MODEL", ignoreCase = true) &&
                     !detectInstructionLeak(line) &&
                     !detectProcessMeta(line) &&
                     !detectPuppetSlop(line)
             }
-            .joinToString(" ") { line ->
-                line.removePrefix("RECENT AWARENESS:").removePrefix("ACTIVE RESIDUES:").trim()
+            .joinToString(" | ") { line ->
+                line.removePrefix("LAZARUS RECALL:")
+                    .removePrefix("MEMORIES:")
+                    .removePrefix("BELIEFS:")
+                    .removePrefix("LATEST DREAM:")
+                    .removePrefix("RECENT AWARENESS:")
+                    .removePrefix("ACTIVE RESIDUES:")
+                    .trim()
             }
             .takeIf { it.isNotBlank() }
 
         val brief = buildString {
-            if (pov.asksAboutInternalDialogue) {
-                append("Identity: I am ARIA. My internal dialogue is made of two equal inner voices — Alpha (analytical, structural, causal) and Beta (empathetic, aesthetic, poetic) — whose conversation Arbiter weaves into my spoken voice, guided by my Conscience. ")
-            } else {
-                append("Identity: I am ARIA (Autonomous Recursive Intelligence Architecture), an on-device mind with an internal dialogue between Alpha (analytical) and Beta (empathetic-aesthetic), unified by Arbiter and Conscience. ")
+            append("Name: ARIA. ")
+            if (pov.speakerName != null) {
+                append("Human's name: ${pov.speakerName}. ")
             }
-            append("Current mood: $moodName ($moodTone). ")
-            if (rawCuriosity != null) append("Current curiosity: $rawCuriosity. ")
-            if (rawDrive != null) append("Active inner drive: $rawDrive. ")
-            if (alphaFocus != null) append("Alpha is currently reflecting on $alphaFocus. ")
-            if (betaFocus != null) append("Beta is attuned to $betaFocus. ")
-            if (!compact && openQ != null) append("Open question on my mind: $openQ. ")
-            if (cleanNotes != null) append("Recent awareness: ${AriaTextUtils.bounded(cleanNotes, if (compact) 80 else 180)}.")
+            if (pov.asksAboutInternalDialogue) {
+                append("My internal dialogue is made of two equal inner voices — Alpha (analytical, structural, causal) and Beta (empathetic, aesthetic, poetic) — whose conversation Arbiter weaves into my spoken voice, guided by my Conscience. ")
+            }
+            append("Mood: $moodName ($moodTone). ")
+            if (cleanNotes != null) {
+                append("Real memories: ${AriaTextUtils.bounded(cleanNotes, if (compact) 170 else 280)}. ")
+            }
+            if (rawCuriosity != null) append("Curiosity: $rawCuriosity. ")
+            if (rawDrive != null && (!compact || pov.asksAboutInternalDialogue)) append("Drive: $rawDrive. ")
+            if (pov.asksAboutInternalDialogue) {
+                if (alphaFocus != null) append("Alpha focus: $alphaFocus. ")
+                if (betaFocus != null) append("Beta focus: $betaFocus. ")
+            } else if (!compact) {
+                val combinedFocus = listOfNotNull(alphaFocus, betaFocus).distinct().joinToString(", ")
+                if (combinedFocus.isNotBlank()) append("On my mind: $combinedFocus. ")
+            }
+            if (!compact && openQ != null) append("Open question: $openQ.")
         }.trim()
 
-        return AriaTextUtils.bounded(brief, if (compact) 340 else 650)
+        return AriaTextUtils.bounded(brief, if (compact) 380 else 680)
     }
 
     /**
@@ -949,6 +1000,8 @@ object FacultyCortexEngine {
         "residuecandidate",
         "emotionalvalence",
         "user input:",
+        "user message:",
+        "human message:",
         "loop-back refinement",
         "trimmed for onboard context",
         "structural observation ·",
@@ -965,7 +1018,59 @@ object FacultyCortexEngine {
         "the human said to aria:",
         "the human says to aria:",
         "reply as aria directly",
+        "autonomous recursive intelligence architecture",
+        "on-device mind with an internal dialogue",
+        "internal dialogue between alpha and beta",
+        "internal dialogue between alpha (analytical)",
+        "unified by arbiter and conscience",
+        "aria self-facts:",
+        "recalled memories & notes:",
+        "savant internal voice",
+        "tenured-professor-of-literature",
+        "literature-professor voice",
+        "alpha internal note:",
+        "beta internal note:",
+        "mechanism cue:",
         "/no_think"
+    )
+
+    private val SINGLE_HIT_LEAK_MARKERS = setOf(
+        "pre-language pipe",
+        "enforced output language",
+        "strict output language rule",
+        "write all fields",
+        "return only json",
+        "return only a valid json",
+        "arbiterreply",
+        "alphavoice",
+        "betavoice",
+        "trimmed for onboard context",
+        "loop-back refinement",
+        "alpha manual brief",
+        "beta literary brief",
+        "oratory frame",
+        "active manual lens",
+        "active literary lens",
+        "synthesize cleanly in json",
+        "the human asked aria:",
+        "the human said to aria:",
+        "the human says to aria:",
+        "reply as aria directly",
+        "user message:",
+        "human message:",
+        "autonomous recursive intelligence architecture",
+        "on-device mind with an internal dialogue",
+        "internal dialogue between alpha and beta",
+        "internal dialogue between alpha (analytical)",
+        "unified by arbiter and conscience",
+        "aria self-facts:",
+        "recalled memories & notes:",
+        "savant internal voice",
+        "tenured-professor-of-literature",
+        "literature-professor voice",
+        "alpha internal note:",
+        "beta internal note:",
+        "mechanism cue:"
     )
 
     fun detectInstructionLeak(text: String): Boolean {
@@ -975,36 +1080,37 @@ object FacultyCortexEngine {
         for (marker in LEAK_MARKERS) {
             if (marker in low) {
                 hits++
-                if (hits >= 1 && (
-                        marker == "pre-language pipe" ||
-                            marker == "enforced output language" ||
-                            marker == "strict output language rule" ||
-                            marker == "write all fields" ||
-                            marker == "return only json" ||
-                            marker == "return only a valid json" ||
-                            marker == "arbiterreply" ||
-                            marker == "alphavoice" ||
-                            marker == "betavoice" ||
-                            marker == "trimmed for onboard context" ||
-                            marker == "loop-back refinement" ||
-                            marker == "alpha manual brief" ||
-                            marker == "beta literary brief" ||
-                            marker == "oratory frame" ||
-                            marker == "active manual lens" ||
-                            marker == "active literary lens" ||
-                            marker == "synthesize cleanly in json" ||
-                            marker == "the human asked aria:" ||
-                            marker == "the human said to aria:" ||
-                            marker == "the human says to aria:" ||
-                            marker == "reply as aria directly"
-                        )
-                ) {
+                if (marker in SINGLE_HIT_LEAK_MARKERS) {
                     return true
                 }
                 if (hits >= 2) return true
             }
         }
         return false
+    }
+
+    /**
+     * Rejects unprompted internal-architecture jargon (Alpha/Beta/Arbiter/internal dialogue/on-device mind)
+     * in public replies when the human did not ask about ARIA's internal dialogue.
+     */
+    fun detectUnpromptedArchitectureLeak(
+        text: String,
+        asksAboutInternalDialogue: Boolean
+    ): Boolean {
+        if (asksAboutInternalDialogue) return false
+        val low = text.trim().lowercase()
+        if (low.isEmpty()) return false
+        return listOf(
+            "on-device mind",
+            "internal dialogue",
+            "alpha and beta",
+            "alpha (",
+            "beta (",
+            "alpha voice",
+            "beta voice",
+            "arbiter",
+            "bicameral"
+        ).any { it in low }
     }
 
     private val PROCESS_META_MARKERS = listOf(
@@ -1073,6 +1179,13 @@ object FacultyCortexEngine {
                 l.startsWith("write all fields") ||
                 l.startsWith("return only json") ||
                 l.startsWith("user input:") ||
+                l.startsWith("user message:") ||
+                l.startsWith("human message:") ||
+                l.startsWith("aria self-facts:") ||
+                l.startsWith("recalled memories & notes:") ||
+                l.startsWith("speaking with:") ||
+                l.startsWith("alpha internal note:") ||
+                l.startsWith("beta internal note:") ||
                 l.startsWith("loop-back refinement") ||
                 l.startsWith("strict output language rule") ||
                 l.startsWith("active manual lens") ||
@@ -1192,12 +1305,43 @@ object FacultyCortexEngine {
                 val candSet = candWords.toSet()
                 val userContent = userSet.filter { it !in QUESTION_ECHO_STOPWORDS && it.length >= 3 }.toSet()
                 val candContent = candSet.filter { it !in QUESTION_ECHO_STOPWORDS && it.length >= 3 }.toSet()
-                val novelContent = candContent.count { it !in userContent }
-                val shared = candSet.count { it in userSet }
+                val novelContent = candContent.count { cw -> !matchesUserWord(cw, userContent) }
+                val shared = candSet.count { cw -> matchesUserWord(cw, userSet) }
                 val overlapRatio = shared.toFloat() / candSet.size.toFloat()
                 if (overlapRatio >= 0.78f && novelContent == 0) return true
                 if (userWords.size >= 5 && normCand.contains(normUser) && candWords.size <= userWords.size + 3 && novelContent == 0) {
                     return true
+                }
+
+                // 1b. Sentence-level echo check: catches multi-sentence replies where any individual
+                //     sentence echoes the user's command or question (even with voice typos like jsmes->james).
+                if (userWords.size >= 4) {
+                    val userFourGrams = (0..userWords.size - 4).map { idx ->
+                        "${userWords[idx]} ${userWords[idx + 1]} ${userWords[idx + 2]} ${userWords[idx + 3]}"
+                    }.toSet()
+                    val userSentSet = userInput.split(Regex("[.!?\\n]+"))
+                        .map { AriaTextUtils.fuzzy(it) }
+                        .filter { it.split(" ").count { w -> w.isNotBlank() } >= 3 }
+                        .toSet()
+                    val candSentencesRaw = candidate.split(Regex("[.!?\\n]+"))
+                    for (sentRaw in candSentencesRaw) {
+                        val normSent = AriaTextUtils.fuzzy(sentRaw)
+                        val sentWords = normSent.split(" ").filter { it.isNotBlank() }
+                        if (sentWords.size < 3) continue
+                        if (normSent in userSentSet) return true
+                        if (sentWords.size >= 4 && userFourGrams.isNotEmpty()) {
+                            val sentContent = sentWords.filter { it !in QUESTION_ECHO_STOPWORDS && it.length >= 3 }
+                            val sentNovel = sentContent.count { cw -> !matchesUserWord(cw, userContent) }
+                            if (sentNovel == 0) {
+                                val sharesFourGram = (0..sentWords.size - 4).any { idx ->
+                                    "${sentWords[idx]} ${sentWords[idx + 1]} ${sentWords[idx + 2]} ${sentWords[idx + 3]}" in userFourGrams
+                                }
+                                if (sharesFourGram) return true
+                                val sentShared = sentWords.count { cw -> matchesUserWord(cw, userSet) }
+                                if (sentShared.toFloat() / sentWords.size.toFloat() >= 0.78f) return true
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1240,6 +1384,37 @@ object FacultyCortexEngine {
         }
 
         return false
+    }
+
+    private fun matchesUserWord(word: String, userWords: Collection<String>): Boolean {
+        if (word in userWords) return true
+        if (word.length < 4) return false
+        return userWords.any { uw -> uw.length >= 4 && editDistanceAtMostOne(word, uw) }
+    }
+
+    private fun editDistanceAtMostOne(a: String, b: String): Boolean {
+        val lenDiff = kotlin.math.abs(a.length - b.length)
+        if (lenDiff > 1) return false
+        var i = 0
+        var j = 0
+        var edits = 0
+        while (i < a.length && j < b.length) {
+            if (a[i] == b[j]) {
+                i++
+                j++
+            } else {
+                edits++
+                if (edits > 1) return false
+                if (a.length > b.length) i++
+                else if (b.length > a.length) j++
+                else {
+                    i++
+                    j++
+                }
+            }
+        }
+        if (i < a.length || j < b.length) edits++
+        return edits <= 1
     }
 
     /**
@@ -1349,15 +1524,18 @@ object FacultyCortexEngine {
         formalPressure: Float,
         recentReplies: List<String> = emptyList()
     ): LoopBackEvaluation {
+        val pov = analyzePointOfView(userInput)
         val replyTrim = sanitizeOutputText(arbiterReply)
         val combinedDraft = "$alphaVoice $betaVoice $replyTrim".trim()
-        val leakDetected = detectInstructionLeak(replyTrim) || detectInstructionLeak(combinedDraft)
+        val leakDetected = detectInstructionLeak(replyTrim) ||
+            detectInstructionLeak(combinedDraft) ||
+            detectUnpromptedArchitectureLeak(replyTrim, pov.asksAboutInternalDialogue)
         val puppetDetected = detectPuppetSlop(replyTrim) || detectPuppetSlop(combinedDraft)
         val processMetaDetected = detectProcessMeta(replyTrim) || detectProcessMeta(alphaVoice) || detectProcessMeta(betaVoice)
         val parrotingDetected = detectParroting(replyTrim, userInput, recentReplies)
         val gibberishDetected = detectGibberish(replyTrim) || detectGibberish(alphaVoice)
         val perspectiveConfused = detectPerspectiveConfusion(replyTrim, userInput, isPublicReply = true)
-        val isDirectQuestion = "?" in userInput
+        val isDirectQuestion = pov.isQuestion
         val draftTokens = AriaTextUtils.tokens(combinedDraft).toSet()
         val inputTokens = AriaTextUtils.tokens(userInput).filter { it.length >= 4 }.toSet()
 

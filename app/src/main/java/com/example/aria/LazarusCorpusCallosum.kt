@@ -93,6 +93,92 @@ object LazarusCorpusCallosum {
             .take(k)
     }
 
+    private val GENERIC_OR_NOISE_MEMORY_PREFIXES = listOf(
+        "direct personal greeting; no technical request",
+        "open question inviting a grounded answer",
+        "short personal remark opening space",
+        "concrete point centering on ",
+        "quiet weight beneath the words",
+        "causal boundary focused on ",
+        "on-device model output drifted",
+        "epistemic processing active",
+        "query integrated into formal state",
+        "encounter:"
+    )
+
+    private val MEMORY_QUERY_STOPWORDS = setOf(
+        "aria", "tell", "about", "your", "yours", "most", "what", "which",
+        "memory", "memories", "remember", "recall", "powerful", "strongest",
+        "favorite", "favourite", "earliest", "first", "important", "deepest",
+        "james", "share", "have", "you", "with", "that", "this", "from", "there"
+    )
+
+    fun isUsefulMemoryContent(raw: String): Boolean {
+        val clean = raw.trim()
+        if (clean.length < 10) return false
+        val low = clean.lowercase()
+        if ("=>" in clean) return false
+        if (GENERIC_OR_NOISE_MEMORY_PREFIXES.any { low.startsWith(it) || it in low }) return false
+        if (FacultyCortexEngine.detectInstructionLeak(clean) ||
+            FacultyCortexEngine.detectPuppetSlop(clean) ||
+            FacultyCortexEngine.detectProcessMeta(clean) ||
+            FacultyCortexEngine.detectGibberish(clean)
+        ) {
+            return false
+        }
+        return true
+    }
+
+    /**
+     * Retrieves ARIA's genuinely strongest and most relevant clean memories, even when
+     * the user asks an open-ended question like "tell me about your most powerful memory"
+     * whose literal words do not appear in stored traces.
+     */
+    fun recallSalientMemories(
+        query: String,
+        memories: List<MemoryTraceEntity>,
+        k: Int = 4
+    ): List<LazarusRecalledThread> {
+        if (memories.isEmpty() || k <= 0) return emptyList()
+        val rawKeywords = WORD_REGEX.findAll(query.lowercase())
+            .map { it.value }
+            .filter { it.length >= 3 && it !in MEMORY_QUERY_STOPWORDS }
+            .toSet()
+
+        val scored = memories
+            .filter { isUsefulMemoryContent(it.content) }
+            .map { mem ->
+                val memTokens = WORD_REGEX.findAll(mem.content.lowercase()).map { it.value }.toSet()
+                val kwHits = if (rawKeywords.isEmpty()) 0 else rawKeywords.intersect(memTokens).size
+                val isUserMemoryBoost = if ("human said" in mem.content.lowercase() ||
+                    mem.provenance == "shared-history" ||
+                    mem.modality == "voice" ||
+                    mem.modality == "dream"
+                ) 0.45 else 0.0
+                val score = kwHits * 3.0 +
+                    mem.importance.coerceIn(0f, 1f) * 2.6 +
+                    kotlin.math.abs(mem.emotionalValence).coerceIn(0f, 1f) * 1.3 +
+                    isUserMemoryBoost
+                mem to (kwHits to score)
+            }
+            .sortedWith(
+                compareByDescending<Pair<MemoryTraceEntity, Pair<Int, Double>>> { it.second.second }
+                    .thenByDescending { it.first.importance }
+                    .thenByDescending { it.first.createdAt }
+            )
+            .distinctBy { AriaTextUtils.fuzzy(it.first.content) }
+            .take(k)
+
+        return scored.map { (mem, meta) ->
+            LazarusRecalledThread(
+                content = mem.content,
+                timestamp = mem.createdAt,
+                keywordScore = meta.first,
+                colorAura = hashToColor(mem.content)
+            )
+        }
+    }
+
     fun interpretSymbolically(
         rawInput: String,
         affectiveState: AffectiveState? = null,

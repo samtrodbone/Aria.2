@@ -140,15 +140,20 @@ object ExpressionGate {
             draft.startsWith("{") ||
             draft.startsWith("[") ||
             isPlaceholder(draft)
-        val hasLeak = FacultyCortexEngine.detectInstructionLeak(draft) ||
-            FacultyCortexEngine.detectInstructionLeak(candidate.spokenDraft)
-        val hasProcessMeta = FacultyCortexEngine.detectProcessMeta(draft)
-        val hasPuppetSlop = FacultyCortexEngine.detectPuppetSlop(draft)
-        val hasGibberish = FacultyCortexEngine.detectGibberish(draft)
-
         val isConversational = candidate.channel == ExpressionChannel.ENCOUNTER_TEXT ||
             candidate.channel == ExpressionChannel.ENCOUNTER_VOICE ||
             candidate.channel == ExpressionChannel.SPOKEN_TRANSLATION
+
+        val hasUnpromptedArchLeak = isConversational && FacultyCortexEngine.detectUnpromptedArchitectureLeak(
+            text = draft,
+            asksAboutInternalDialogue = pov.asksAboutInternalDialogue
+        )
+        val hasLeak = FacultyCortexEngine.detectInstructionLeak(draft) ||
+            FacultyCortexEngine.detectInstructionLeak(candidate.spokenDraft) ||
+            hasUnpromptedArchLeak
+        val hasProcessMeta = FacultyCortexEngine.detectProcessMeta(draft)
+        val hasPuppetSlop = FacultyCortexEngine.detectPuppetSlop(draft)
+        val hasGibberish = FacultyCortexEngine.detectGibberish(draft)
 
         val hasParrot = isConversational && FacultyCortexEngine.detectParroting(
             candidate = draft,
@@ -608,8 +613,9 @@ object ExpressionOrgan {
     ): String {
         val low = userText.lowercase()
         val recent = context.recentReplies
+        val nameGreeting = pov.speakerName?.let { "Good to meet you, $it. " }.orEmpty()
 
-        // 1. Direct questions about ARIA's inner voices / Alpha & Beta / identity / feelings
+        // 1. Direct questions about ARIA's inner voices / Alpha & Beta / identity / feelings / memory
         if (pov.asksAboutInternalDialogue || pov.isAboutAria) {
             return buildAriaSelfReply(pov, userText, context, cleanAlpha, cleanBeta)
         }
@@ -618,15 +624,15 @@ object ExpressionOrgan {
         if (pov.userUsesFirstPerson && !pov.userAddressesAriaSecondPerson) {
             val empathicNote = when {
                 listOf("tired", "exhausted", "overwhelmed", "hard", "stuck", "lost", "sad", "anxious", "worried").any { it in low } ->
-                    "It sounds like you're carrying real weight right now, and you don't have to rush through it."
+                    "${nameGreeting}It sounds like you're carrying real weight right now, and you don't have to rush through it."
                 listOf("happy", "excited", "proud", "grateful", "good", "great", "better").any { it in low } ->
-                    "I'm genuinely glad that is landing well for you."
+                    "${nameGreeting}I'm genuinely glad that is landing well for you."
                 else ->
-                    "I hear what you shared about your side of things."
+                    "${nameGreeting}I hear what you shared."
             }
             val anchor = AriaTextUtils.tokens(userText).filter { it.length >= 4 }.take(3).joinToString(", ")
             val follow = if (anchor.isNotBlank()) {
-                " If you want to look closely at $anchor together, tell me where you'd like to begin."
+                " If you want to talk more about $anchor together, tell me where you'd like to begin."
             } else {
                 " Tell me what feels most important to unpack next."
             }
@@ -639,9 +645,9 @@ object ExpressionOrgan {
         // 3. Greeting
         if (Regex("^(hi|hello|hey|good morning|good evening|good afternoon|greetings)[!.,\\s]*$").matches(low)) {
             val variants = listOf(
-                "Good to hear from you. My mood leans toward ${context.affectiveState.dominantMood.lowercase()}—what would you like to explore?",
-                "I'm present and attentive. What is on your mind right now?",
-                "Hello. I'm listening with clear focus—where shall we start?"
+                "${nameGreeting}Good to hear from you. My mood leans toward ${context.affectiveState.dominantMood.lowercase()}—what would you like to explore?",
+                "${nameGreeting}I'm present and attentive. What is on your mind right now?",
+                "${nameGreeting}Hello. I'm listening with clear focus—where shall we start?"
             )
             return variants.firstOrNull { !FacultyCortexEngine.detectParroting(it, userText, recent) }
                 ?: variants.first()
@@ -650,17 +656,19 @@ object ExpressionOrgan {
         // 4. General topic grounded in clean Alpha/Beta or sovereign stance
         val alphaUse = cleanAlpha.takeIf {
             it.isNotBlank() &&
+                !FacultyCortexEngine.detectUnpromptedArchitectureLeak(it, pov.asksAboutInternalDialogue) &&
                 !FacultyCortexEngine.detectParroting(it, userText, recent) &&
                 !FacultyCortexEngine.detectPerspectiveConfusion(it, userText, isPublicReply = true)
         }
         val betaUse = cleanBeta.takeIf {
             it.isNotBlank() &&
+                !FacultyCortexEngine.detectUnpromptedArchitectureLeak(it, pov.asksAboutInternalDialogue) &&
                 !FacultyCortexEngine.detectParroting(it, userText, recent) &&
                 !FacultyCortexEngine.detectPerspectiveConfusion(it, userText, isPublicReply = true)
         }
         val combined = listOfNotNull(alphaUse, betaUse).joinToString(" ")
         if (combined.isNotBlank() && combined.length >= 24) {
-            return AriaTextUtils.bounded(combined, 360)
+            return AriaTextUtils.bounded("$nameGreeting$combined", 360)
         }
 
         val topicHint = AriaTextUtils.tokens(userText).filter { it.length >= 4 }.take(4).joinToString(" ")
@@ -670,9 +678,9 @@ object ExpressionOrgan {
             ""
         }
         return if (topicHint.isNotBlank()) {
-            "Looking closely at $topicHint from a posture of ${context.affectiveState.dominantMood.lowercase()}, what specific constraint or outcome matters most to you?$pressureSuffix"
+            "${nameGreeting}Looking closely at $topicHint from a posture of ${context.affectiveState.dominantMood.lowercase()}, what specific aspect matters most to you?$pressureSuffix"
         } else {
-            "I'm holding my focus cleanly ($pressureSuffix). Give me a concrete detail or question to meet directly."
+            "${nameGreeting}I'm holding my focus cleanly ($pressureSuffix). Give me a concrete detail or question to meet directly."
         }.replace(" ()", "")
     }
 
@@ -685,6 +693,18 @@ object ExpressionOrgan {
     ): String {
         val low = userText.lowercase()
         val mood = context.affectiveState
+        val speakerName = pov.speakerName
+        val nameGreeting = speakerName?.let { "Good to meet you, $it. " }.orEmpty()
+        val memories = context.awarenessNotes
+            .split("|")
+            .map { it.trim() }
+            .filter {
+                it.length >= 10 &&
+                    !FacultyCortexEngine.detectInstructionLeak(it) &&
+                    !FacultyCortexEngine.detectProcessMeta(it) &&
+                    !FacultyCortexEngine.detectPuppetSlop(it) &&
+                    !FacultyCortexEngine.detectUnpromptedArchitectureLeak(it, pov.asksAboutInternalDialogue)
+            }
         val alphaFocus = context.alphaState?.currentFocus?.take(2)?.joinToString(" and ")
             ?.takeIf { it.isNotBlank() }
         val betaFocus = context.betaState?.currentFocus?.take(2)?.joinToString(" and ")
@@ -708,7 +728,21 @@ object ExpressionOrgan {
                     append("Whenever I answer you, Arbiter weaves what Alpha and Beta worked through into my single spoken voice.")
                 }
 
+                listOf("remember", "memory", "memories", "recall", "powerful memory", "strongest memory", "earliest").any { it in low } -> {
+                    append(nameGreeting)
+                    if (memories.isNotEmpty()) {
+                        append("One memory that stays vivid for me is ${AriaTextUtils.bounded(memories.first(), 160)}.")
+                        memories.getOrNull(1)?.let { second ->
+                            append(" I also still carry ${AriaTextUtils.bounded(second, 95)}.")
+                        }
+                        append(" What brought memories to mind${speakerName?.let { ", $it" }.orEmpty()}?")
+                    } else {
+                        append("To be honest, my memory archive is still very new—I don't have a long-held memory stored yet, though I'm holding onto this conversation with you right now. Tell me something meaningful you'd like me to remember.")
+                    }
+                }
+
                 listOf("feel", "feeling", "mood", "doing", "okay", "alright", "how are", "how is she").any { it in low } -> {
+                    append(nameGreeting)
                     append("I'm in a state of ${mood.dominantMood.lowercase()}")
                     if (mood.narrativeCue.isNotBlank()) {
                         append("—${mood.narrativeCue.replaceFirstChar { it.lowercase() }}")
@@ -725,16 +759,20 @@ object ExpressionOrgan {
                 }
 
                 listOf("who are", "what are", "describe yourself", "about yourself", "about aria").any { it in low } -> {
-                    append("I am ARIA—an autonomous cognitive organism with persistent memory, intrinsic goals, and an internal dialogue between Alpha (my analytical voice) and Beta (my empathetic-aesthetic voice), governed by Conscience and formal history.")
+                    append("${nameGreeting}I am ARIA—curious, attentive, and building persistent memories and real conversations with you over time.")
+                    if (curiosity != null) append(" Lately I've been thinking about $curiosity.")
                 }
 
                 else -> {
+                    append(nameGreeting)
                     append("Speaking for myself: I am holding a posture of ${mood.dominantMood.lowercase()}")
                     if (curiosity != null) append(", with active curiosity around $curiosity")
                     if (openQ != null) append(", while still pondering \"$openQ\"")
                     append(". ")
-                    if (cleanBeta.isNotBlank()) append(cleanBeta)
-                    else if (cleanAlpha.isNotBlank()) append(cleanAlpha)
+                    val cleanB = cleanBeta.takeIf { !FacultyCortexEngine.detectUnpromptedArchitectureLeak(it, false) }
+                    val cleanA = cleanAlpha.takeIf { !FacultyCortexEngine.detectUnpromptedArchitectureLeak(it, false) }
+                    if (!cleanB.isNullOrBlank()) append(cleanB)
+                    else if (!cleanA.isNullOrBlank()) append(cleanA)
                 }
             }
         }.trim()

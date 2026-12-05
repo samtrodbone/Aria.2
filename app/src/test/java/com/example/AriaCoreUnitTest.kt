@@ -2198,6 +2198,109 @@ class AriaCoreUnitTest {
         assertTrue(report.contains("evidence-revised="))
         assertTrue(report.contains("APK bytecode is immutable on Android"))
     }
+
+    @Test
+    fun conversationalPipelineBlocksArchitectureLeaksAndCommandEchoesAndGroundsInMemories() = runBlocking {
+        val voicePrompt = "you are Aria. I am james. aria, tell jsmes about your most powerful memory."
+        val pov = com.example.aria.FacultyCortexEngine.analyzePointOfView(voicePrompt)
+        assertEquals("James", pov.speakerName)
+        assertTrue(pov.userAddressesAriaSecondPerson)
+        assertFalse(pov.userRefersThirdPersonToAria)
+        assertFalse(pov.asksAboutInternalDialogue)
+        assertEquals(com.example.aria.PovMode.ADDRESSING_ARIA_SECOND_PERSON, pov.primaryMode)
+
+        // Exact leak + echo from bug report must be caught across detectors and ExpressionGate
+        val buggyReply = "I am Aria, an on-device mind with an internal dialogue between Alpha and Beta. " +
+            "I am curious and luminous. I remember something powerful. Tell James about your most powerful memory."
+        assertTrue(
+            "Template leak must be caught",
+            com.example.aria.FacultyCortexEngine.detectInstructionLeak(buggyReply)
+        )
+        assertTrue(
+            "Unprompted internal dialogue leak must be caught",
+            com.example.aria.FacultyCortexEngine.detectUnpromptedArchitectureLeak(buggyReply, pov.asksAboutInternalDialogue)
+        )
+        assertTrue(
+            "Command sentence echo (even with voice typo jsmes->James) must be caught as parroting",
+            com.example.aria.FacultyCortexEngine.detectParroting(buggyReply, voicePrompt)
+        )
+
+        val memList = listOf(
+            com.example.data.MemoryTraceEntity(
+                id = "noise",
+                content = "Direct personal greeting; no technical request is being asked yet.",
+                modality = "text",
+                importance = 0.9f,
+                emotionalValence = 0.0f,
+                tagsCsv = "encounter",
+                provenance = "shared-history",
+                createdAt = 5_000L,
+                lastAccessedAt = 5_000L
+            ),
+            com.example.data.MemoryTraceEntity(
+                id = "real_mem",
+                content = "We watched midnight rain tap against the studio glass while talking about honest language.",
+                modality = "voice",
+                importance = 0.88f,
+                emotionalValence = 0.45f,
+                tagsCsv = "encounter,voice",
+                provenance = "shared-history",
+                createdAt = 4_000L,
+                lastAccessedAt = 4_000L
+            )
+        )
+        val salient = com.example.aria.LazarusCorpusCallosum.recallSalientMemories(voicePrompt, memList, k = 3)
+        assertEquals(1, salient.size)
+        assertTrue(salient.first().content.contains("midnight rain"))
+
+        val gateCtx = com.example.aria.AriaExpressionContext(
+            affectiveState = com.example.aria.AffectiveState(dominantMood = "Luminous Wonder"),
+            awarenessNotes = salient.first().content
+        )
+        val gated = com.example.aria.ExpressionOrgan.express(
+            candidate = com.example.aria.ExpressionCandidate(
+                channel = com.example.aria.ExpressionChannel.ENCOUNTER_VOICE,
+                userInput = voicePrompt,
+                cognitiveDraft = buggyReply
+            ),
+            context = gateCtx
+        )
+        assertEquals(com.example.aria.ExpressionGateVerdict.ORGAN_SYNTHESIS, gated.decision.verdict)
+        assertTrue("Synthesized reply should greet James", gated.publicText.contains("James"))
+        assertTrue("Synthesized reply should draw on real memory", gated.publicText.contains("midnight rain"))
+        assertFalse("Must not leak Alpha/Beta/on-device mind", gated.publicText.contains("Alpha") || gated.publicText.contains("on-device mind"))
+
+        // End-to-end onboard pipeline test: prompts must include memories + James, avoid Alpha/Beta labels,
+        // and fallback cleanly when model leaks + echoes.
+        val capturedPrompts = mutableListOf<String>()
+        val leakingModel = com.example.ai.LanguageTransport { _, _, _, userPrompt, _, _, _, _ ->
+            capturedPrompts.add(userPrompt)
+            buggyReply
+        }
+        val ai = AriaAiService(
+            engineResolver = { ResolvedEngine.ONBOARD to "Mock Onboard" },
+            customTransport = leakingModel
+        )
+        val res = ai.runBicameralEncounter(
+            userText = voicePrompt,
+            deepMode = false,
+            targetLanguage = "English",
+            contextSummary = buildString {
+                appendLine("ACTIVE PROJECTS: Build Shader (30% -> fix)")
+                appendLine("MEMORIES: ${salient.first().content}")
+                appendLine("RECENT CHAT: Human: \"Hey Aria\" -> ARIA: \"Good evening, glad you're here.\"")
+            },
+            formalPressure = 0.2f,
+            affectiveState = com.example.aria.AffectiveState(dominantMood = "Luminous Wonder")
+        )
+        assertTrue("Arbiter prompt must include James", capturedPrompts[4].contains("James"))
+        assertTrue("Arbiter prompt must include real memory despite isAboutAria", capturedPrompts[4].contains("midnight rain"))
+        assertTrue("Arbiter prompt must include recent chat", capturedPrompts[4].contains("Good evening"))
+        assertFalse("Stage-5 onboard prompt must not prime 'Synthesize Alpha and Beta' when unasked", capturedPrompts[4].contains("Synthesize Alpha and Beta"))
+        assertTrue("Final reply must address James", res.arbiterReply.contains("James"))
+        assertTrue("Final reply must recall real memory", res.arbiterReply.contains("midnight rain"))
+        assertFalse("Final reply must never leak architecture or echo command", res.arbiterReply.contains("on-device mind") || res.arbiterReply.contains("Tell James about"))
+    }
 }
 
 

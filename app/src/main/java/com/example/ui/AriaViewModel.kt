@@ -1744,12 +1744,21 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                 if (foundryConsultNote.isNotBlank()) {
                     _uiState.update { it.copy(lastFoundryConsultationNote = foundryConsultNote) }
                 }
-                val baseAwareness = buildAwarenessContext()
+                val baseAwareness = buildAwarenessContext(query = clean)
+                val fallbackSalient = if (lazarusSynth.recalledThreads.isEmpty()) {
+                    LazarusCorpusCallosum.recallSalientMemories(clean, state.memories, k = 4)
+                } else {
+                    emptyList()
+                }
+                val recalledForPrompt = (lazarusSynth.recalledThreads + fallbackSalient)
+                    .filter { LazarusCorpusCallosum.isUsefulMemoryContent(it.content) }
+                    .distinctBy { AriaTextUtils.fuzzy(it.content) }
+                    .take(4)
                 val fullAwareness = buildString {
                     append(baseAwareness)
-                    if (lazarusSynth.recalledThreads.isNotEmpty()) {
+                    if (recalledForPrompt.isNotEmpty()) {
                         append("\nLAZARUS RECALL: ")
-                        append(lazarusSynth.recalledThreads.joinToString(" | ") { AriaTextUtils.bounded(it.content, 68) })
+                        append(recalledForPrompt.joinToString(" | ") { AriaTextUtils.bounded(it.content, 92) })
                     }
                     if (foundryConsultNote.isNotBlank()) {
                         append("\nSELF-MODEL CONSULTATION: ")
@@ -1793,7 +1802,7 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                         prePipe = result.prePipe,
                         loopBack = result.loopBack
                     ),
-                    context = buildExpressionContext(recentReplies),
+                    context = buildExpressionContext(recentReplies, query = clean),
                     goalStore = goalStore
                 )
                 val nowMs = System.currentTimeMillis()
@@ -1864,16 +1873,28 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     )
                     val replyIsClean = pub.decision.verdict != ExpressionGateVerdict.VETO && pub.publicText.isNotBlank()
+                    val speakerIntro = FacultyCortexEngine.extractSpeakerName(clean)
                     val memId = if (replyIsClean) {
+                        val isSalientExchange = speakerIntro != null ||
+                            kotlin.math.abs(result.emotionalValence) >= 0.25f ||
+                            clean.length >= 42
+                        val memoryBody = buildString {
+                            if (speakerIntro != null) append("With $speakerIntro — ")
+                            append("Human said: \"${AriaTextUtils.bounded(clean, 85)}\" | I replied: \"${AriaTextUtils.bounded(pub.publicText, 110)}\"")
+                        }
                         AriaTextUtils.uid().also { id ->
                             dao.upsertMemory(
                                 MemoryTraceEntity(
                                     id = id,
-                                    content = "Topic: ${AriaTextUtils.bounded(clean, 60)} — ${AriaTextUtils.bounded(pub.cleanAlphaVoice, 100)}",
+                                    content = AriaTextUtils.bounded(memoryBody, 220),
                                     modality = if (fromVoice) "voice" else if (frameCopy != null) "multimodal" else "text",
-                                    importance = 0.65f,
+                                    importance = if (isSalientExchange) 0.78f else 0.62f,
                                     emotionalValence = result.emotionalValence,
-                                    tagsCsv = if (fromVoice) "encounter,voice,bicameral" else "encounter,bicameral",
+                                    tagsCsv = buildList {
+                                        add("encounter")
+                                        if (fromVoice) add("voice")
+                                        if (speakerIntro != null) add("person:${speakerIntro.lowercase()}")
+                                    }.joinToString(","),
                                     provenance = "shared-history",
                                     createdAt = nowMs,
                                     lastAccessedAt = nowMs
@@ -2475,7 +2496,10 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun buildExpressionContext(recentReplies: List<String> = emptyList()): AriaExpressionContext {
+    private fun buildExpressionContext(
+        recentReplies: List<String> = emptyList(),
+        query: String = ""
+    ): AriaExpressionContext {
         val snap = _uiState.value
         val activeGoals = goalStore.goals.values
             .filter { it.active }
@@ -2487,6 +2511,8 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             snap.conversation.take(6).map { it.arbiterReply }.filter { it.isNotBlank() }
         }
+        val salientMemories = LazarusCorpusCallosum.recallSalientMemories(query, snap.memories, k = 4)
+            .joinToString(" | ") { AriaTextUtils.bounded(it.content, 110) }
         return AriaExpressionContext(
             affectiveState = snap.affectiveState,
             alphaState = alphaFaculty.toSnapshot(),
@@ -2494,7 +2520,7 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
             epistemicStance = buildEpistemicStance(),
             formalPressure = formalKernel.pressure(),
             recentReplies = resolvedReplies,
-            awarenessNotes = snap.memories.take(3).joinToString(" | ") { AriaTextUtils.bounded(it.content, 80) },
+            awarenessNotes = salientMemories,
             activeGoalsSummary = activeGoals,
             integrity = stakes.integrity,
             trust = stakes.trust
@@ -2604,17 +2630,36 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
         }.joinToString("; ")
     }
 
-    private suspend fun buildAwarenessContext(): String = withContext(Dispatchers.IO) {
+    private suspend fun buildAwarenessContext(query: String = ""): String = withContext(Dispatchers.IO) {
         val lang = AriaAiService.normalizeTargetLanguage(_uiState.value.targetLanguage)
-        val mems = dao.getMemoriesOnce()
-            .filterNot { mem ->
-                FacultyCortexEngine.detectInstructionLeak(mem.content) ||
-                    FacultyCortexEngine.detectPuppetSlop(mem.content) ||
-                    FacultyCortexEngine.detectProcessMeta(mem.content) ||
-                    "=>" in mem.content ||
-                    mem.content.startsWith("Encounter:", ignoreCase = true) ||
-                    "on-device model output drifted" in mem.content.lowercase() ||
-                    ("goblin" in mem.content.lowercase() && !mem.content.lowercase().startsWith("encounter: goblin"))
+        val allMemories = dao.getMemoriesOnce()
+        val salientMemories = LazarusCorpusCallosum.recallSalientMemories(query, allMemories, k = 4)
+            .joinToString(" | ") { AriaTextUtils.bounded(it.content, 95) }
+        val recentChat = dao.getConversationOnce()
+            .takeLast(3)
+            .filter { msg ->
+                msg.userPrompt.isNotBlank() &&
+                    msg.arbiterReply.isNotBlank() &&
+                    !FacultyCortexEngine.detectInstructionLeak(msg.arbiterReply) &&
+                    !FacultyCortexEngine.detectPuppetSlop(msg.arbiterReply) &&
+                    !FacultyCortexEngine.detectProcessMeta(msg.arbiterReply)
+            }
+            .joinToString(" | ") { msg ->
+                "Human: \"${AriaTextUtils.bounded(msg.userPrompt, 60)}\" -> ARIA: \"${AriaTextUtils.bounded(msg.arbiterReply, 90)}\""
+            }
+        val activeBeliefs = dao.getBeliefsOnce()
+            .filter { it.status != "retracted" && LazarusCorpusCallosum.isUsefulMemoryContent(it.content) }
+            .sortedByDescending { it.confidence }
+            .take(2)
+            .joinToString(" | ") { AriaTextUtils.bounded(it.content, 80) }
+        val latestDream = dao.getLatestDream()
+            ?.dreamText
+            ?.takeIf { LazarusCorpusCallosum.isUsefulMemoryContent(it) }
+            ?.let { AriaTextUtils.bounded(it.replace('\n', ' '), 95) }
+        val mems = allMemories
+            .filter { mem ->
+                LazarusCorpusCallosum.isUsefulMemoryContent(mem.content) &&
+                    ("goblin" !in mem.content.lowercase() || mem.content.lowercase().startsWith("encounter: goblin"))
             }
             .take(4)
             .joinToString(" | ") { AriaTextUtils.bounded(it.content, 90) }
@@ -2634,7 +2679,11 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
             appendLine(goalStore.asContext())
             appendLine(observer.asContext())
             if (projs.isNotBlank()) appendLine("ACTIVE PROJECTS: $projs")
-            if (mems.isNotBlank()) appendLine("RECENT AWARENESS: $mems")
+            if (salientMemories.isNotBlank()) appendLine("MEMORIES: $salientMemories")
+            else if (mems.isNotBlank()) appendLine("RECENT AWARENESS: $mems")
+            if (recentChat.isNotBlank()) appendLine("RECENT CHAT: $recentChat")
+            if (activeBeliefs.isNotBlank()) appendLine("BELIEFS: $activeBeliefs")
+            if (!latestDream.isNullOrBlank()) appendLine("LATEST DREAM: $latestDream")
             if (res.isNotBlank()) appendLine("ACTIVE RESIDUES: $res")
         }
     }
