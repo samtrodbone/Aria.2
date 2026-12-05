@@ -47,7 +47,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.aria.AriaConstitution
+import com.example.aria.BatonGateId
 import com.example.ui.AriaUiState
+import com.example.ui.components.BatonTracerDeck
 import com.example.ui.components.MetricBarRow
 import com.example.ui.theme.AlphaCyan
 import com.example.ui.theme.ArbiterEmerald
@@ -68,6 +70,10 @@ fun KernelScreen(
     onConscienceCheck: (String) -> Unit,
     onRunHarness: () -> Unit,
     onOpenInstallDiagnostics: () -> Unit = {},
+    onRunLiveAudit: () -> Unit = {},
+    onPingGate: (BatonGateId) -> Unit = {},
+    onPingBaton: (String) -> Unit = {},
+    onInspectBaton: (String?) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var symbolName by remember { mutableStateOf("") }
@@ -176,6 +182,17 @@ fun KernelScreen(
                         }
                     }
                 }
+            }
+
+            // ThoughtBaton End-to-End Pipeline Tracer
+            item {
+                BatonTracerDeck(
+                    uiState = uiState,
+                    onRunLiveAudit = onRunLiveAudit,
+                    onPingGate = onPingGate,
+                    onPingBaton = onPingBaton,
+                    onInspectBaton = onInspectBaton
+                )
             }
 
             // Conscience Check Tool

@@ -74,6 +74,14 @@ tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach 
     compose = true
     buildConfig = true
   }
+  tasks.withType<Test>().configureEach {
+    val preCachedJarDir = file("/home/appuser/.m2/repository/org/robolectric/android-all-instrumented/16-robolectric-13921718-i7")
+    val userHomeM2Jar = file("${System.getProperty("user.home")}/.m2/repository/org/robolectric/android-all-instrumented/16-robolectric-13921718-i7")
+    if (preCachedJarDir.exists() && !userHomeM2Jar.exists()) {
+      systemProperty("robolectric.offline", "true")
+      systemProperty("robolectric.dependency.dir", preCachedJarDir.absolutePath)
+    }
+  }
   testOptions { unitTests { isIncludeAndroidResources = true } }
   dependenciesInfo {
     includeInApk = false

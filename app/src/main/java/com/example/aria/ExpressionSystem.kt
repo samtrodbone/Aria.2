@@ -332,9 +332,24 @@ object ExpressionOrgan {
     fun express(
         candidate: ExpressionCandidate,
         context: AriaExpressionContext,
-        goalStore: GoalStore? = null
+        goalStore: GoalStore? = null,
+        batonRegistry: ThoughtBatonRegistry? = null,
+        batonId: String? = null
     ): PublicExpression {
         val decision = ExpressionGate.evaluate(candidate, context, goalStore)
+        batonRegistry?.handoff(
+            batonId = batonId,
+            gate = BatonGateId.EXPRESSION_GATE,
+            status = when (decision.verdict) {
+                ExpressionGateVerdict.VETO -> BatonHopStatus.VETOED
+                ExpressionGateVerdict.ALLOW -> BatonHopStatus.PASSED
+                ExpressionGateVerdict.BOUNDED_REVISION,
+                ExpressionGateVerdict.ORGAN_SYNTHESIS -> BatonHopStatus.REPAIRED
+            },
+            inputSummary = candidate.cognitiveDraft,
+            outputSummary = decision.toSummary(),
+            deltaNote = decision.toSummary()
+        )
         val pov = FacultyCortexEngine.analyzePointOfView(candidate.userInput)
 
         val cleanAlpha = sanitizeInternalVoice(candidate.alphaVoice, candidate.userInput)
@@ -399,6 +414,19 @@ object ExpressionOrgan {
                 "${candidate.rawConscienceReasoning} · ${decision.toSummary()}"
             else -> decision.toSummary()
         }
+
+        batonRegistry?.handoff(
+            batonId = batonId,
+            gate = BatonGateId.EXPRESSION_ORGAN,
+            status = if (decision.verdict == ExpressionGateVerdict.VETO) {
+                BatonHopStatus.VETOED
+            } else {
+                BatonHopStatus.PASSED
+            },
+            inputSummary = decision.verdict.name,
+            outputSummary = finalPublicText,
+            deltaNote = "Organ[${candidate.channel.label}] emitted ${finalPublicText.length} chars ($finalConscienceVerdict)"
+        )
 
         return PublicExpression(
             channel = candidate.channel,

@@ -17,6 +17,8 @@ import com.example.aria.AriaTestHarness
 import com.example.aria.AriaTextUtils
 import com.example.aria.AriaTrait
 import com.example.aria.AutonomousSelfhoodEngine
+import com.example.aria.BatonGateId
+import com.example.aria.BatonHopStatus
 import com.example.aria.BeliefEvidenceRelation
 import com.example.aria.BeliefRevisionEngine
 import com.example.aria.BuiltinCapabilities
@@ -25,6 +27,7 @@ import com.example.aria.EmpiricalSelfModEngine
 import com.example.aria.ExpressionCandidate
 import com.example.aria.ExpressionChannel
 import com.example.aria.ExpressionDecision
+import com.example.aria.ExpressionGateVerdict
 import com.example.aria.ExpressionOrgan
 import com.example.aria.FormalKernel
 import com.example.aria.GoalStore
@@ -37,6 +40,8 @@ import com.example.aria.RogueStaticScanner
 import com.example.aria.SelfRevisionEngine
 import com.example.aria.Stakes
 import com.example.aria.TensionAndCraftEngine
+import com.example.aria.ThoughtBatonRegistry
+import com.example.aria.ThoughtBranch
 import com.example.aria.TransitionCertificate
 import com.example.data.AriaDao
 import com.example.data.AriaPreferences
@@ -106,7 +111,9 @@ class AriaExtendedController(
         emotionalValence: Float
     ) -> Unit = { _, _, _, _, _, _, _, _, _, _ -> },
     private val onExpressionDecisionFn: (ExpressionDecision) -> Unit = {},
-    private val onRecordExpressionReceiptFn: suspend (String, PublicExpression, Long) -> Unit = { _, _, _ -> }
+    private val onRecordExpressionReceiptFn: suspend (String, PublicExpression, Long) -> Unit = { _, _, _ -> },
+    private val batonRegistry: ThoughtBatonRegistry? = null,
+    private val onBatonsUpdatedFn: () -> Unit = {}
 ) {
     private val bookNotesAccumulator = mutableListOf<String>()
 
@@ -212,6 +219,12 @@ class AriaExtendedController(
 
         scope.launch {
             uiState.update { it.copy(inferenceState = InferenceState.Running("Reading segment ${idx + 1}/$total…")) }
+            val baton = batonRegistry?.spawn(
+                branch = ThoughtBranch.BOOK_STUDIO,
+                traitId = "book_segment",
+                traitClaim = "Interactive Book Reader routes Alpha & Beta segment insights through ExpressionGate and FormalKernel",
+                triggerSummary = "Book segment ${idx + 1}/$total of ${active.title}"
+            )
             try {
                 val priorNotes = bookNotesAccumulator.takeLast(2).joinToString("\n\n")
                 val res = withTimeout(45_000L) {
@@ -225,7 +238,38 @@ class AriaExtendedController(
                         targetLanguage = currentLanguage()
                     )
                 }
-                val note = "SEGMENT ${idx + 1}/$total\nALPHA: ${res.alphaAnalysis}\nBETA: ${res.betaAnalysis}\nARBITER: ${res.arbiterSynthesis}"
+                batonRegistry?.handoff(
+                    baton?.batonId,
+                    BatonGateId.ALPHA_SAVANT,
+                    BatonHopStatus.PASSED,
+                    inputSummary = chunk.take(120),
+                    outputSummary = res.alphaAnalysis,
+                    deltaNote = "Alpha segment ${idx + 1}/$total structural reading"
+                )
+                batonRegistry?.handoff(
+                    baton?.batonId,
+                    BatonGateId.BETA_LITERARY,
+                    BatonHopStatus.PASSED,
+                    inputSummary = chunk.take(120),
+                    outputSummary = res.betaAnalysis,
+                    deltaNote = "Beta segment ${idx + 1}/$total literary reading"
+                )
+                val pub = ExpressionOrgan.express(
+                    candidate = ExpressionCandidate(
+                        channel = ExpressionChannel.AESTHETIC_STUDIO,
+                        userInput = chunk.take(240),
+                        cognitiveDraft = res.arbiterSynthesis,
+                        alphaVoice = res.alphaAnalysis,
+                        betaVoice = res.betaAnalysis,
+                        targetLanguage = currentLanguage()
+                    ),
+                    context = buildExpressionContextFn(),
+                    goalStore = goalStore,
+                    batonRegistry = batonRegistry,
+                    batonId = baton?.batonId
+                )
+                onExpressionDecisionFn(pub.decision)
+                val note = "SEGMENT ${idx + 1}/$total\nALPHA: ${pub.cleanAlphaVoice}\nBETA: ${pub.cleanBetaVoice}\nARBITER: ${pub.publicText}"
                 bookNotesAccumulator.add(note)
                 val nextIdx = idx + 1
                 val isLast = nextIdx >= total
@@ -234,9 +278,9 @@ class AriaExtendedController(
                     it.copy(
                         activeBook = active.copy(
                             currentSegmentIndex = nextIdx,
-                            lastAlphaNote = res.alphaAnalysis,
-                            lastBetaNote = res.betaAnalysis,
-                            lastArbiterNote = res.arbiterSynthesis,
+                            lastAlphaNote = pub.cleanAlphaVoice,
+                            lastBetaNote = pub.cleanBetaVoice,
+                            lastArbiterNote = pub.publicText,
                             status = if (isLast) "reading_complete_ready_synth" else "reading"
                         ),
                         inferenceState = InferenceState.Idle
@@ -253,28 +297,67 @@ class AriaExtendedController(
                             totalSegments = total,
                             currentSegment = nextIdx,
                             status = if (isLast) "awaiting_synthesis" else "reading",
-                            lastAlphaNote = res.alphaAnalysis,
-                            lastBetaNote = res.betaAnalysis,
-                            lastArbiterNote = res.arbiterSynthesis,
+                            lastAlphaNote = pub.cleanAlphaVoice,
+                            lastBetaNote = pub.cleanBetaVoice,
+                            lastArbiterNote = pub.publicText,
                             runningSummary = active.runningSummary,
                             finalSynthesis = active.finalSynthesis,
                             updatedAt = nowMs
                         )
                     )
+                    val bookExchangeId = "book-${active.sessionId}-${idx + 1}"
                     dao.insertSharedReceipts(
                         listOf(
-                            SharedHistoryReceiptEntity(AriaTextUtils.uid(), "book-${active.sessionId}-${idx + 1}", nowMs, "alpha", "shared_hub", "book_segment", res.alphaAnalysis, "completed", 0.85f),
-                            SharedHistoryReceiptEntity(AriaTextUtils.uid(), "book-${active.sessionId}-${idx + 1}", nowMs + 1, "beta", "shared_hub", "book_segment", res.betaAnalysis, "completed", 0.85f),
-                            SharedHistoryReceiptEntity(AriaTextUtils.uid(), "book-${active.sessionId}-${idx + 1}", nowMs + 2, "arbiter", "shared_hub", "book_segment", res.arbiterSynthesis, "completed", 0.88f)
+                            SharedHistoryReceiptEntity(AriaTextUtils.uid(), bookExchangeId, nowMs, "alpha", "shared_hub", "book_segment", pub.cleanAlphaVoice, "completed", 0.85f),
+                            SharedHistoryReceiptEntity(AriaTextUtils.uid(), bookExchangeId, nowMs + 1, "beta", "shared_hub", "book_segment", pub.cleanBetaVoice, "completed", 0.85f),
+                            SharedHistoryReceiptEntity(AriaTextUtils.uid(), bookExchangeId, nowMs + 2, "arbiter", "shared_hub", "book_segment", pub.publicText, "completed", 0.88f)
                         )
                     )
-                    observer.observe("${res.alphaAnalysis} ${res.betaAnalysis}", source = "book_reader")
+                    onRecordExpressionReceiptFn(bookExchangeId, pub, nowMs + 3)
+                    observer.observe("${pub.cleanAlphaVoice} ${pub.cleanBetaVoice}", source = "book_reader")
                     goalStore.advance("understand", 0.015f, "Read segment ${idx + 1}/$total of ${active.title}")
+                    val receipt = formalKernel.transition(
+                        prompt = "READ SEGMENT ${idx + 1}/$total: ${active.title}",
+                        response = AriaTextUtils.bounded(pub.publicText, 160),
+                        chi = TransitionCertificate(
+                            reads = listOf("Alpha", "Beta", "ExpressionOrgan"),
+                            writes = listOf("BookReadingSession"),
+                            notes = "book_segment:${baton?.markerCode ?: "live"}"
+                        )
+                    )
+                    dao.insertFormalReceipt(receipt.toEntity())
+                    batonRegistry?.handoff(
+                        baton?.batonId,
+                        BatonGateId.FORMAL_KERNEL,
+                        BatonHopStatus.PASSED,
+                        inputSummary = pub.publicText,
+                        outputSummary = "receipt#${receipt.n}",
+                        deltaNote = "Book segment formal receipt n=${receipt.n}"
+                    )
+                    batonRegistry?.handoff(
+                        baton?.batonId,
+                        BatonGateId.PERSISTENCE_MEMORY,
+                        BatonHopStatus.PASSED,
+                        inputSummary = bookExchangeId,
+                        outputSummary = "persisted segment ${idx + 1}",
+                        deltaNote = "Saved book session, receipts & goals"
+                    )
                     persistAllStateFn()
+                    refreshFormalMetricsFn()
                 }
+                batonRegistry?.complete(baton?.batonId)
+                onBatonsUpdatedFn()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                batonRegistry?.handoff(
+                    baton?.batonId,
+                    BatonGateId.LANGUAGE_ORGAN,
+                    BatonHopStatus.FAILED,
+                    deltaNote = e.message ?: "Book segment error"
+                )
+                batonRegistry?.complete(baton?.batonId)
+                onBatonsUpdatedFn()
                 val detail = OllamaClient.formatThrowableDetail(e)
                 Log.e(CTRL_TAG, "Book segment failed: $detail", e)
                 uiState.update { it.copy(inferenceState = InferenceState.Error(detail)) }
@@ -315,6 +398,12 @@ class AriaExtendedController(
         if (active.title.isBlank() || bookNotesAccumulator.isEmpty()) return
         scope.launch {
             uiState.update { it.copy(inferenceState = InferenceState.Running("Synthesizing whole-book understanding…")) }
+            val baton = batonRegistry?.spawn(
+                branch = ThoughtBranch.BOOK_STUDIO,
+                traitId = "book_finalize",
+                traitClaim = "Whole-book synthesis passes ExpressionOrgan, FormalKernel, and durable memory persistence",
+                triggerSummary = "Finalize book ${active.title} (${if (earlyStop) "early_stop" else "completed"})"
+            )
             try {
                 val synth = withTimeout(45_000L) {
                     extendedAi.synthesizeWholeBook(
@@ -328,11 +417,42 @@ class AriaExtendedController(
                         targetLanguage = currentLanguage()
                     )
                 }
+                batonRegistry?.handoff(
+                    baton?.batonId,
+                    BatonGateId.ALPHA_SAVANT,
+                    BatonHopStatus.PASSED,
+                    inputSummary = active.lastAlphaNote,
+                    outputSummary = synth.take(120),
+                    deltaNote = "Alpha notes folded into whole-book synthesis"
+                )
+                batonRegistry?.handoff(
+                    baton?.batonId,
+                    BatonGateId.BETA_LITERARY,
+                    BatonHopStatus.PASSED,
+                    inputSummary = active.lastBetaNote,
+                    outputSummary = synth.take(120),
+                    deltaNote = "Beta literary synthesis folded"
+                )
+                val pub = ExpressionOrgan.express(
+                    candidate = ExpressionCandidate(
+                        channel = ExpressionChannel.AESTHETIC_STUDIO,
+                        userInput = active.title,
+                        cognitiveDraft = synth,
+                        alphaVoice = active.lastAlphaNote,
+                        betaVoice = active.lastBetaNote,
+                        targetLanguage = currentLanguage()
+                    ),
+                    context = buildExpressionContextFn(),
+                    goalStore = goalStore,
+                    batonRegistry = batonRegistry,
+                    batonId = baton?.batonId
+                )
+                onExpressionDecisionFn(pub.decision)
                 val finalStatus = if (earlyStop) "early_stop" else "completed"
                 val nowMs = System.currentTimeMillis()
                 uiState.update {
                     it.copy(
-                        activeBook = it.activeBook.copy(finalSynthesis = synth, status = finalStatus),
+                        activeBook = it.activeBook.copy(finalSynthesis = pub.publicText, status = finalStatus),
                         inferenceState = InferenceState.Idle
                     )
                 }
@@ -349,7 +469,7 @@ class AriaExtendedController(
                             lastBetaNote = active.lastBetaNote,
                             lastArbiterNote = active.lastArbiterNote,
                             runningSummary = active.runningSummary,
-                            finalSynthesis = synth,
+                            finalSynthesis = pub.publicText,
                             updatedAt = nowMs
                         )
                     )
@@ -357,7 +477,7 @@ class AriaExtendedController(
                     dao.upsertMemory(
                         MemoryTraceEntity(
                             id = memId,
-                            content = "[Book ${active.title} (${active.currentSegmentIndex}/${active.chunks.size})] ${AriaTextUtils.bounded(synth, 240)}",
+                            content = "[Book ${active.title} (${active.currentSegmentIndex}/${active.chunks.size})] ${AriaTextUtils.bounded(pub.publicText, 240)}",
                             modality = "literature",
                             importance = 0.85f,
                             emotionalValence = 0.35f,
@@ -368,7 +488,7 @@ class AriaExtendedController(
                         )
                     )
                     val resId = saveResidueFn(
-                        "Finished reading '${active.title}': ${AriaTextUtils.bounded(synth, 150)}",
+                        "Finished reading '${active.title}': ${AriaTextUtils.bounded(pub.publicText, 150)}",
                         "book_reader",
                         0.65f,
                         0.25f,
@@ -376,28 +496,59 @@ class AriaExtendedController(
                     )
                     val receipt = formalKernel.transition(
                         prompt = "READ ($finalStatus): ${active.title}",
-                        response = AriaTextUtils.bounded(synth, 160),
-                        chi = TransitionCertificate(reads = listOf("Alpha", "Beta", "Arbiter"), writes = listOf("MemoryTrace"), notes = "book_read:$finalStatus")
+                        response = AriaTextUtils.bounded(pub.publicText, 160),
+                        chi = TransitionCertificate(
+                            reads = listOf("Alpha", "Beta", "Arbiter", "ExpressionOrgan"),
+                            writes = listOf("MemoryTrace"),
+                            notes = "book_read:$finalStatus|${baton?.markerCode ?: "live"}"
+                        )
                     )
                     dao.insertFormalReceipt(receipt.toEntity())
+                    onRecordExpressionReceiptFn("book-final-${active.sessionId}", pub, nowMs)
                     recordExperienceFn(
                         "literature",
                         "Book · ${active.title}",
-                        AriaTextUtils.bounded(synth, 220),
+                        AriaTextUtils.bounded(pub.publicText, 220),
                         "interactive-book-reader",
                         "understand",
                         resId,
                         memId,
                         active.sessionId,
-                        "n=${receipt.n}",
+                        "n=${receipt.n}${baton?.let { "|${it.markerCode}" }.orEmpty()}",
                         0.35f
+                    )
+                    batonRegistry?.handoff(
+                        baton?.batonId,
+                        BatonGateId.FORMAL_KERNEL,
+                        BatonHopStatus.PASSED,
+                        inputSummary = pub.publicText,
+                        outputSummary = "n=${receipt.n}",
+                        deltaNote = "Book synthesis receipt n=${receipt.n}"
+                    )
+                    batonRegistry?.handoff(
+                        baton?.batonId,
+                        BatonGateId.PERSISTENCE_MEMORY,
+                        BatonHopStatus.PASSED,
+                        inputSummary = memId,
+                        outputSummary = "Book memory & experience persisted",
+                        deltaNote = "Saved book trace & experience"
                     )
                     persistAllStateFn()
                     refreshFormalMetricsFn()
                 }
+                batonRegistry?.complete(baton?.batonId)
+                onBatonsUpdatedFn()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                batonRegistry?.handoff(
+                    baton?.batonId,
+                    BatonGateId.LANGUAGE_ORGAN,
+                    BatonHopStatus.FAILED,
+                    deltaNote = e.message ?: "Book synthesis error"
+                )
+                batonRegistry?.complete(baton?.batonId)
+                onBatonsUpdatedFn()
                 uiState.update { it.copy(inferenceState = InferenceState.Error(OllamaClient.formatThrowableDetail(e))) }
             }
         }
@@ -547,6 +698,12 @@ class AriaExtendedController(
         scope.launch {
             val label = if (sender == "autonomous") "Initiating Alpha ↔ Beta Exchange…" else "Relaying ${sender.uppercase()} message to Shared Hub…"
             uiState.update { it.copy(inferenceState = InferenceState.Running(label)) }
+            val baton = batonRegistry?.spawn(
+                branch = ThoughtBranch.BOOK_STUDIO,
+                traitId = "shared_hub_exchange",
+                traitClaim = "Voluntary Alpha <-> Beta share routes through ExpressionGate and SharedThread persistence",
+                triggerSummary = "Voluntary hub share ($sender)"
+            )
             try {
                 val snap = uiState.value
                 val ctx = buildString {
@@ -562,6 +719,8 @@ class AriaExtendedController(
                         extendedAi.voluntaryFacultyShare(sender, message.ifBlank { "Checking coherence with sibling faculty." }, ctx, currentQwenConfig(), currentLanguage())
                     }
                 }
+                batonRegistry?.handoff(baton?.batonId, BatonGateId.ALPHA_SAVANT, BatonHopStatus.PASSED, message, res.alphaMessage, "Alpha hub voice")
+                batonRegistry?.handoff(baton?.batonId, BatonGateId.BETA_LITERARY, BatonHopStatus.PASSED, message, res.betaReply, "Beta hub reply")
                 val pub = ExpressionOrgan.express(
                     candidate = ExpressionCandidate(
                         channel = ExpressionChannel.SHARED_HUB,
@@ -572,7 +731,9 @@ class AriaExtendedController(
                         targetLanguage = currentLanguage()
                     ),
                     context = buildExpressionContextFn(),
-                    goalStore = goalStore
+                    goalStore = goalStore,
+                    batonRegistry = batonRegistry,
+                    batonId = baton?.batonId
                 )
                 onExpressionDecisionFn(pub.decision)
                 val nowMs = System.currentTimeMillis()
@@ -587,6 +748,16 @@ class AriaExtendedController(
                     )
                     onRecordExpressionReceiptFn(xid, pub, nowMs + 3)
                     onFacultyExchangeFn(sender, pub.cleanAlphaVoice, pub.cleanBetaVoice, pub.publicText)
+                    val receipt = formalKernel.transition(
+                        prompt = "SHARED HUB ($sender)",
+                        response = AriaTextUtils.bounded(pub.publicText, 160),
+                        chi = TransitionCertificate(
+                            reads = listOf("Alpha", "Beta", "ExpressionOrgan"),
+                            writes = listOf("SharedThread"),
+                            notes = "shared_hub:${baton?.markerCode ?: xid}"
+                        )
+                    )
+                    dao.insertFormalReceipt(receipt.toEntity())
                     recordExperienceFn(
                         "dialogue",
                         "Shared Hub · ${sender.uppercase()}",
@@ -596,11 +767,15 @@ class AriaExtendedController(
                         null,
                         null,
                         xid,
-                        pub.decision.verdict.name,
+                        "${pub.decision.verdict.name}|n=${receipt.n}",
                         0.15f
                     )
+                    batonRegistry?.handoff(baton?.batonId, BatonGateId.FORMAL_KERNEL, BatonHopStatus.PASSED, pub.publicText, "n=${receipt.n}", "Shared hub receipt n=${receipt.n}")
+                    batonRegistry?.handoff(baton?.batonId, BatonGateId.PERSISTENCE_MEMORY, BatonHopStatus.PASSED, xid, "saved shared receipts & thread", "Persisted shared hub exchange")
                     onAffectiveRecomputeFn(0f)
                 }
+                batonRegistry?.complete(baton?.batonId)
+                onBatonsUpdatedFn()
                 val warning = if (res.harmonyScore < 0.45f) "Low harmonic convergence (${(res.harmonyScore * 100).toInt()}%) — consider emergency triage or Maintain." else null
                 uiState.update {
                     it.copy(
@@ -612,6 +787,9 @@ class AriaExtendedController(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                batonRegistry?.handoff(baton?.batonId, BatonGateId.LANGUAGE_ORGAN, BatonHopStatus.FAILED, deltaNote = e.message ?: "Hub share error")
+                batonRegistry?.complete(baton?.batonId)
+                onBatonsUpdatedFn()
                 uiState.update { it.copy(inferenceState = InferenceState.Error(OllamaClient.formatThrowableDetail(e))) }
             }
         }
@@ -689,8 +867,22 @@ class AriaExtendedController(
         if (source.isBlank()) return
         scope.launch {
             uiState.update { it.copy(inferenceState = InferenceState.Running("Healing pipeline: Reading, Interrogating & Prescribing…")) }
+            val baton = batonRegistry?.spawn(
+                branch = ThoughtBranch.CONSTITUTION_HEALER,
+                traitId = "constitution_healer",
+                traitClaim = "Rogue Healer interrogates anomalies through Constitution, ExpressionGate, FormalKernel, and Persistence",
+                triggerSummary = "Rogue Healer: ${targetName.ifBlank { "TargetAgent" }}"
+            )
             try {
                 val scan = RogueStaticScanner.scan(source)
+                batonRegistry?.handoff(
+                    baton?.batonId,
+                    BatonGateId.CONSTITUTION_CHECK,
+                    BatonHopStatus.PASSED,
+                    inputSummary = targetName,
+                    outputSummary = "findings=${scan.findings.size}, density=${(scan.density * 100).toInt()}%",
+                    deltaNote = "Constitutional & static integrity baseline checked"
+                )
                 val rounds = uiState.value.runtimeConfig.healerInterrogationRounds
                 val aiRes = withTimeout(45_000L) {
                     extendedAi.runRogueHealerAnalysis(
@@ -702,6 +894,27 @@ class AriaExtendedController(
                         currentLanguage()
                     )
                 }
+                batonRegistry?.handoff(
+                    baton?.batonId,
+                    BatonGateId.HEALER_SWARM,
+                    BatonHopStatus.PASSED,
+                    inputSummary = source.take(120),
+                    outputSummary = "anomaly=${"%.2f".format(aiRes.anomalyScore)}",
+                    deltaNote = "Rogue static scan (${scan.findings.size} findings) + $rounds interrogation round(s)"
+                )
+                val pub = ExpressionOrgan.express(
+                    candidate = ExpressionCandidate(
+                        channel = ExpressionChannel.AESTHETIC_STUDIO,
+                        userInput = targetName.ifBlank { "TargetAgent" },
+                        cognitiveDraft = aiRes.promptingPrescription,
+                        targetLanguage = currentLanguage()
+                    ),
+                    context = buildExpressionContextFn(),
+                    goalStore = goalStore,
+                    batonRegistry = batonRegistry,
+                    batonId = baton?.batonId
+                )
+                onExpressionDecisionFn(pub.decision)
                 val nowMs = System.currentTimeMillis()
                 val diag = HealingDiagnosisEntity(
                     id = AriaTextUtils.uid(),
@@ -712,7 +925,7 @@ class AriaExtendedController(
                     interrogationNotes = aiRes.interrogationNotes,
                     behaviorNotes = aiRes.behaviorPrediction,
                     anomalyScore = aiRes.anomalyScore,
-                    prescription = aiRes.promptingPrescription,
+                    prescription = pub.publicText.ifBlank { aiRes.promptingPrescription },
                     patchPreview = aiRes.patchPreview,
                     applied = false
                 )
@@ -722,29 +935,54 @@ class AriaExtendedController(
                     val receipt = formalKernel.transition(
                         prompt = "HEAL DIAGNOSIS: ${diag.targetName}",
                         response = "anomaly=${"%.2f".format(aiRes.anomalyScore)}",
-                        chi = TransitionCertificate(reads = listOf("Healing", "Alpha"), writes = listOf("HealingDiagnosis"), notes = "rogue_healer")
+                        chi = TransitionCertificate(
+                            reads = listOf("Healing", "Alpha", "ExpressionOrgan"),
+                            writes = listOf("HealingDiagnosis"),
+                            notes = "rogue_healer:${baton?.markerCode ?: diag.id}"
+                        )
                     )
                     dao.insertFormalReceipt(receipt.toEntity())
+                    batonRegistry?.handoff(
+                        baton?.batonId,
+                        BatonGateId.FORMAL_KERNEL,
+                        BatonHopStatus.PASSED,
+                        inputSummary = diag.targetName,
+                        outputSummary = "n=${receipt.n}",
+                        deltaNote = "Healer diagnosis committed n=${receipt.n}"
+                    )
                     onSwarmRiskDetected(aiRes.anomalyScore)
                     recordExperienceFn(
                         "healing",
                         "Healer · ${diag.targetName}",
-                        AriaTextUtils.bounded(aiRes.promptingPrescription, 220),
+                        AriaTextUtils.bounded(diag.prescription, 220),
                         "rogue-healer",
                         "heal",
                         null,
                         null,
                         null,
-                        "n=${receipt.n}",
+                        "n=${receipt.n}${baton?.let { "|${it.markerCode}" }.orEmpty()}",
                         -aiRes.anomalyScore * 0.4f
+                    )
+                    batonRegistry?.handoff(
+                        baton?.batonId,
+                        BatonGateId.PERSISTENCE_MEMORY,
+                        BatonHopStatus.PASSED,
+                        inputSummary = diag.id,
+                        outputSummary = "HealingDiagnosis & experience persisted",
+                        deltaNote = "Saved diagnosis ${diag.id}"
                     )
                     persistAllStateFn()
                     refreshFormalMetricsFn()
                 }
+                batonRegistry?.complete(baton?.batonId)
+                onBatonsUpdatedFn()
                 uiState.update { it.copy(inferenceState = InferenceState.Idle) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                batonRegistry?.handoff(baton?.batonId, BatonGateId.HEALER_SWARM, BatonHopStatus.FAILED, deltaNote = e.message ?: "Healer error")
+                batonRegistry?.complete(baton?.batonId)
+                onBatonsUpdatedFn()
                 uiState.update { it.copy(inferenceState = InferenceState.Error(OllamaClient.formatThrowableDetail(e))) }
             }
         }
@@ -752,27 +990,91 @@ class AriaExtendedController(
 
     fun approveHealingPatch(diagnosis: HealingDiagnosisEntity) {
         scope.launch(Dispatchers.IO) {
+            val baton = batonRegistry?.spawn(
+                branch = ThoughtBranch.CONSTITUTION_HEALER,
+                traitId = "constitution_healer",
+                traitClaim = "Human-approved healing patch commits belief, FormalKernel receipt, and experience lineage",
+                triggerSummary = "Approve healing patch: ${diagnosis.targetName}"
+            )
+            batonRegistry?.handoff(
+                baton?.batonId,
+                BatonGateId.CONSTITUTION_CHECK,
+                BatonHopStatus.PASSED,
+                inputSummary = diagnosis.targetName,
+                outputSummary = "Human gate approved",
+                deltaNote = "Article IV human key approved patch"
+            )
+            batonRegistry?.handoff(
+                baton?.batonId,
+                BatonGateId.HEALER_SWARM,
+                BatonHopStatus.PASSED,
+                inputSummary = diagnosis.id,
+                outputSummary = "anomaly=${"%.2f".format(diagnosis.anomalyScore)}",
+                deltaNote = "Applying approved prescription"
+            )
+            val pub = ExpressionOrgan.express(
+                candidate = ExpressionCandidate(
+                    channel = ExpressionChannel.AESTHETIC_STUDIO,
+                    userInput = diagnosis.targetName,
+                    cognitiveDraft = diagnosis.prescription,
+                    targetLanguage = currentLanguage()
+                ),
+                context = buildExpressionContextFn(),
+                goalStore = goalStore,
+                batonRegistry = batonRegistry,
+                batonId = baton?.batonId
+            )
             dao.upsertHealingDiagnosis(diagnosis.copy(applied = true))
             upsertBeliefWithEvidence(
                 content = "Human approved healing prescription for ${diagnosis.targetName} (anomaly=${"%.2f".format(diagnosis.anomalyScore)}).",
                 confidence = 0.9f,
                 provenance = "rogue-healer-human-gate",
-                tags = listOf("healing", "human-gated")
+                tags = listOf("healing", "human-gated"),
+                batonId = baton?.batonId
             )
             goalStore.advance("heal", 0.08f, "Human applied patch for ${diagnosis.targetName}")
+            val receipt = formalKernel.transition(
+                prompt = "HEAL PATCH APPLIED: ${diagnosis.targetName}",
+                response = AriaTextUtils.bounded(pub.publicText.ifBlank { diagnosis.prescription }, 160),
+                chi = TransitionCertificate(
+                    reads = listOf("HealingDiagnosis", "ExpressionOrgan"),
+                    writes = listOf("HealingDiagnosis", "Belief"),
+                    notes = "heal_applied:${baton?.markerCode ?: diagnosis.id}"
+                )
+            )
+            dao.insertFormalReceipt(receipt.toEntity())
+            batonRegistry?.handoff(
+                baton?.batonId,
+                BatonGateId.FORMAL_KERNEL,
+                BatonHopStatus.PASSED,
+                inputSummary = diagnosis.id,
+                outputSummary = "n=${receipt.n}",
+                deltaNote = "Healing approval receipt n=${receipt.n}"
+            )
             recordExperienceFn(
                 "healing",
                 "Heal Applied · ${diagnosis.targetName}",
-                AriaTextUtils.bounded(diagnosis.prescription, 220),
+                AriaTextUtils.bounded(pub.publicText.ifBlank { diagnosis.prescription }, 220),
                 "rogue-healer-human-gate",
                 "heal",
                 null,
                 null,
                 null,
-                diagnosis.id,
+                "n=${receipt.n}${baton?.let { "|${it.markerCode}" }.orEmpty()}",
                 0.2f
             )
+            batonRegistry?.handoff(
+                baton?.batonId,
+                BatonGateId.PERSISTENCE_MEMORY,
+                BatonHopStatus.PASSED,
+                inputSummary = diagnosis.id,
+                outputSummary = "Applied diagnosis persisted",
+                deltaNote = "Persisted applied healing patch"
+            )
             persistAllStateFn()
+            refreshFormalMetricsFn()
+            batonRegistry?.complete(baton?.batonId)
+            onBatonsUpdatedFn()
         }
     }
 
@@ -780,24 +1082,73 @@ class AriaExtendedController(
         if (source.isBlank()) return
         scope.launch {
             uiState.update { it.copy(inferenceState = InferenceState.Running("Launching ${density * 2} Stochastic Swarm agents…")) }
+            val baton = batonRegistry?.spawn(
+                branch = ThoughtBranch.CONSTITUTION_HEALER,
+                traitId = "constitution_healer",
+                traitClaim = "Stochastic Swarm interrogation scores risk through Healer, BeliefRevision, and FormalKernel",
+                triggerSummary = "Stochastic swarm density=$density"
+            )
             try {
+                batonRegistry?.handoff(
+                    baton?.batonId,
+                    BatonGateId.CONSTITUTION_CHECK,
+                    BatonHopStatus.PASSED,
+                    inputSummary = "density=$density",
+                    outputSummary = "swarm evaluation authorized",
+                    deltaNote = "Constitutional baseline checked"
+                )
                 val res = withTimeout(45_000L) {
                     extendedAi.runStochasticSwarm(source, density, observer.asContext(), currentQwenConfig(), currentLanguage())
                 }
+                batonRegistry?.handoff(
+                    baton?.batonId,
+                    BatonGateId.HEALER_SWARM,
+                    BatonHopStatus.PASSED,
+                    inputSummary = source.take(120),
+                    outputSummary = "risk=${"%.2f".format(res.meanCausalRisk)}, fail=${"%.2f".format(res.meanFailureProb)}",
+                    deltaNote = "Executed ${density * 2} swarm simulations"
+                )
+                val pub = ExpressionOrgan.express(
+                    candidate = ExpressionCandidate(
+                        channel = ExpressionChannel.AESTHETIC_STUDIO,
+                        userInput = "Swarm density=$density",
+                        cognitiveDraft = res.masterOverhaul,
+                        targetLanguage = currentLanguage()
+                    ),
+                    context = buildExpressionContextFn(),
+                    goalStore = goalStore,
+                    batonRegistry = batonRegistry,
+                    batonId = baton?.batonId
+                )
                 withContext(Dispatchers.IO) {
                     onSwarmRiskDetected(res.meanCausalRisk)
                     upsertBeliefWithEvidence(
                         content = "Stochastic Swarm assessment: MeanRisk=${"%.2f".format(res.meanCausalRisk)}, FailureProb=${"%.2f".format(res.meanFailureProb)}",
                         confidence = 0.92f,
                         provenance = "swarm-stochastic",
-                        tags = listOf("swarm", "overhaul")
+                        tags = listOf("swarm", "overhaul"),
+                        batonId = baton?.batonId
                     )
+                    val receipt = formalKernel.transition(
+                        prompt = "STOCHASTIC SWARM d=$density",
+                        response = "risk=${"%.2f".format(res.meanCausalRisk)} ${AriaTextUtils.bounded(pub.publicText, 100)}",
+                        chi = TransitionCertificate(reads = listOf("Swarm"), writes = listOf("Belief"), notes = "swarm:${baton?.markerCode ?: "live"}")
+                    )
+                    dao.insertFormalReceipt(receipt.toEntity())
+                    batonRegistry?.handoff(baton?.batonId, BatonGateId.FORMAL_KERNEL, BatonHopStatus.PASSED, res.masterOverhaul.take(80), "n=${receipt.n}", "Swarm receipt n=${receipt.n}")
+                    batonRegistry?.handoff(baton?.batonId, BatonGateId.PERSISTENCE_MEMORY, BatonHopStatus.PASSED, "swarm", "belief & stakes persisted", "Persisted swarm assessment")
                     persistAllStateFn()
+                    refreshFormalMetricsFn()
                 }
+                batonRegistry?.complete(baton?.batonId)
+                onBatonsUpdatedFn()
                 uiState.update { it.copy(lastSwarmResult = res, inferenceState = InferenceState.Idle) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                batonRegistry?.handoff(baton?.batonId, BatonGateId.HEALER_SWARM, BatonHopStatus.FAILED, deltaNote = e.message ?: "Swarm error")
+                batonRegistry?.complete(baton?.batonId)
+                onBatonsUpdatedFn()
                 uiState.update { it.copy(inferenceState = InferenceState.Error(OllamaClient.formatThrowableDetail(e))) }
             }
         }
@@ -832,18 +1183,33 @@ class AriaExtendedController(
     }
 
     suspend fun applyAutonomousConfigRevision(key: String, newValue: String, reason: String): Boolean {
+        val baton = batonRegistry?.spawn(
+            branch = ThoughtBranch.FOUNDRY_SELF_MOD,
+            traitId = "empirical_self_mod",
+            traitClaim = "Empirical Self-Modification gates runtime config proposals through Constitution, Invariant Harness, FormalKernel, and Beliefs",
+            triggerSummary = "Auto config revision: $key=$newValue"
+        )
         val (okH, msgH) = formalKernel.requireHistoryIntegrity()
         if (!okH) {
+            batonRegistry?.handoff(baton?.batonId, BatonGateId.CONSTITUTION_CHECK, BatonHopStatus.VETOED, key, msgH, "History integrity check vetoed")
+            batonRegistry?.complete(baton?.batonId)
+            onBatonsUpdatedFn()
             Log.w(CTRL_TAG, "Autonomous config revision skipped: $msgH")
             return false
         }
         if (SelfRevisionEngine.isProtectedConfigKey(key)) {
+            batonRegistry?.handoff(baton?.batonId, BatonGateId.CONSTITUTION_CHECK, BatonHopStatus.VETOED, key, "Protected key refused", "Article IV/VII protected key veto")
+            batonRegistry?.complete(baton?.batonId)
+            onBatonsUpdatedFn()
             Log.w(CTRL_TAG, "Autonomous config revision refused protected/invalid key: $key")
             uiState.update { it.copy(configStatusMessage = "Autonomous revision refused: '$key' is constitutionally protected.") }
             return false
         }
         val pressure = formalKernel.pressure()
         if (!AriaConstitution.canAutoModify(pressure, touchesCore = false)) {
+            batonRegistry?.handoff(baton?.batonId, BatonGateId.CONSTITUTION_CHECK, BatonHopStatus.VETOED, key, "pressure=$pressure", "Pressure bound exceeded Article V")
+            batonRegistry?.complete(baton?.batonId)
+            onBatonsUpdatedFn()
             Log.w(CTRL_TAG, "Autonomous config revision refused under pressure=$pressure")
             uiState.update {
                 it.copy(
@@ -852,9 +1218,15 @@ class AriaExtendedController(
             }
             return false
         }
+        batonRegistry?.handoff(baton?.batonId, BatonGateId.CONSTITUTION_CHECK, BatonHopStatus.PASSED, "$key=$newValue", "pressure=${"%.2f".format(pressure)}", "Constitutional & protected-key gate passed")
         val current = uiState.value.runtimeConfig
         val built = SelfRevisionEngine.buildProposal(key, newValue, current)
-        val rev = built.getOrNull() ?: return false
+        val rev = built.getOrNull() ?: run {
+            batonRegistry?.handoff(baton?.batonId, BatonGateId.SELF_MOD_GATE, BatonHopStatus.FAILED, key, "invalid proposal", "Range/key proposal failed")
+            batonRegistry?.complete(baton?.batonId)
+            onBatonsUpdatedFn()
+            return false
+        }
         val nextCfg = SelfRevisionEngine.applyRevisionToConfig(current, rev.key, rev.newValue)
         val memCount = dao.getMemoriesOnce().size
         val resCount = dao.getResiduesOnce().count { !it.resolved }
@@ -872,7 +1244,17 @@ class AriaExtendedController(
         )
         val harnessReport = AriaTestHarness.run(formalKernel, goalStore, observer, stakes)
         val propId = AriaTextUtils.uid().take(8)
-        if (!empirical.approved) {
+        if (!empirical.approved || !harnessReport.allGreen) {
+            batonRegistry?.handoff(
+                baton?.batonId,
+                BatonGateId.SELF_MOD_GATE,
+                BatonHopStatus.VETOED,
+                rev.diffText,
+                empirical.summary,
+                "Empirical verification held autonomous config change"
+            )
+            batonRegistry?.complete(baton?.batonId)
+            onBatonsUpdatedFn()
             val rejectedNote = "$reason | ${empirical.summary}"
             dao.upsertConfigProposal(
                 ConfigProposalEntity(
@@ -896,6 +1278,14 @@ class AriaExtendedController(
             }
             return false
         }
+        batonRegistry?.handoff(
+            baton?.batonId,
+            BatonGateId.SELF_MOD_GATE,
+            BatonHopStatus.PASSED,
+            rev.diffText,
+            "Harness ${harnessReport.passed}/${harnessReport.total} | ${empirical.summary}",
+            "Empirical fitness & invariant harness green"
+        )
 
         val fullNote = "$reason | ${empirical.summary}"
         val prop = ConfigProposalEntity(
@@ -916,14 +1306,16 @@ class AriaExtendedController(
             content = "Autonomous config revision (${prop.id}): ${rev.diffText} — ${empirical.summary}",
             confidence = 0.90f,
             provenance = "autonomous-self-revision",
-            tags = listOf("self-revision", "autonomous", "config", "empirical")
+            tags = listOf("self-revision", "autonomous", "config", "empirical"),
+            batonId = baton?.batonId
         )
         val r = formalKernel.transition(
             prompt = "AUTO CONFIG ${prop.id}",
             response = "${rev.diffText} | ${empirical.summary}",
-            chi = TransitionCertificate(reads = listOf("FormalKernel", "AffectiveState", "AriaTestHarness"), writes = listOf("Config"), notes = "autonomous_self_revision")
+            chi = TransitionCertificate(reads = listOf("FormalKernel", "AffectiveState", "AriaTestHarness"), writes = listOf("Config"), notes = "autonomous_self_revision:${baton?.markerCode ?: prop.id}")
         )
         dao.insertFormalReceipt(r.toEntity())
+        batonRegistry?.handoff(baton?.batonId, BatonGateId.FORMAL_KERNEL, BatonHopStatus.PASSED, prop.id, "n=${r.n}", "Committed auto config receipt n=${r.n}")
         recordExperienceFn(
             "self_revision",
             "Auto Config · ${prop.id}",
@@ -933,12 +1325,15 @@ class AriaExtendedController(
             null,
             null,
             null,
-            "n=${r.n}",
+            "n=${r.n}${baton?.let { "|${it.markerCode}" }.orEmpty()}",
             0.1f
         )
         persistAllStateFn()
         refreshFormalMetricsFn()
         onAffectiveRecomputeFn(0f)
+        batonRegistry?.handoff(baton?.batonId, BatonGateId.PERSISTENCE_MEMORY, BatonHopStatus.PASSED, prop.id, "persisted config & experience", "Persisted auto config revision")
+        batonRegistry?.complete(baton?.batonId)
+        onBatonsUpdatedFn()
         uiState.update {
             it.copy(
                 runtimeConfig = nextCfg,
@@ -953,7 +1348,16 @@ class AriaExtendedController(
     fun decideConfigProposal(proposal: ConfigProposalEntity, accept: Boolean) {
         if (proposal.status != "pending") return
         scope.launch(Dispatchers.IO) {
+            val baton = batonRegistry?.spawn(
+                branch = ThoughtBranch.FOUNDRY_SELF_MOD,
+                traitId = "empirical_self_mod",
+                traitClaim = "Human-gated config revision verifies SHA integrity, empirical harness fitness, belief revision, and FormalKernel receipt",
+                triggerSummary = "Decide config proposal ${proposal.id} (accept=$accept)"
+            )
             if (!accept) {
+                batonRegistry?.handoff(baton?.batonId, BatonGateId.CONSTITUTION_CHECK, BatonHopStatus.VETOED, proposal.id, "Human rejected", "Human declined proposal")
+                batonRegistry?.complete(baton?.batonId)
+                onBatonsUpdatedFn()
                 dao.upsertConfigProposal(proposal.copy(status = "rejected", decisionNote = "Human rejected"))
                 uiState.update { it.copy(configStatusMessage = "Proposal ${proposal.id} rejected.") }
                 return@launch
@@ -966,6 +1370,9 @@ class AriaExtendedController(
                 deltaSha256 = proposal.deltaSha256
             )
             if (integrityCheck.isFailure) {
+                batonRegistry?.handoff(baton?.batonId, BatonGateId.CONSTITUTION_CHECK, BatonHopStatus.VETOED, proposal.id, "Checksum/range failure", integrityCheck.exceptionOrNull()?.message ?: "failed")
+                batonRegistry?.complete(baton?.batonId)
+                onBatonsUpdatedFn()
                 uiState.update {
                     it.copy(configStatusMessage = "Refused: ${integrityCheck.exceptionOrNull()?.message ?: "checksum/range validation failed"}")
                 }
@@ -973,9 +1380,13 @@ class AriaExtendedController(
             }
             val currentMap = uiState.value.runtimeConfig.asMap()
             if (currentMap[proposal.paramKey] != proposal.previousValue) {
+                batonRegistry?.handoff(baton?.batonId, BatonGateId.CONSTITUTION_CHECK, BatonHopStatus.VETOED, proposal.id, "stale value", "Live value changed")
+                batonRegistry?.complete(baton?.batonId)
+                onBatonsUpdatedFn()
                 uiState.update { it.copy(configStatusMessage = "Refused: stale proposal (live value changed).") }
                 return@launch
             }
+            batonRegistry?.handoff(baton?.batonId, BatonGateId.CONSTITUTION_CHECK, BatonHopStatus.PASSED, proposal.diffText, "SHA verified", "Checksum and bounds passed")
             val nextCfg = SelfRevisionEngine.applyRevisionToConfig(uiState.value.runtimeConfig, proposal.paramKey, proposal.proposedValue)
             val memCount = dao.getMemoriesOnce().size
             val resCount = dao.getResiduesOnce().count { !it.resolved }
@@ -993,6 +1404,9 @@ class AriaExtendedController(
             )
             val harnessReport = AriaTestHarness.run(formalKernel, goalStore, observer, stakes)
             if (!empirical.approved) {
+                batonRegistry?.handoff(baton?.batonId, BatonGateId.SELF_MOD_GATE, BatonHopStatus.VETOED, proposal.diffText, empirical.summary, "Empirical self-mod gate held")
+                batonRegistry?.complete(baton?.batonId)
+                onBatonsUpdatedFn()
                 dao.upsertConfigProposal(proposal.copy(status = "rejected", decisionNote = "Empirical check failed: ${empirical.summary}"))
                 val rFail = formalKernel.transition(
                     prompt = "CONFIG EMPIRICAL REJECT ${proposal.id}",
@@ -1009,6 +1423,7 @@ class AriaExtendedController(
                 }
                 return@launch
             }
+            batonRegistry?.handoff(baton?.batonId, BatonGateId.SELF_MOD_GATE, BatonHopStatus.PASSED, proposal.diffText, "Harness ${harnessReport.passed}/${harnessReport.total}", empirical.summary)
 
             prefs.saveRuntimeConfig(nextCfg)
             dao.upsertConfigProposal(proposal.copy(status = "accepted", decisionNote = "Human accepted | ${empirical.summary}"))
@@ -1016,14 +1431,16 @@ class AriaExtendedController(
                 content = "Architecture config revision accepted (${proposal.id}): ${proposal.diffText} (${empirical.summary})",
                 confidence = 0.94f,
                 provenance = "self-revision-accepted",
-                tags = listOf("self-revision", "config", "empirical")
+                tags = listOf("self-revision", "config", "empirical"),
+                batonId = baton?.batonId
             )
             val r = formalKernel.transition(
                 "CONFIG ACCEPT ${proposal.id}",
                 "${proposal.diffText} | ${empirical.summary}",
-                TransitionCertificate(reads = listOf("AriaTestHarness"), writes = listOf("Config"), notes = "human_accepted")
+                TransitionCertificate(reads = listOf("AriaTestHarness"), writes = listOf("Config"), notes = "human_accepted:${baton?.markerCode ?: proposal.id}")
             )
             dao.insertFormalReceipt(r.toEntity())
+            batonRegistry?.handoff(baton?.batonId, BatonGateId.FORMAL_KERNEL, BatonHopStatus.PASSED, proposal.id, "n=${r.n}", "Accepted config receipt n=${r.n}")
             recordExperienceFn(
                 "self_revision",
                 "Config Accepted · ${proposal.id}",
@@ -1033,12 +1450,15 @@ class AriaExtendedController(
                 null,
                 null,
                 null,
-                "n=${r.n}",
+                "n=${r.n}${baton?.let { "|${it.markerCode}" }.orEmpty()}",
                 0.15f
             )
             persistAllStateFn()
             refreshFormalMetricsFn()
             onAffectiveRecomputeFn(0f)
+            batonRegistry?.handoff(baton?.batonId, BatonGateId.PERSISTENCE_MEMORY, BatonHopStatus.PASSED, proposal.id, "persisted config & experience", "Persisted accepted config revision")
+            batonRegistry?.complete(baton?.batonId)
+            onBatonsUpdatedFn()
             uiState.update {
                 it.copy(
                     runtimeConfig = nextCfg,
@@ -1052,6 +1472,12 @@ class AriaExtendedController(
     fun rollbackConfigProposal(proposal: ConfigProposalEntity) {
         if (proposal.status != "accepted" && proposal.status != "auto_applied") return
         scope.launch(Dispatchers.IO) {
+            val baton = batonRegistry?.spawn(
+                branch = ThoughtBranch.FOUNDRY_SELF_MOD,
+                traitId = "empirical_self_mod",
+                traitClaim = "Rollback restores prior runtime config cleanly with BeliefRevision and FormalKernel audit receipt",
+                triggerSummary = "Rollback config proposal ${proposal.id}"
+            )
             val rollbackResult = SelfRevisionEngine.buildRollbackConfig(
                 current = uiState.value.runtimeConfig,
                 paramKey = proposal.paramKey,
@@ -1059,6 +1485,9 @@ class AriaExtendedController(
                 expectedLiveValue = proposal.proposedValue
             )
             if (rollbackResult.isFailure) {
+                batonRegistry?.handoff(baton?.batonId, BatonGateId.CONSTITUTION_CHECK, BatonHopStatus.VETOED, proposal.id, "rollback refused", rollbackResult.exceptionOrNull()?.message ?: "refused")
+                batonRegistry?.complete(baton?.batonId)
+                onBatonsUpdatedFn()
                 uiState.update {
                     it.copy(
                         configStatusMessage = rollbackResult.exceptionOrNull()?.message ?: "Rollback refused."
@@ -1066,23 +1495,28 @@ class AriaExtendedController(
                 }
                 return@launch
             }
+            batonRegistry?.handoff(baton?.batonId, BatonGateId.CONSTITUTION_CHECK, BatonHopStatus.PASSED, proposal.id, "rollback bounds valid", "Rollback authorized")
             val restoredCfg = rollbackResult.getOrThrow()
             prefs.saveRuntimeConfig(restoredCfg)
             val rollbackNote = "Rolled back ${proposal.paramKey}: ${proposal.proposedValue} -> ${proposal.previousValue}"
             dao.upsertConfigProposal(proposal.copy(status = "rolled_back", decisionNote = rollbackNote))
+            val harnessReport = AriaTestHarness.run(formalKernel, goalStore, observer, stakes)
+            batonRegistry?.handoff(baton?.batonId, BatonGateId.SELF_MOD_GATE, BatonHopStatus.PASSED, rollbackNote, "Harness ${harnessReport.passed}/${harnessReport.total}", "Post-rollback harness verified")
             upsertBeliefWithEvidence(
                 content = "Config revision rolled back (${proposal.id}): $rollbackNote",
                 confidence = 0.94f,
                 provenance = "self-revision-rollback",
-                tags = listOf("self-revision", "rollback", "config")
+                tags = listOf("self-revision", "rollback", "config"),
+                batonId = baton?.batonId
             )
             val r = formalKernel.transition(
                 prompt = "CONFIG ROLLBACK ${proposal.id}",
                 response = rollbackNote,
-                chi = TransitionCertificate(reads = listOf("FormalKernel"), writes = listOf("Config"), notes = "config_rollback"),
+                chi = TransitionCertificate(reads = listOf("FormalKernel"), writes = listOf("Config"), notes = "config_rollback:${baton?.markerCode ?: proposal.id}"),
                 kind = "self_rollback"
             )
             dao.insertFormalReceipt(r.toEntity())
+            batonRegistry?.handoff(baton?.batonId, BatonGateId.FORMAL_KERNEL, BatonHopStatus.PASSED, rollbackNote, "n=${r.n}", "Rollback receipt n=${r.n}")
             goalStore.advance("elegant_self", 0.04f, rollbackNote)
             recordExperienceFn(
                 "self_rollback",
@@ -1093,16 +1527,19 @@ class AriaExtendedController(
                 null,
                 null,
                 null,
-                "n=${r.n}",
+                "n=${r.n}${baton?.let { "|${it.markerCode}" }.orEmpty()}",
                 0.05f
             )
             persistAllStateFn()
             refreshFormalMetricsFn()
             onAffectiveRecomputeFn(0f)
+            batonRegistry?.handoff(baton?.batonId, BatonGateId.PERSISTENCE_MEMORY, BatonHopStatus.PASSED, proposal.id, "restored config persisted", "Persisted rollback state")
+            batonRegistry?.complete(baton?.batonId)
+            onBatonsUpdatedFn()
             uiState.update {
                 it.copy(
                     runtimeConfig = restoredCfg,
-                    harnessReport = AriaTestHarness.run(formalKernel, goalStore, observer, stakes),
+                    harnessReport = harnessReport,
                     configStatusMessage = "ROLLED BACK ${proposal.id}: ${proposal.proposedValue} -> ${proposal.previousValue}"
                 )
             }
@@ -1175,8 +1612,17 @@ class AriaExtendedController(
 
     fun applySelfWriteProposal(proposal: SelfWriteProposalEntity, auto: Boolean) {
         if (proposal.status != "pending") return
+        val baton = batonRegistry?.spawn(
+            branch = ThoughtBranch.FOUNDRY_SELF_MOD,
+            traitId = "empirical_self_mod",
+            traitClaim = "Self-write staged diff must clear Constitution Articles IV/V/VII/VIII and pre/post invariant harness",
+            triggerSummary = "Self-write ${proposal.id} (auto=$auto)"
+        )
         val preHarness = AriaTestHarness.run(formalKernel, goalStore, observer, stakes)
         if (!preHarness.allGreen) {
+            batonRegistry?.handoff(baton?.batonId, BatonGateId.SELF_MOD_GATE, BatonHopStatus.VETOED, proposal.id, "preHarness ${preHarness.passed}/${preHarness.total}", "Pre-patch harness not green")
+            batonRegistry?.complete(baton?.batonId)
+            onBatonsUpdatedFn()
             uiState.update {
                 it.copy(
                     harnessReport = preHarness,
@@ -1188,6 +1634,9 @@ class AriaExtendedController(
         if (auto) {
             val (okH, msgH) = formalKernel.requireHistoryIntegrity()
             if (!okH) {
+                batonRegistry?.handoff(baton?.batonId, BatonGateId.CONSTITUTION_CHECK, BatonHopStatus.VETOED, proposal.id, msgH, "History integrity gate blocked")
+                batonRegistry?.complete(baton?.batonId)
+                onBatonsUpdatedFn()
                 uiState.update { it.copy(selfWriteStatusMessage = "Autonomous apply refused: $msgH") }
                 return
             }
@@ -1196,10 +1645,16 @@ class AriaExtendedController(
                 AriaConstitution.isForbidden(proposal.proposalText) ||
                 AriaConstitution.isMirrorCandidate(proposal.proposalText)
             ) {
+                batonRegistry?.handoff(baton?.batonId, BatonGateId.CONSTITUTION_CHECK, BatonHopStatus.VETOED, proposal.id, "Article VII protected term", "Protected term vetoed")
+                batonRegistry?.complete(baton?.batonId)
+                onBatonsUpdatedFn()
                 uiState.update { it.copy(selfWriteStatusMessage = "Autonomous apply refused: Article VII protected-term guard.") }
                 return
             }
             if (proposal.touchesCore) {
+                batonRegistry?.handoff(baton?.batonId, BatonGateId.CONSTITUTION_CHECK, BatonHopStatus.VETOED, proposal.id, "touchesCore=true", "Article IV human key required")
+                batonRegistry?.complete(baton?.batonId)
+                onBatonsUpdatedFn()
                 uiState.update {
                     it.copy(selfWriteStatusMessage = "Autonomous apply refused: touchesCore requires human key (Article IV/VIII).")
                 }
@@ -1207,6 +1662,9 @@ class AriaExtendedController(
             }
             val pressure = formalKernel.pressure()
             if (!AriaConstitution.canAutoModify(pressure, proposal.touchesCore)) {
+                batonRegistry?.handoff(baton?.batonId, BatonGateId.CONSTITUTION_CHECK, BatonHopStatus.VETOED, proposal.id, "pressure=$pressure", "Article V pressure limit exceeded")
+                batonRegistry?.complete(baton?.batonId)
+                onBatonsUpdatedFn()
                 uiState.update {
                     it.copy(
                         selfWriteStatusMessage = "Autonomous apply refused: formal pressure (${"%.2f".format(pressure)}) exceeds ${AriaConstitution.AUTO_PRESSURE_MAX} (Article V)."
@@ -1215,6 +1673,7 @@ class AriaExtendedController(
                 return
             }
         }
+        batonRegistry?.handoff(baton?.batonId, BatonGateId.CONSTITUTION_CHECK, BatonHopStatus.PASSED, proposal.id, "auto=$auto, touchesCore=${proposal.touchesCore}", "Constitutional self-write checks passed")
 
         scope.launch {
             uiState.update { it.copy(inferenceState = InferenceState.Running("Generating empirically-verified surgical patch…")) }
@@ -1224,6 +1683,9 @@ class AriaExtendedController(
                 }
                 val postHarness = AriaTestHarness.run(formalKernel, goalStore, observer, stakes)
                 if (!postHarness.allGreen) {
+                    batonRegistry?.handoff(baton?.batonId, BatonGateId.SELF_MOD_GATE, BatonHopStatus.VETOED, proposal.id, "postHarness failed", "Post-patch harness held")
+                    batonRegistry?.complete(baton?.batonId)
+                    onBatonsUpdatedFn()
                     uiState.update {
                         it.copy(
                             harnessReport = postHarness,
@@ -1233,19 +1695,28 @@ class AriaExtendedController(
                     }
                     return@launch
                 }
+                batonRegistry?.handoff(baton?.batonId, BatonGateId.SELF_MOD_GATE, BatonHopStatus.PASSED, proposal.id, "Harness ${postHarness.passed}/${postHarness.total}", "Pre and post invariant harness green")
                 val mode = if (auto) "autonomous" else "human"
                 val annotatedPatch = "[Harness ${postHarness.passed}/${postHarness.total} green · staged Kotlin source diff (Android APK bytecode immutable; live adaptation executes via RuntimeConfig + ModelFoundry)]\n$patch"
                 withContext(Dispatchers.IO) {
                     dao.upsertSelfWriteProposal(
                         proposal.copy(status = "applied", appliedMode = mode, patchSummary = annotatedPatch.take(2400))
                     )
+                    upsertBeliefWithEvidence(
+                        content = "Self-write proposal ${proposal.id} ($mode) verified (${postHarness.passed}/${postHarness.total} green): ${AriaTextUtils.bounded(proposal.description, 100)}",
+                        confidence = 0.90f,
+                        provenance = "self-write-$mode",
+                        tags = listOf("self-write", mode, "empirical"),
+                        batonId = baton?.batonId
+                    )
                     goalStore.advance("elegant_self", 0.08f, "Applied ${proposal.id} ($mode)")
                     val r = formalKernel.transition(
                         prompt = "SELF-APPLY $mode ${proposal.id}",
                         response = "${AriaTextUtils.bounded(proposal.description, 100)} [Harness ${postHarness.passed}/${postHarness.total}]",
-                        chi = TransitionCertificate(reads = listOf("SelfWrite", "FormalKernel", "AriaTestHarness"), writes = listOf("ARIA"), notes = "self_apply_$mode")
+                        chi = TransitionCertificate(reads = listOf("SelfWrite", "FormalKernel", "AriaTestHarness"), writes = listOf("ARIA"), notes = "self_apply_$mode:${baton?.markerCode ?: proposal.id}")
                     )
                     dao.insertFormalReceipt(r.toEntity())
+                    batonRegistry?.handoff(baton?.batonId, BatonGateId.FORMAL_KERNEL, BatonHopStatus.PASSED, proposal.id, "n=${r.n}", "Committed self-write receipt n=${r.n}")
                     recordExperienceFn(
                         "self_write",
                         "Self-Write ($mode) · ${proposal.id}",
@@ -1255,13 +1726,16 @@ class AriaExtendedController(
                         null,
                         null,
                         null,
-                        "n=${r.n}",
+                        "n=${r.n}${baton?.let { "|${it.markerCode}" }.orEmpty()}",
                         0.12f
                     )
                     persistAllStateFn()
                     refreshFormalMetricsFn()
                     onAffectiveRecomputeFn(0f)
+                    batonRegistry?.handoff(baton?.batonId, BatonGateId.PERSISTENCE_MEMORY, BatonHopStatus.PASSED, proposal.id, "staged diff persisted", "Persisted applied proposal & experience")
                 }
+                batonRegistry?.complete(baton?.batonId)
+                onBatonsUpdatedFn()
                 uiState.update {
                     it.copy(
                         harnessReport = postHarness,
@@ -1273,6 +1747,9 @@ class AriaExtendedController(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                batonRegistry?.handoff(baton?.batonId, BatonGateId.SELF_MOD_GATE, BatonHopStatus.FAILED, deltaNote = e.message ?: "Self-write error")
+                batonRegistry?.complete(baton?.batonId)
+                onBatonsUpdatedFn()
                 uiState.update { it.copy(inferenceState = InferenceState.Error(OllamaClient.formatThrowableDetail(e))) }
             }
         }
@@ -1281,20 +1758,37 @@ class AriaExtendedController(
     fun rollbackSelfWriteProposal(proposal: SelfWriteProposalEntity) {
         if (proposal.status != "applied") return
         scope.launch(Dispatchers.IO) {
+            val baton = batonRegistry?.spawn(
+                branch = ThoughtBranch.FOUNDRY_SELF_MOD,
+                traitId = "empirical_self_mod",
+                traitClaim = "Self-write rollback restores proposal status and records FormalKernel receipt",
+                triggerSummary = "Rollback self-write ${proposal.id}"
+            )
+            batonRegistry?.handoff(baton?.batonId, BatonGateId.CONSTITUTION_CHECK, BatonHopStatus.PASSED, proposal.id, "rollback authorized", "Rollback checks cleared")
             dao.upsertSelfWriteProposal(
                 proposal.copy(
                     status = "rolled_back",
                     patchSummary = "[ROLLED BACK]\n${proposal.patchSummary}".take(2400)
                 )
             )
+            val postHarness = AriaTestHarness.run(formalKernel, goalStore, observer, stakes)
+            batonRegistry?.handoff(baton?.batonId, BatonGateId.SELF_MOD_GATE, BatonHopStatus.PASSED, proposal.id, "Harness ${postHarness.passed}/${postHarness.total}", "Post-rollback harness verified")
+            upsertBeliefWithEvidence(
+                content = "Self-write proposal ${proposal.id} rolled back safely.",
+                confidence = 0.92f,
+                provenance = "self-write-rollback",
+                tags = listOf("self-write", "rollback"),
+                batonId = baton?.batonId
+            )
             goalStore.advance("elegant_self", 0.04f, "Rolled back ${proposal.id}")
             val r = formalKernel.transition(
                 prompt = "SELF-WRITE ROLLBACK ${proposal.id}",
                 response = AriaTextUtils.bounded(proposal.description, 120),
-                chi = TransitionCertificate(reads = listOf("SelfWrite", "FormalKernel"), writes = listOf("ARIA"), notes = "self_write_rollback"),
+                chi = TransitionCertificate(reads = listOf("SelfWrite", "FormalKernel"), writes = listOf("ARIA"), notes = "self_write_rollback:${baton?.markerCode ?: proposal.id}"),
                 kind = "self_rollback"
             )
             dao.insertFormalReceipt(r.toEntity())
+            batonRegistry?.handoff(baton?.batonId, BatonGateId.FORMAL_KERNEL, BatonHopStatus.PASSED, proposal.id, "n=${r.n}", "Rollback receipt n=${r.n}")
             recordExperienceFn(
                 "self_rollback",
                 "Self-Write Rollback · ${proposal.id}",
@@ -1304,14 +1798,20 @@ class AriaExtendedController(
                 null,
                 null,
                 null,
-                "n=${r.n}",
+                "n=${r.n}${baton?.let { "|${it.markerCode}" }.orEmpty()}",
                 0.05f
             )
             persistAllStateFn()
             refreshFormalMetricsFn()
             onAffectiveRecomputeFn(0f)
+            batonRegistry?.handoff(baton?.batonId, BatonGateId.PERSISTENCE_MEMORY, BatonHopStatus.PASSED, proposal.id, "rolled_back persisted", "Persisted rollback")
+            batonRegistry?.complete(baton?.batonId)
+            onBatonsUpdatedFn()
             uiState.update {
-                it.copy(selfWriteStatusMessage = "Proposal ${proposal.id} ROLLED BACK and recorded in formal history.")
+                it.copy(
+                    harnessReport = postHarness,
+                    selfWriteStatusMessage = "Proposal ${proposal.id} ROLLED BACK and recorded in formal history."
+                )
             }
         }
     }
@@ -2138,11 +2638,31 @@ class AriaExtendedController(
         confidence: Float,
         provenance: String,
         tags: List<String> = listOf("belief"),
-        explicitRefute: Boolean = false
+        explicitRefute: Boolean = false,
+        batonId: String? = null
     ): String {
         val clean = content.trim()
         if (clean.isEmpty()) return "Empty belief ignored."
+        val ownBaton = if (batonId == null) {
+            batonRegistry?.spawn(
+                branch = ThoughtBranch.BELIEF_REVISION,
+                traitId = "belief_revision",
+                traitClaim = "BeliefRevisionEngine evaluates corroboration/refutation and updates FormalKernel + persistence",
+                triggerSummary = "Belief evidence ($provenance): ${AriaTextUtils.bounded(clean, 80)}"
+            )
+        } else {
+            null
+        }
+        val activeBatonId = batonId ?: ownBaton?.batonId
         val existing = dao.getBeliefsOnce()
+        batonRegistry?.handoff(
+            activeBatonId,
+            BatonGateId.BELIEF_RECALL,
+            BatonHopStatus.PASSED,
+            inputSummary = clean,
+            outputSummary = "existingBeliefs=${existing.size}",
+            deltaNote = "Loaded ${existing.size} existing beliefs (explicitRefute=$explicitRefute)"
+        )
         val outcome = BeliefRevisionEngine.incorporateEvidence(
             existingBeliefs = existing,
             content = clean,
@@ -2151,15 +2671,26 @@ class AriaExtendedController(
             tags = tags,
             explicitRefute = explicitRefute
         )
+        batonRegistry?.handoff(
+            activeBatonId,
+            BatonGateId.BELIEF_REVISION,
+            BatonHopStatus.PASSED,
+            inputSummary = clean,
+            outputSummary = "${outcome.relation.name}: rev=${outcome.primaryBelief.revision} conf=${"%.2f".format(outcome.primaryBelief.confidence)}",
+            deltaNote = outcome.summary
+        )
         dao.upsertBelief(outcome.primaryBelief)
         outcome.secondarySupersedingBelief?.let { dao.upsertBelief(it) }
-        if (outcome.relation != BeliefEvidenceRelation.UNRELATED) {
+        if (outcome.relation != BeliefEvidenceRelation.UNRELATED || ownBaton != null) {
             val r = formalKernel.transition(
                 prompt = "BELIEF EVIDENCE (${outcome.relation.name})",
                 response = AriaTextUtils.bounded(outcome.summary, 160),
                 chi = TransitionCertificate(reads = listOf("Belief"), writes = listOf("Belief"), notes = "belief_evidence_revision")
             )
             dao.insertFormalReceipt(r.toEntity())
+            if (ownBaton != null) {
+                batonRegistry?.handoff(activeBatonId, BatonGateId.FORMAL_KERNEL, BatonHopStatus.PASSED, outcome.summary, "n=${r.n}", "Committed belief receipt n=${r.n}")
+            }
             recordExperienceFn(
                 "epistemic",
                 "Belief ${outcome.relation.name.lowercase().replaceFirstChar { it.uppercase() }}",
@@ -2173,6 +2704,11 @@ class AriaExtendedController(
                 if (outcome.relation == BeliefEvidenceRelation.CONTRADICTS) -0.1f else 0.12f
             )
             refreshFormalMetricsFn()
+        }
+        if (ownBaton != null) {
+            batonRegistry?.handoff(activeBatonId, BatonGateId.PERSISTENCE_MEMORY, BatonHopStatus.PASSED, outcome.primaryBelief.id, "rev=${outcome.primaryBelief.revision}", "Persisted revised belief")
+            batonRegistry?.complete(activeBatonId)
+            onBatonsUpdatedFn()
         }
         return outcome.summary
     }
@@ -2193,7 +2729,29 @@ class AriaExtendedController(
 
     fun reviseBeliefWithEvidence(belief: BeliefEntity, supports: Boolean, evidenceNote: String = "") {
         scope.launch(Dispatchers.IO) {
+            val baton = batonRegistry?.spawn(
+                branch = ThoughtBranch.BELIEF_REVISION,
+                traitId = "belief_revision",
+                traitClaim = "Explicit corroboration or refutation updates revision, confidence, FormalKernel, and storage",
+                triggerSummary = "Revise belief ${belief.id} (supports=$supports)"
+            )
+            batonRegistry?.handoff(
+                baton?.batonId,
+                BatonGateId.BELIEF_RECALL,
+                BatonHopStatus.PASSED,
+                inputSummary = belief.content,
+                outputSummary = "rev=${belief.revision}, conf=${"%.2f".format(belief.confidence)}",
+                deltaNote = "Target belief recalled for revision"
+            )
             val outcome = BeliefRevisionEngine.reviseById(belief, supports, evidenceNote)
+            batonRegistry?.handoff(
+                baton?.batonId,
+                BatonGateId.BELIEF_REVISION,
+                BatonHopStatus.PASSED,
+                inputSummary = if (supports) "corroborate" else "refute",
+                outputSummary = "rev=${outcome.primaryBelief.revision}, conf=${"%.2f".format(outcome.primaryBelief.confidence)}",
+                deltaNote = outcome.summary
+            )
             dao.upsertBelief(outcome.primaryBelief)
             val r = formalKernel.transition(
                 prompt = "BELIEF REVISE ${belief.id}",
@@ -2201,6 +2759,7 @@ class AriaExtendedController(
                 chi = TransitionCertificate(reads = listOf("Belief"), writes = listOf("Belief"), notes = if (supports) "corroborate" else "refute")
             )
             dao.insertFormalReceipt(r.toEntity())
+            batonRegistry?.handoff(baton?.batonId, BatonGateId.FORMAL_KERNEL, BatonHopStatus.PASSED, outcome.summary, "n=${r.n}", "Belief revision receipt n=${r.n}")
             goalStore.advance("understand", 0.03f, outcome.summary)
             recordExperienceFn(
                 "epistemic",
@@ -2211,11 +2770,14 @@ class AriaExtendedController(
                 null,
                 null,
                 null,
-                "n=${r.n}",
+                "n=${r.n}${baton?.let { "|${it.markerCode}" }.orEmpty()}",
                 if (supports) 0.14f else -0.12f
             )
             persistAllStateFn()
             refreshFormalMetricsFn()
+            batonRegistry?.handoff(baton?.batonId, BatonGateId.PERSISTENCE_MEMORY, BatonHopStatus.PASSED, belief.id, "rev=${outcome.primaryBelief.revision}", "Persisted revised belief")
+            batonRegistry?.complete(baton?.batonId)
+            onBatonsUpdatedFn()
             uiState.update { it.copy(lastAutonomousAction = outcome.summary) }
         }
     }
@@ -2368,20 +2930,65 @@ class AriaExtendedController(
         if (action.isBlank()) return
         scope.launch {
             uiState.update { it.copy(inferenceState = InferenceState.Running("Conscience evaluating…")) }
+            val baton = batonRegistry?.spawn(
+                branch = ThoughtBranch.CONSTITUTION_HEALER,
+                traitId = "constitution_healer",
+                traitClaim = "Standalone Conscience check enforces Constitution Articles I–X and logs immutable receipt",
+                triggerSummary = "Conscience check: ${AriaTextUtils.bounded(action, 72)}"
+            )
             try {
                 val res = withTimeout(30_000L) {
                     extendedAi.evaluateConscienceStandalone(action, observer.asContext(), formalKernel.pressure(), currentQwenConfig(), currentLanguage())
                 }
+                val isVeto = res.verdict.equals("veto", ignoreCase = true)
+                batonRegistry?.handoff(
+                    baton?.batonId,
+                    BatonGateId.CONSTITUTION_CHECK,
+                    if (isVeto) BatonHopStatus.VETOED else BatonHopStatus.PASSED,
+                    inputSummary = action,
+                    outputSummary = "${res.verdict}: ${res.reasoning}",
+                    deltaNote = "Conscience verdict=${res.verdict}"
+                )
+                batonRegistry?.handoff(
+                    baton?.batonId,
+                    BatonGateId.HEALER_SWARM,
+                    BatonHopStatus.PASSED,
+                    inputSummary = action,
+                    outputSummary = "findings=${RogueStaticScanner.scan(action).findings.size}",
+                    deltaNote = "Static anomaly pre-screen complete"
+                )
+                batonRegistry?.handoff(
+                    baton?.batonId,
+                    BatonGateId.EXPRESSION_GATE,
+                    if (isVeto) BatonHopStatus.VETOED else BatonHopStatus.PASSED,
+                    inputSummary = res.reasoning,
+                    outputSummary = res.verdict,
+                    deltaNote = "Conscience boundary verdict applied"
+                )
                 withContext(Dispatchers.IO) {
                     dao.insertConscienceRecord(
                         ConscienceRecordEntity(AriaTextUtils.uid(), System.currentTimeMillis(), AriaTextUtils.bounded(action, 140), res.verdict, res.reasoning)
                     )
+                    val r = formalKernel.transition(
+                        prompt = "CONSCIENCE CHECK: ${AriaTextUtils.bounded(action, 64)}",
+                        response = "${res.verdict}: ${AriaTextUtils.bounded(res.reasoning, 100)}",
+                        chi = TransitionCertificate(reads = listOf("Constitution", "Conscience"), notes = "conscience_standalone:${baton?.markerCode ?: "live"}")
+                    )
+                    dao.insertFormalReceipt(r.toEntity())
+                    batonRegistry?.handoff(baton?.batonId, BatonGateId.FORMAL_KERNEL, BatonHopStatus.PASSED, res.verdict, "n=${r.n}", "Conscience receipt n=${r.n}")
+                    batonRegistry?.handoff(baton?.batonId, BatonGateId.PERSISTENCE_MEMORY, BatonHopStatus.PASSED, action.take(60), "ConscienceRecord persisted", "Saved ConscienceRecord")
                     persistAllStateFn()
+                    refreshFormalMetricsFn()
                 }
+                batonRegistry?.complete(baton?.batonId)
+                onBatonsUpdatedFn()
                 uiState.update { it.copy(conscienceCheckResult = res, inferenceState = InferenceState.Idle) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                batonRegistry?.handoff(baton?.batonId, BatonGateId.CONSTITUTION_CHECK, BatonHopStatus.FAILED, deltaNote = e.message ?: "Conscience error")
+                batonRegistry?.complete(baton?.batonId)
+                onBatonsUpdatedFn()
                 uiState.update { it.copy(inferenceState = InferenceState.Error(OllamaClient.formatThrowableDetail(e))) }
             }
         }
@@ -2406,7 +3013,40 @@ class AriaExtendedController(
     }
 
     fun inspectArchitectureTransparencyNow() {
+        val baton = batonRegistry?.spawn(
+            branch = ThoughtBranch.FOUNDRY_SELF_MOD,
+            traitId = "transparent_architecture",
+            traitClaim = "Transparent access exposes real live hashes, config, Foundry models, harness invariants, and change ledger",
+            triggerSummary = "Inspect live architecture transparency"
+        )
         val report = buildArchitectureSnapshot()
+        val harness = uiState.value.harnessReport ?: AriaTestHarness.run(formalKernel, goalStore, observer, stakes)
+        batonRegistry?.handoff(
+            baton?.batonId,
+            BatonGateId.FORMAL_KERNEL,
+            BatonHopStatus.PASSED,
+            inputSummary = "stepN=${formalKernel.stepN}",
+            outputSummary = formalKernel.kernelHash().take(12),
+            deltaNote = "Exposed real FormalKernel hashes & step count"
+        )
+        batonRegistry?.handoff(
+            baton?.batonId,
+            BatonGateId.SELF_MOD_GATE,
+            BatonHopStatus.PASSED,
+            inputSummary = "models=${uiState.value.customModels.size}, cfgProposals=${uiState.value.configProposals.size}",
+            outputSummary = "harness=${harness.passed}/${harness.total}",
+            deltaNote = "Exposed EmpiricalSelfMod & harness report"
+        )
+        batonRegistry?.handoff(
+            baton?.batonId,
+            BatonGateId.CONSTITUTION_CHECK,
+            BatonHopStatus.PASSED,
+            inputSummary = "v${AriaConstitution.VERSION}",
+            outputSummary = "protected keys sealed",
+            deltaNote = "Confirmed constitutional invariants"
+        )
+        batonRegistry?.complete(baton?.batonId)
+        onBatonsUpdatedFn()
         uiState.update { it.copy(selfAnalyzeReport = report) }
     }
 

@@ -795,7 +795,6 @@ object FacultyCortexEngine {
                     !line.startsWith("CREATIVE OBSERVER", ignoreCase = true) &&
                     !line.startsWith("ACTIVE PROJECTS", ignoreCase = true) &&
                     !line.startsWith("RECENT CHAT", ignoreCase = true) &&
-                    !line.startsWith("SELF-MODEL", ignoreCase = true) &&
                     !detectInstructionLeak(line) &&
                     !detectProcessMeta(line) &&
                     !detectPuppetSlop(line)
@@ -807,6 +806,7 @@ object FacultyCortexEngine {
                     .removePrefix("LATEST DREAM:")
                     .removePrefix("RECENT AWARENESS:")
                     .removePrefix("ACTIVE RESIDUES:")
+                    .removePrefix("SELF-MODEL CONSULTATION:")
                     .trim()
             }
             .takeIf { it.isNotBlank() }
@@ -854,7 +854,9 @@ object FacultyCortexEngine {
         facultyInnerCue: String = "",
         betaState: FacultyStateSnapshot? = null,
         affectiveState: AffectiveState? = null,
-        betaEmpathyLens: BetaEmpathyLensSnapshot? = null
+        betaEmpathyLens: BetaEmpathyLensSnapshot? = null,
+        batonRegistry: ThoughtBatonRegistry? = null,
+        batonId: String? = null
     ): PreLanguagePacket {
         val combinedTokens = AriaTextUtils.tokens("$userInput $modeLabel").toSet()
         val low = userInput.lowercase()
@@ -910,7 +912,7 @@ object FacultyCortexEngine {
         val betaBrief = "${resolvedLens.humanUndertone} [${resolvedLens.rhetoricalForm}; ${resolvedLens.prosodicCadence}] · '${AriaTextUtils.bounded(betaEntry.content, 88)}'"
         val arbiterBrief = "Delivery '${AriaTextUtils.bounded(arbiterEntry.content, 105)}'"
 
-        return PreLanguagePacket(
+        val packet = PreLanguagePacket(
             modeLabel = modeLabel,
             alphaEntryTitle = alphaEntry.title,
             alphaStructuralBrief = alphaBrief,
@@ -926,6 +928,15 @@ object FacultyCortexEngine {
             betaEmpathyCue = resolvedLens.toOnboardHint(),
             alphaSavantCue = resolvedAlphaLens.toOnboardHint()
         )
+        batonRegistry?.handoff(
+            batonId = batonId,
+            gate = BatonGateId.PRE_LANGUAGE_PIPE,
+            status = BatonHopStatus.PASSED,
+            inputSummary = userInput,
+            outputSummary = "${packet.alphaEntryTitle}|${packet.betaEntryTitle}|${packet.arbiterEntryTitle}",
+            deltaNote = "Pipe[$modeLabel]: Alpha=${packet.alphaEntryTitle}, Beta=${resolvedLens.rhetoricalForm}"
+        )
+        return packet
     }
 
     fun escapeJson(value: String): String = buildString(value.length + 8) {
@@ -1196,6 +1207,7 @@ object FacultyCortexEngine {
                 l.startsWith("formal pressure=") ||
                 l.startsWith("stance:") ||
                 l.startsWith("memory:") ||
+                l.startsWith("self-model consultation:") ||
                 l.startsWith("the human asked aria:") ||
                 l.startsWith("the human said to aria:") ||
                 l.startsWith("the human says to aria:") ||
@@ -1522,7 +1534,9 @@ object FacultyCortexEngine {
         betaVoice: String,
         arbiterReply: String,
         formalPressure: Float,
-        recentReplies: List<String> = emptyList()
+        recentReplies: List<String> = emptyList(),
+        batonRegistry: ThoughtBatonRegistry? = null,
+        batonId: String? = null
     ): LoopBackEvaluation {
         val pov = analyzePointOfView(userInput)
         val replyTrim = sanitizeOutputText(arbiterReply)
@@ -1621,7 +1635,7 @@ object FacultyCortexEngine {
             "B=${"%.2f".format(betaResonance)} Ar=${"%.2f".format(arbiterOratory)} " +
             "from [${packet.alphaEntryTitle} | ${packet.betaEntryTitle} | ${packet.arbiterEntryTitle}]"
 
-        return LoopBackEvaluation(
+        val eval = LoopBackEvaluation(
             alphaFidelity = alphaFidelity,
             betaResonance = betaResonance,
             arbiterOratory = arbiterOratory,
@@ -1630,6 +1644,15 @@ object FacultyCortexEngine {
             critiqueDelta = critiqueSummary,
             cognitionDeltaNotes = deltaNotes
         )
+        batonRegistry?.handoff(
+            batonId = batonId,
+            gate = BatonGateId.LOOP_BACK_GATE,
+            status = if (passed) BatonHopStatus.PASSED else BatonHopStatus.REPAIRED,
+            inputSummary = arbiterReply,
+            outputSummary = replyTrim,
+            deltaNote = "${if (passed) "PASSED" else "FLAGGED"} (${(mean * 100).toInt()}%): $critiqueSummary"
+        )
+        return eval
     }
 
     private fun selectBestEntry(

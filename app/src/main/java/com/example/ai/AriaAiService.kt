@@ -4,6 +4,8 @@ import android.graphics.Bitmap
 import com.example.aria.AffectiveState
 import com.example.aria.AriaIdentityCore
 import com.example.aria.AriaTextUtils
+import com.example.aria.BatonGateId
+import com.example.aria.BatonHopStatus
 import com.example.aria.BetaAestheticEmpathyEngine
 import com.example.aria.BetaEmpathyLensSnapshot
 import com.example.aria.CognitiveFaculty
@@ -14,6 +16,7 @@ import com.example.aria.LoopBackEvaluation
 import com.example.aria.PointOfViewAnalysis
 import com.example.aria.PreLanguagePacket
 import com.example.aria.SharedThreadRecord
+import com.example.aria.ThoughtBatonRegistry
 import com.example.data.VisionOperatingMode
 import com.example.sensors.OnDeviceVisionSensor
 import com.example.sensors.OnDeviceVisualPercept
@@ -110,7 +113,9 @@ class AriaAiService(
         awarenessContext: String,
         qwenConfig: QwenEndpointConfig = QwenEndpointConfig(),
         allowSensorOnlyFallback: Boolean = false,
-        epistemicStance: String = ""
+        epistemicStance: String = "",
+        batonRegistry: ThoughtBatonRegistry? = null,
+        batonId: String? = null
     ): VisionAnalysisResult {
         val modePrompt = when (mode) {
             VisionOperatingMode.AWARENESS ->
@@ -148,13 +153,50 @@ class AriaAiService(
         if (engineResult.isFailure) {
             if (allowSensorOnlyFallback) {
                 val percept = OnDeviceVisionSensor.perceive(bitmap)
+                batonRegistry?.handoff(
+                    batonId = batonId,
+                    gate = BatonGateId.VISION_SENSOR,
+                    status = BatonHopStatus.PASSED,
+                    inputSummary = mode.label,
+                    outputSummary = percept.sceneBrief,
+                    deltaNote = "ML Kit sensor percept (${percept.objects.size} objects, ocr=${percept.detectedText.length} chars)"
+                )
+                val fallbackPacket = FacultyCortexEngine.preLanguagePipe(
+                    userInput = "${mode.label} ${percept.sceneBrief} ${percept.detectedText}",
+                    awarenessContext = awarenessContext,
+                    formalPressure = 0.25f,
+                    customEntries = qwenConfig.facultyEntries,
+                    modeLabel = "Vision",
+                    epistemicStance = epistemicStance,
+                    batonRegistry = batonRegistry,
+                    batonId = batonId
+                )
+                val obs = "I notice ${percept.sceneBrief} while visual cognition stands by."
+                batonRegistry?.handoff(
+                    batonId = batonId,
+                    gate = BatonGateId.LANGUAGE_ORGAN,
+                    status = BatonHopStatus.REPAIRED,
+                    inputSummary = percept.sceneBrief,
+                    outputSummary = obs,
+                    deltaNote = "Sensor-grounded observation while LLM engine stood by"
+                )
+                FacultyCortexEngine.postLanguageLoopBack(
+                    packet = fallbackPacket,
+                    userInput = percept.sceneBrief,
+                    alphaVoice = percept.sceneBrief,
+                    betaVoice = percept.lightingCue,
+                    arbiterReply = obs,
+                    formalPressure = 0.25f,
+                    batonRegistry = batonRegistry,
+                    batonId = batonId
+                )
                 return VisionAnalysisResult(
                     objects = percept.objects,
                     detectedOriginalText = percept.detectedText,
                     translatedText = percept.detectedText,
                     sourceLanguage = if (percept.detectedText.isNotBlank()) "Detected (OCR)" else "None",
                     sceneSummary = percept.sceneBrief,
-                    ariaObservation = "ML Kit sensory active · awaiting onboard Qwen model.",
+                    ariaObservation = obs,
                     spokenPhrase = "",
                     emotionalValence = 0.05f,
                     backendUsed = "ML Kit On-Device (Cognition Standby)"
@@ -174,32 +216,94 @@ class AriaAiService(
                 qwenConfig = qwenConfig,
                 onboardEngine = checkNotNull(qwenConfig.onboardEngine),
                 backendUsed = "$baseBackend + ML Kit",
-                epistemicStance = epistemicStance
+                epistemicStance = epistemicStance,
+                batonRegistry = batonRegistry,
+                batonId = batonId
             )
         }
 
-        val raw = OllamaClient.chatVisionJson(
-            rawHost = qwenConfig.host,
-            model = qwenConfig.model,
-            bitmap = bitmap,
-            systemPrompt = visionSchemaHint,
-            userPrompt = prompt,
-            protocol = qwenConfig.protocol
+        batonRegistry?.handoff(
+            batonId = batonId,
+            gate = BatonGateId.VISION_SENSOR,
+            status = BatonHopStatus.PASSED,
+            inputSummary = mode.label,
+            outputSummary = "bitmap:${bitmap.width}x${bitmap.height}",
+            deltaNote = "Captured camera frame (${bitmap.width}x${bitmap.height}) for vision cognition"
         )
-        val usedBackend = qwenConfig.localQwenDisplayName()
+        val visionPacket = if (qwenConfig.facultySettings.pipeEnabled) {
+            FacultyCortexEngine.preLanguagePipe(
+                userInput = "${mode.label} $targetLanguage",
+                awarenessContext = awarenessContext,
+                formalPressure = 0.25f,
+                customEntries = qwenConfig.facultyEntries,
+                modeLabel = "Vision",
+                epistemicStance = epistemicStance,
+                batonRegistry = batonRegistry,
+                batonId = batonId
+            )
+        } else {
+            null
+        }
+
+        val raw = if (customTransport != null) {
+            customTransport.generate(
+                resolvedEngine = resolvedEngine,
+                qwenConfig = qwenConfig,
+                systemPrompt = visionSchemaHint,
+                userPrompt = prompt,
+                expectJson = true,
+                temperature = 0.35f,
+                visualSnapshot = bitmap,
+                modelOverride = null
+            )
+        } else {
+            OllamaClient.chatVisionJson(
+                rawHost = qwenConfig.host,
+                model = qwenConfig.model,
+                bitmap = bitmap,
+                systemPrompt = visionSchemaHint,
+                userPrompt = prompt,
+                protocol = qwenConfig.protocol
+            )
+        }
+        val usedBackend = if (customTransport != null) baseBackend else qwenConfig.localQwenDisplayName()
 
         val cleanRaw = OllamaClient.stripThinkingTags(raw)
-        val json = OllamaClient.parseJsonSafe(cleanRaw) ?: return VisionAnalysisResult(
-            objects = emptyList(),
-            detectedOriginalText = "",
-            translatedText = "",
-            sourceLanguage = "None",
-            sceneSummary = cleanRaw.take(180),
-            ariaObservation = cleanRaw.take(160),
-            spokenPhrase = cleanRaw.take(110),
-            emotionalValence = 0f,
-            backendUsed = usedBackend
-        )
+        val json = OllamaClient.parseJsonSafe(cleanRaw)
+        if (json == null) {
+            val obs = cleanRaw.take(160).ifBlank { "Visual frame examined under ${mode.label}." }
+            batonRegistry?.handoff(
+                batonId = batonId,
+                gate = BatonGateId.LANGUAGE_ORGAN,
+                status = BatonHopStatus.PASSED,
+                inputSummary = mode.label,
+                outputSummary = obs,
+                deltaNote = "Vision language output ($usedBackend)"
+            )
+            if (visionPacket != null) {
+                FacultyCortexEngine.postLanguageLoopBack(
+                    packet = visionPacket,
+                    userInput = mode.label,
+                    alphaVoice = cleanRaw.take(120),
+                    betaVoice = mode.label,
+                    arbiterReply = obs,
+                    formalPressure = 0.25f,
+                    batonRegistry = batonRegistry,
+                    batonId = batonId
+                )
+            }
+            return VisionAnalysisResult(
+                objects = emptyList(),
+                detectedOriginalText = "",
+                translatedText = "",
+                sourceLanguage = "None",
+                sceneSummary = cleanRaw.take(180),
+                ariaObservation = obs,
+                spokenPhrase = cleanRaw.take(110),
+                emotionalValence = 0f,
+                backendUsed = usedBackend
+            )
+        }
         val arr = json.optJSONArray("objects")
         val items = mutableListOf<RecognizedObjectItem>()
         if (arr != null) {
@@ -224,13 +328,35 @@ class AriaAiService(
                 )
             }
         }
+        val sceneSummary = json.optString("sceneSummary", "")
+        val obs = json.optString("ariaObservation", "")
+        batonRegistry?.handoff(
+            batonId = batonId,
+            gate = BatonGateId.LANGUAGE_ORGAN,
+            status = BatonHopStatus.PASSED,
+            inputSummary = mode.label,
+            outputSummary = obs,
+            deltaNote = "Vision JSON observation (${items.size} objects via $usedBackend)"
+        )
+        if (visionPacket != null) {
+            FacultyCortexEngine.postLanguageLoopBack(
+                packet = visionPacket,
+                userInput = sceneSummary.ifBlank { mode.label },
+                alphaVoice = sceneSummary.ifBlank { items.joinToString(", ") { it.label } },
+                betaVoice = obs,
+                arbiterReply = obs.ifBlank { sceneSummary },
+                formalPressure = 0.25f,
+                batonRegistry = batonRegistry,
+                batonId = batonId
+            )
+        }
         return VisionAnalysisResult(
             objects = items,
             detectedOriginalText = json.optString("detectedOriginalText", ""),
             translatedText = json.optString("translatedText", ""),
             sourceLanguage = json.optString("sourceLanguage", "None"),
-            sceneSummary = json.optString("sceneSummary", ""),
-            ariaObservation = json.optString("ariaObservation", ""),
+            sceneSummary = sceneSummary,
+            ariaObservation = obs,
             spokenPhrase = json.optString("spokenPhrase", ""),
             emotionalValence = json.optDouble("emotionalValence", 0.0).toFloat().coerceIn(-1f, 1f),
             backendUsed = usedBackend
@@ -245,8 +371,18 @@ class AriaAiService(
         qwenConfig: QwenEndpointConfig,
         onboardEngine: OnboardLlmEngine,
         backendUsed: String,
-        epistemicStance: String = ""
+        epistemicStance: String = "",
+        batonRegistry: ThoughtBatonRegistry? = null,
+        batonId: String? = null
     ): VisionAnalysisResult {
+        batonRegistry?.handoff(
+            batonId = batonId,
+            gate = BatonGateId.VISION_SENSOR,
+            status = BatonHopStatus.PASSED,
+            inputSummary = mode.label,
+            outputSummary = percept.sceneBrief,
+            deltaNote = "On-device ML Kit (${percept.objects.size} objects, ocr=${percept.detectedText.length} chars)"
+        )
         val lang = normalizeTargetLanguage(targetLanguage)
         val packet = if (qwenConfig.facultySettings.pipeEnabled) {
             FacultyCortexEngine.preLanguagePipe(
@@ -255,7 +391,9 @@ class AriaAiService(
                 formalPressure = 0.25f,
                 customEntries = qwenConfig.facultyEntries,
                 modeLabel = "Vision",
-                epistemicStance = epistemicStance
+                epistemicStance = epistemicStance,
+                batonRegistry = batonRegistry,
+                batonId = batonId
             )
         } else {
             null
@@ -278,12 +416,25 @@ class AriaAiService(
         }
 
         val llmRaw = runCatching {
-            onboardEngine.generate(
-                systemPrompt = systemPrompt,
-                userPrompt = userPrompt,
-                expectJson = true,
-                temperature = 0.28f
-            )
+            if (customTransport != null) {
+                customTransport.generate(
+                    resolvedEngine = ResolvedEngine.ONBOARD,
+                    qwenConfig = qwenConfig,
+                    systemPrompt = systemPrompt,
+                    userPrompt = userPrompt,
+                    expectJson = true,
+                    temperature = 0.28f,
+                    visualSnapshot = null,
+                    modelOverride = null
+                )
+            } else {
+                onboardEngine.generate(
+                    systemPrompt = systemPrompt,
+                    userPrompt = userPrompt,
+                    expectJson = true,
+                    temperature = 0.28f
+                )
+            }
         }.getOrNull()
 
         val cleanRaw = llmRaw?.let { FacultyCortexEngine.sanitizeOutputText(OllamaClient.stripThinkingTags(it)) }.orEmpty()
@@ -314,15 +465,27 @@ class AriaAiService(
             "Visual field is quiet (${percept.lightingCue}); watching for salient change."
         }
 
+        batonRegistry?.handoff(
+            batonId = batonId,
+            gate = BatonGateId.LANGUAGE_ORGAN,
+            status = if (rawObservation.isNotBlank()) BatonHopStatus.PASSED else BatonHopStatus.REPAIRED,
+            inputSummary = percept.sceneBrief,
+            outputSummary = rawObservation.ifBlank { groundedObservation },
+            deltaNote = if (rawObservation.isNotBlank()) "Onboard vision language synthesis" else "Grounded sensory fallback observation"
+        )
+
         // Loop-back check before returning vision percept to cognition
-        val loopOk = if (packet != null && rawObservation.isNotBlank()) {
+        val loopOk = if (packet != null) {
+            val candidateObs = rawObservation.ifBlank { groundedObservation }
             FacultyCortexEngine.postLanguageLoopBack(
                 packet = packet,
                 userInput = percept.sceneBrief,
                 alphaVoice = percept.sceneBrief,
-                betaVoice = rawSummary,
-                arbiterReply = rawObservation,
-                formalPressure = 0.25f
+                betaVoice = rawSummary.ifBlank { percept.lightingCue },
+                arbiterReply = candidateObs,
+                formalPressure = 0.25f,
+                batonRegistry = batonRegistry,
+                batonId = batonId
             ).passedGate
         } else {
             rawObservation.isNotBlank()
@@ -368,7 +531,9 @@ class AriaAiService(
         betaState: FacultyStateSnapshot? = null,
         affectiveState: AffectiveState? = null,
         sharedThread: List<SharedThreadRecord> = emptyList(),
-        betaEmpathyLens: BetaEmpathyLensSnapshot? = null
+        betaEmpathyLens: BetaEmpathyLensSnapshot? = null,
+        batonRegistry: ThoughtBatonRegistry? = null,
+        batonId: String? = null
     ): BicameralResult {
 
         val (resolvedEngine, baseBackend) = engineResolver.resolve(qwenConfig)
@@ -406,9 +571,18 @@ class AriaAiService(
                 facultyInnerCue = facultyInnerCue,
                 betaState = betaState,
                 affectiveState = affectiveState,
-                betaEmpathyLens = resolvedBetaLens
+                betaEmpathyLens = resolvedBetaLens,
+                batonRegistry = batonRegistry,
+                batonId = batonId
             )
         } else {
+            batonRegistry?.handoff(
+                batonId = batonId,
+                gate = BatonGateId.PRE_LANGUAGE_PIPE,
+                status = BatonHopStatus.BYPASSED,
+                inputSummary = userText,
+                deltaNote = "Faculty Pre-Language Pipe disabled in settings"
+            )
             null
         }
 
@@ -479,7 +653,9 @@ class AriaAiService(
                 sharedThread = sharedThread,
                 betaEmpathyLens = resolvedBetaLens,
                 pov = pov,
-                selfBrief = selfBrief
+                selfBrief = selfBrief,
+                batonRegistry = batonRegistry,
+                batonId = batonId
             )
         } else {
             val cleanContext = sanitizeContextForOnboard(contextSummary)
@@ -530,10 +706,36 @@ class AriaAiService(
                 visualSnapshot = visualSnapshot,
                 modelOverride = null
             )
+            batonRegistry?.handoff(
+                batonId = batonId,
+                gate = BatonGateId.LANGUAGE_ORGAN,
+                status = BatonHopStatus.PASSED,
+                inputSummary = userText,
+                outputSummary = generated,
+                deltaNote = "Unified language pass via $baseBackend"
+            )
             generated to baseBackend
         }
 
         var parsed = parseBicameralResult(raw, usedBackend, packet, userText, recentReplies)
+        if (packet == null) {
+            batonRegistry?.handoff(
+                batonId = batonId,
+                gate = BatonGateId.ALPHA_SAVANT,
+                status = BatonHopStatus.PASSED,
+                inputSummary = userText,
+                outputSummary = parsed.alphaVoice,
+                deltaNote = "Parsed Alpha voice from unified encounter"
+            )
+            batonRegistry?.handoff(
+                batonId = batonId,
+                gate = BatonGateId.BETA_LITERARY,
+                status = BatonHopStatus.PASSED,
+                inputSummary = userText,
+                outputSummary = parsed.betaVoice,
+                deltaNote = "Parsed Beta literary voice from unified encounter"
+            )
+        }
         val hasLeak = FacultyCortexEngine.detectInstructionLeak(parsed.arbiterReply) ||
             FacultyCortexEngine.detectInstructionLeak(parsed.alphaVoice) ||
             FacultyCortexEngine.detectInstructionLeak(parsed.betaVoice) ||
@@ -560,7 +762,9 @@ class AriaAiService(
                 betaVoice = parsed.betaVoice,
                 arbiterReply = parsed.arbiterReply,
                 formalPressure = formalPressure,
-                recentReplies = recentReplies
+                recentReplies = recentReplies,
+                batonRegistry = batonRegistry,
+                batonId = batonId
             )
         } else {
             null
@@ -642,7 +846,9 @@ class AriaAiService(
                         betaVoice = recoveredParsed.betaVoice,
                         arbiterReply = recoveredParsed.arbiterReply,
                         formalPressure = formalPressure,
-                        recentReplies = recentReplies
+                        recentReplies = recentReplies,
+                        batonRegistry = batonRegistry,
+                        batonId = batonId
                     ).copy(refinedPass = true)
                     if (replyInvalid || reEvaluated.meanScore >= loopBack.meanScore) {
                         parsed = recoveredParsed
@@ -682,7 +888,9 @@ class AriaAiService(
                         betaVoice = parsed.betaVoice,
                         arbiterReply = parsed.arbiterReply,
                         formalPressure = formalPressure,
-                        recentReplies = recentReplies
+                        recentReplies = recentReplies,
+                        batonRegistry = batonRegistry,
+                        batonId = batonId
                     ).copy(refinedPass = true)
                 }
             }
@@ -732,7 +940,9 @@ class AriaAiService(
         sharedThread: List<SharedThreadRecord> = emptyList(),
         betaEmpathyLens: BetaEmpathyLensSnapshot = BetaAestheticEmpathyEngine.attune(userText, affectiveState, betaState),
         pov: PointOfViewAnalysis = FacultyCortexEngine.analyzePointOfView(userText),
-        selfBrief: String = ""
+        selfBrief: String = "",
+        batonRegistry: ThoughtBatonRegistry? = null,
+        batonId: String? = null
     ): Pair<String, String> {
         val settings = qwenConfig.facultySettings
         val alphaOverride = settings.overrideFor(CognitiveFaculty.ALPHA).takeIf { it.isNotBlank() }
@@ -795,6 +1005,14 @@ class AriaAiService(
         }.getOrElse { "" }
         val cleanAlphaVoice = cleanFacultyVoice(rawAlpha, userText)
         val alphaOut = cleanAlphaVoice ?: buildCleanAlphaFallback(userText)
+        batonRegistry?.handoff(
+            batonId = batonId,
+            gate = BatonGateId.ALPHA_SAVANT,
+            status = if (cleanAlphaVoice != null) BatonHopStatus.PASSED else BatonHopStatus.REPAIRED,
+            inputSummary = userText,
+            outputSummary = alphaOut,
+            deltaNote = if (cleanAlphaVoice != null) "Alpha savant voice generated" else "Alpha fallback lens distilled"
+        )
 
         // Stage 2B: BETA — tenured literature professor internal voice of ARIA's internal dialogue
         val moodCue = affectiveState?.toOnboardRegister().orEmpty()
@@ -832,6 +1050,14 @@ class AriaAiService(
         }.getOrElse { "" }
         val cleanBetaVoice = cleanFacultyVoice(rawBeta, userText, listOf(alphaOut))
         val betaOut = cleanBetaVoice ?: buildCleanBetaFallback(userText, betaEmpathyLens)
+        batonRegistry?.handoff(
+            batonId = batonId,
+            gate = BatonGateId.BETA_LITERARY,
+            status = if (cleanBetaVoice != null) BatonHopStatus.PASSED else BatonHopStatus.REPAIRED,
+            inputSummary = betaEmpathyLens.rhetoricalForm,
+            outputSummary = betaOut,
+            deltaNote = if (cleanBetaVoice != null) "Beta literary-empathic voice generated" else "Beta fallback lens attuned"
+        )
 
         // Stage 2C & 2D: Bidirectional Internal Dialogue (Alpha <-> Beta)
         val alphaCrossSystem =
@@ -881,6 +1107,14 @@ class AriaAiService(
         }.getOrElse { "" }
         val betaCrossOut = cleanFacultyVoice(rawBetaCross, userText, listOf(betaOut, alphaCrossOut))
             ?: "When precision stays gentle and unhurried, clarity itself becomes a form of grace."
+        batonRegistry?.handoff(
+            batonId = batonId,
+            gate = BatonGateId.ALPHA_BETA_CROSS,
+            status = BatonHopStatus.PASSED,
+            inputSummary = "$alphaOut | $betaOut",
+            outputSummary = "$alphaCrossOut | $betaCrossOut",
+            deltaNote = "Bidirectional Alpha <-> Beta internal cross-exchange complete"
+        )
 
         // Stage 2E: ARBITER
         val distilledInteriority = FacultyCortexEngine.distillEpistemicInteriority(
@@ -1017,6 +1251,14 @@ class AriaAiService(
             }
             append("}")
         }
+        batonRegistry?.handoff(
+            batonId = batonId,
+            gate = BatonGateId.LANGUAGE_ORGAN,
+            status = if (cleanReply.isNotBlank()) BatonHopStatus.PASSED else BatonHopStatus.REPAIRED,
+            inputSummary = "$alphaCrossOut | $betaCrossOut",
+            outputSummary = cleanReply.ifBlank { "[Deferred to recovery/fallback]" },
+            deltaNote = if (cleanReply.isNotBlank()) "Arbiter synthesis woven ($baseBackend)" else "Arbiter output queued for recovery pass"
+        )
         val pipelineLabel = if (deepMode) "Deep 5-Stage Cross-Exchange" else "Bicameral 5-Stage Cross-Exchange"
         return combinedJson to "$baseBackend · $pipelineLabel"
     }
@@ -1229,30 +1471,8 @@ class AriaAiService(
         return focusBits.joinToString(", ")
     }
 
-    private fun extractMemoryAndChatContext(contextSummary: String, maxLen: Int = 260): String {
-        if (contextSummary.isBlank()) return ""
-        val kept = contextSummary.lines()
-            .map { it.trim() }
-            .filter { line ->
-                val low = line.lowercase()
-                line.isNotBlank() &&
-                    (
-                        low.startsWith("memories:") ||
-                            low.startsWith("lazarus recall:") ||
-                            low.startsWith("recent chat:") ||
-                            low.startsWith("beliefs:") ||
-                            low.startsWith("latest dream:") ||
-                            low.startsWith("recent awareness:") ||
-                            low.startsWith("active residues:")
-                        ) &&
-                    !line.contains("=>") &&
-                    !line.contains("Encounter:", ignoreCase = true) &&
-                    !FacultyCortexEngine.detectInstructionLeak(line) &&
-                    !FacultyCortexEngine.detectPuppetSlop(line) &&
-                    !FacultyCortexEngine.detectProcessMeta(line)
-            }
-        return AriaTextUtils.bounded(kept.joinToString("\n"), maxLen)
-    }
+    private fun extractMemoryAndChatContext(contextSummary: String, maxLen: Int = 260): String =
+        Companion.extractMemoryAndChatContext(contextSummary, maxLen)
 
     private fun extractMemorySnippets(contextSummary: String): List<String> {
         if (contextSummary.isBlank()) return emptyList()
@@ -1518,7 +1738,9 @@ class AriaAiService(
         targetLanguage: String,
         awarenessContext: String,
         qwenConfig: QwenEndpointConfig = QwenEndpointConfig(),
-        epistemicStance: String = ""
+        epistemicStance: String = "",
+        batonRegistry: ThoughtBatonRegistry? = null,
+        batonId: String? = null
     ): SpokenAssistResult {
         val (resolvedEngine, baseBackend) = engineResolver.resolve(qwenConfig)
         val isOnboard = resolvedEngine == ResolvedEngine.ONBOARD
@@ -1531,9 +1753,18 @@ class AriaAiService(
                 formalPressure = 0.25f,
                 customEntries = qwenConfig.facultyEntries,
                 modeLabel = "Live Voice",
-                epistemicStance = epistemicStance
+                epistemicStance = epistemicStance,
+                batonRegistry = batonRegistry,
+                batonId = batonId
             )
         } else {
+            batonRegistry?.handoff(
+                batonId = batonId,
+                gate = BatonGateId.PRE_LANGUAGE_PIPE,
+                status = BatonHopStatus.BYPASSED,
+                inputSummary = transcript,
+                deltaNote = "Pre-language pipe disabled in settings"
+            )
             null
         }
         val prompt = if (isOnboard) {
@@ -1586,7 +1817,7 @@ class AriaAiService(
         ) to baseBackend
         val cleanRaw = FacultyCortexEngine.sanitizeOutputText(OllamaClient.stripThinkingTags(raw))
         val json = OllamaClient.parseJsonSafe(cleanRaw)
-        return if (json != null) {
+        val initialResult = if (json != null) {
             val reply = FacultyCortexEngine.sanitizeOutputText(json.optString("arbiterReply", ""))
                 .takeIf { isCleanText(it) }
                 .orEmpty()
@@ -1620,17 +1851,68 @@ class AriaAiService(
                 backendUsed = usedBackend
             )
         }
+        batonRegistry?.handoff(
+            batonId = batonId,
+            gate = BatonGateId.LANGUAGE_ORGAN,
+            status = BatonHopStatus.PASSED,
+            inputSummary = transcript,
+            outputSummary = "${initialResult.translatedText} | ${initialResult.arbiterReply}",
+            deltaNote = "Spoken translation + reply generated ($usedBackend)"
+        )
+        if (voicePacket != null) {
+            val loopEval = FacultyCortexEngine.postLanguageLoopBack(
+                packet = voicePacket,
+                userInput = transcript,
+                alphaVoice = initialResult.alphaNote.ifBlank { buildCleanAlphaFallback(transcript) },
+                betaVoice = initialResult.betaNote.ifBlank { buildCleanBetaFallback(transcript) },
+                arbiterReply = initialResult.arbiterReply,
+                formalPressure = 0.25f,
+                batonRegistry = batonRegistry,
+                batonId = batonId
+            )
+            if (!loopEval.passedGate) {
+                val safeFallback = buildNonLeakingFallback(
+                    userText = transcript,
+                    cleanAlpha = initialResult.alphaNote,
+                    cleanBeta = initialResult.betaNote,
+                    epistemicStance = epistemicStance,
+                    lang = lang
+                )
+                val recovered = initialResult.translatedText.takeIf { isCleanText(it, transcript) } ?: safeFallback
+                return initialResult.copy(
+                    arbiterReply = recovered,
+                    spokenResponse = recovered,
+                    backendUsed = "$usedBackend [LoopBack]"
+                )
+            }
+        }
+        return initialResult
     }
 
     suspend fun generateDream(
         incubationMaterial: String,
         qwenConfig: QwenEndpointConfig = QwenEndpointConfig(),
-        targetLanguage: String = "English"
+        targetLanguage: String = "English",
+        batonRegistry: ThoughtBatonRegistry? = null,
+        batonId: String? = null
     ): DreamResult {
-        val (resolvedEngine, baseBackend) = OllamaClient.resolveEngine(qwenConfig)
+        val (resolvedEngine, baseBackend) = engineResolver.resolve(qwenConfig)
         val isOnboard = resolvedEngine == ResolvedEngine.ONBOARD
         val lang = normalizeTargetLanguage(targetLanguage)
         val langRule = buildStrictLanguageRule(lang)
+        val dreamPacket = if (qwenConfig.facultySettings.pipeEnabled) {
+            FacultyCortexEngine.preLanguagePipe(
+                userInput = AriaTextUtils.bounded(incubationMaterial, 200),
+                awarenessContext = incubationMaterial,
+                formalPressure = 0.15f,
+                customEntries = qwenConfig.facultyEntries,
+                modeLabel = "Dream Synthesis",
+                batonRegistry = batonRegistry,
+                batonId = batonId
+            )
+        } else {
+            null
+        }
         val prompt = if (isOnboard) {
             "ARIA Dream Engine: weave charged memories and motifs into a vivid counterpoint prose-poem strictly in $lang.\nMATERIAL:\n${incubationMaterial.take(850)}"
         } else {
@@ -1645,25 +1927,19 @@ class AriaAiService(
                 dreamText (string, 90 to 170 words), insight (string, or NONE).
             """.trimIndent()
         }
-        val (raw, usedBackend) = when (resolvedEngine) {
-            ResolvedEngine.ONBOARD -> checkNotNull(qwenConfig.onboardEngine).generate(
-                systemPrompt = schemaHint,
-                userPrompt = prompt,
-                expectJson = true,
-                temperature = 0.8f
-            ) to baseBackend
-            ResolvedEngine.LOCAL_QWEN -> OllamaClient.chatJson(
-                rawHost = qwenConfig.host,
-                model = qwenConfig.model,
-                systemPrompt = schemaHint,
-                userPrompt = prompt,
-                protocol = qwenConfig.protocol,
-                temperature = 0.8f
-            ) to baseBackend
-        }
+        val (raw, usedBackend) = invokeLanguageCenter(
+            resolvedEngine = resolvedEngine,
+            qwenConfig = qwenConfig,
+            systemPrompt = schemaHint,
+            userPrompt = prompt,
+            expectJson = true,
+            temperature = 0.8f,
+            visualSnapshot = null,
+            modelOverride = null
+        ) to baseBackend
         val cleanRaw = OllamaClient.stripThinkingTags(raw)
         val json = OllamaClient.parseJsonSafe(cleanRaw)
-        return if (json != null) {
+        val result = if (json != null) {
             val insightRaw = FacultyCortexEngine.sanitizeOutputText(json.optString("insight", "NONE").trim())
             val insight = if (insightRaw.equals("NONE", ignoreCase = true) || insightRaw.length < 6) null else insightRaw
             DreamResult(
@@ -1678,6 +1954,43 @@ class AriaAiService(
                 backendUsed = usedBackend
             )
         }
+        batonRegistry?.handoff(
+            batonId = batonId,
+            gate = BatonGateId.ALPHA_SAVANT,
+            status = BatonHopStatus.PASSED,
+            inputSummary = incubationMaterial,
+            outputSummary = result.insight.orEmpty(),
+            deltaNote = "Dream residue distillation"
+        )
+        batonRegistry?.handoff(
+            batonId = batonId,
+            gate = BatonGateId.BETA_LITERARY,
+            status = BatonHopStatus.PASSED,
+            inputSummary = incubationMaterial,
+            outputSummary = result.dreamText,
+            deltaNote = "Counterpoint prose-poem cadence formed"
+        )
+        batonRegistry?.handoff(
+            batonId = batonId,
+            gate = BatonGateId.LANGUAGE_ORGAN,
+            status = BatonHopStatus.PASSED,
+            inputSummary = incubationMaterial,
+            outputSummary = result.dreamText,
+            deltaNote = "Dream language output ($usedBackend)"
+        )
+        if (dreamPacket != null) {
+            FacultyCortexEngine.postLanguageLoopBack(
+                packet = dreamPacket,
+                userInput = "dream synthesis",
+                alphaVoice = result.insight ?: buildCleanAlphaFallback("dream synthesis"),
+                betaVoice = result.dreamText,
+                arbiterReply = result.dreamText,
+                formalPressure = 0.15f,
+                batonRegistry = batonRegistry,
+                batonId = batonId
+            )
+        }
+        return result
     }
 
     suspend fun aestheticCompose(
@@ -1734,6 +2047,32 @@ class AriaAiService(
                     append(" Keep detectedOriginalText as the raw visible OCR text, translate it into $lang in translatedText, and keep sceneSummary, ariaObservation, spokenPhrase, and object labels in $lang.")
                 }
             }
+        }
+
+        internal fun extractMemoryAndChatContext(contextSummary: String, maxLen: Int = 260): String {
+            if (contextSummary.isBlank()) return ""
+            val kept = contextSummary.lines()
+                .map { it.trim() }
+                .filter { line ->
+                    val low = line.lowercase()
+                    line.isNotBlank() &&
+                        (
+                            low.startsWith("memories:") ||
+                                low.startsWith("lazarus recall:") ||
+                                low.startsWith("recent chat:") ||
+                                low.startsWith("beliefs:") ||
+                                low.startsWith("latest dream:") ||
+                                low.startsWith("recent awareness:") ||
+                                low.startsWith("active residues:") ||
+                                low.startsWith("self-model consultation:")
+                            ) &&
+                        !line.contains("=>") &&
+                        !line.contains("Encounter:", ignoreCase = true) &&
+                        !FacultyCortexEngine.detectInstructionLeak(line) &&
+                        !FacultyCortexEngine.detectPuppetSlop(line) &&
+                        !FacultyCortexEngine.detectProcessMeta(line)
+                }
+            return AriaTextUtils.bounded(kept.joinToString("\n"), maxLen)
         }
     }
 }

@@ -23,9 +23,12 @@ import com.example.aria.AriaModelKind
 import com.example.aria.AriaTestHarness
 import com.example.aria.AriaTextUtils
 import com.example.aria.AutonomousSelfhoodEngine
+import com.example.aria.BatonGateId
+import com.example.aria.BatonHopStatus
 import com.example.aria.BetaAestheticEmpathyEngine
 import com.example.aria.CognitiveFaculty
 import com.example.aria.CreativeObserver
+import com.example.aria.EndToEndAuditRunner
 import com.example.aria.ExpressionCandidate
 import com.example.aria.ExpressionChannel
 import com.example.aria.ExpressionDecision
@@ -45,6 +48,8 @@ import com.example.aria.PublicExpression
 import com.example.aria.SharedThreadRecord
 import com.example.aria.Stakes
 import com.example.aria.TensionAndCraftEngine
+import com.example.aria.ThoughtBatonRegistry
+import com.example.aria.ThoughtBranch
 import com.example.aria.TransitionCertificate
 import com.example.data.AriaCustomModelEntity
 import com.example.data.AriaDatabase
@@ -107,7 +112,26 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
     private val onboardLlm = OnboardLlmEngine(application)
     private val facultyStore = FacultyCorpusStore(application.filesDir)
     private val modelsDir: File by lazy { File(application.filesDir, "aria_models").apply { mkdirs() } }
-    private val webOrchestrator = WebCuriosityOrchestrator(application, dao, prefs)
+    private val batonRegistry = ThoughtBatonRegistry(File(application.filesDir, "aria_thought_batons.json"))
+    private val formalKernel = FormalKernel()
+    private val goalStore = GoalStore()
+    private val observer = CreativeObserver()
+    private val stakes = Stakes()
+    private val webOrchestrator = WebCuriosityOrchestrator(
+        context = application,
+        dao = dao,
+        prefs = prefs,
+        formalKernel = formalKernel,
+        observer = observer,
+        goalStore = goalStore,
+        batonRegistry = batonRegistry,
+        onPersistSyncedState = {
+            persistObserverAndStakes()
+            persistFormalSymbols()
+            refreshFormalMetrics()
+            publishBatonTelemetry()
+        }
+    )
     private var salonLoopJob: Job? = null
     @Volatile
     private var activeBackgroundLlmJob: Job? = null
@@ -115,11 +139,9 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
     @Volatile
     private var hydratedFromStorage = false
     private var lastSyncedWebScheduleSig = ""
+    @Volatile
+    private var lastSyncedBackgroundExploreAt = 0L
 
-    private val formalKernel = FormalKernel()
-    private val goalStore = GoalStore()
-    private val observer = CreativeObserver()
-    private val stakes = Stakes()
     private val alphaFaculty = FacultyState("alpha", "non-neurological savant / emergent code / automated simplicity")
     private val betaFaculty = FacultyState("beta", "tenured literature professor / prosody & form / artistic nuance")
 
@@ -207,7 +229,9 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
         },
         onRecordExpressionReceiptFn = { exId, pub, ts ->
             recordExpressionReceipt(exId, pub, ts)
-        }
+        },
+        batonRegistry = batonRegistry,
+        onBatonsUpdatedFn = { publishBatonTelemetry() }
     )
 
     private val latestFrameRef = AtomicReference<Bitmap?>(null)
@@ -411,6 +435,16 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                 if (webSig != lastSyncedWebScheduleSig) {
                     lastSyncedWebScheduleSig = webSig
                     runCatching { WebCuriosityScheduler.syncSchedule(getApplication(), snap) }
+                }
+                if (snap.lastBackgroundExploreAt > 0L) {
+                    if (lastSyncedBackgroundExploreAt == 0L) {
+                        lastSyncedBackgroundExploreAt = snap.lastBackgroundExploreAt
+                    } else if (snap.lastBackgroundExploreAt > lastSyncedBackgroundExploreAt && hydratedFromStorage) {
+                        lastSyncedBackgroundExploreAt = snap.lastBackgroundExploreAt
+                        viewModelScope.launch(Dispatchers.IO) {
+                            syncBackgroundWebDiscoveriesIntoLiveEngines()
+                        }
+                    }
                 }
                 if (!ollamaCheckedOnStart) {
                     ollamaCheckedOnStart = true
@@ -628,6 +662,7 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                 affectiveState = _uiState.value.affectiveState
             )
             _uiState.update { it.copy(lazarusSynthesis = initialCallosum) }
+            publishBatonTelemetry()
         }
     }
 
@@ -672,6 +707,12 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                 val judgment = TensionAndCraftEngine.judgeTension(material, formalKernel.pressure(), stakes.integrity, observer)
                 val traitPlan = AutonomousSelfhoodEngine.selectAutonomousTraitWork(judgment, st.affectiveState, observer)
                 if (traitPlan != null) {
+                    val craftBaton = batonRegistry.spawn(
+                        branch = ThoughtBranch.BELIEF_REVISION,
+                        traitId = "belief_revision",
+                        triggerSummary = "Autonomous craft: ${traitPlan.first}"
+                    )
+                    batonRegistry.handoff(craftBaton.batonId, BatonGateId.BELIEF_RECALL, BatonHopStatus.PASSED, material, "trait=${traitPlan.first}", "Evaluated tension severity=${"%.2f".format(judgment.severity)}")
                     val (traitId, strengthen, reason) = traitPlan
                     val (ok, msg) = observer.workOnTraitAutonomous(traitId, strengthen, reason, stakes.integrity)
                     if (ok) {
@@ -686,6 +727,7 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                             )
                             if (gOk) evolvedAction = "$msg · goal updated"
                         }
+                        batonRegistry.handoff(craftBaton.batonId, BatonGateId.BELIEF_REVISION, BatonHopStatus.PASSED, traitId, msg, "Autonomous trait/goal shift")
                         dao.insertCraftLog(
                             CraftLogEntity(
                                 id = AriaTextUtils.uid(),
@@ -703,6 +745,7 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                             response = AriaTextUtils.bounded(msg, 120),
                             chi = TransitionCertificate(reads = listOf("AffectiveState", "CreativeObserver"), writes = listOf(traitId), notes = "autonomous_craft")
                         )
+                        batonRegistry.handoff(craftBaton.batonId, BatonGateId.FORMAL_KERNEL, BatonHopStatus.PASSED, traitId, "n=${r.n}", "Committed autonomous craft transition")
                         dao.insertFormalReceipt(r.toEntity())
                         recordExperience(
                             kind = "craft",
@@ -714,9 +757,16 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                             emotionalValence = -judgment.severity * 0.25f
                         )
                         persistObserverAndStakes()
+                        batonRegistry.handoff(craftBaton.batonId, BatonGateId.PERSISTENCE_MEMORY, BatonHopStatus.PASSED, msg, "saved", "Persisted craft & trait shift")
+                        batonRegistry.complete(craftBaton.batonId)
+                        publishBatonTelemetry()
                         refreshFormalMetrics()
                         recomputeAffectiveState(judgment.severity)
                         _uiState.update { it.copy(lastAutonomousAction = evolvedAction) }
+                    } else {
+                        batonRegistry.handoff(craftBaton.batonId, BatonGateId.BELIEF_REVISION, BatonHopStatus.BYPASSED, traitId, msg, "Trait cooldown or intact threshold")
+                        batonRegistry.complete(craftBaton.batonId)
+                        publishBatonTelemetry()
                     }
                 }
             }
@@ -759,14 +809,31 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                             listOf(mems, res, openQs).filter { it.isNotBlank() }.joinToString("\n")
                         }
                         if (foregroundActiveCount.get() > 0) return@runCatching
+                        val dreamBaton = batonRegistry.spawn(
+                            branch = ThoughtBranch.AUTONOMOUS_WEB_SELFHOOD,
+                            traitId = "autonomous_web_selfhood",
+                            triggerSummary = "Autonomous Dream Incubation"
+                        )
+                        val consultNote = consultFoundryIfDeployed(material, dreamBaton.batonId)
+                        val enrichedMaterial = if (consultNote.isNotBlank()) "$material\nSELF-MODEL CONSULTATION: $consultNote" else material
                         val dream = withTimeoutOrNull(35_000L) {
                             aiService.generateDream(
-                                incubationMaterial = material,
+                                incubationMaterial = enrichedMaterial,
                                 qwenConfig = currentQwenConfig(),
-                                targetLanguage = _uiState.value.targetLanguage
+                                targetLanguage = _uiState.value.targetLanguage,
+                                batonRegistry = batonRegistry,
+                                batonId = dreamBaton.batonId
                             )
-                        } ?: return@runCatching
-                        if (foregroundActiveCount.get() > 0) return@runCatching
+                        } ?: run {
+                            batonRegistry.handoff(dreamBaton.batonId, BatonGateId.LANGUAGE_ORGAN, BatonHopStatus.FAILED, material, "", "Dream LLM timed out or returned null")
+                            batonRegistry.complete(dreamBaton.batonId)
+                            publishBatonTelemetry()
+                            return@runCatching
+                        }
+                        if (foregroundActiveCount.get() > 0) {
+                            batonRegistry.complete(dreamBaton.batonId)
+                            return@runCatching
+                        }
 
                         val pub = ExpressionOrgan.express(
                             candidate = ExpressionCandidate(
@@ -777,7 +844,9 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                                 targetLanguage = _uiState.value.targetLanguage
                             ),
                             context = buildExpressionContext(),
-                            goalStore = goalStore
+                            goalStore = goalStore,
+                            batonRegistry = batonRegistry,
+                            batonId = dreamBaton.batonId
                         )
                         _uiState.update { it.copy(lastExpressionDecision = pub.decision) }
 
@@ -845,6 +914,12 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                                 receiptRef = pub.decision.verdict.name,
                                 emotionalValence = 0.25f
                             )
+                            val dreamReceipt = formalKernel.record(cleanInsight ?: pub.publicText, source = "autonomous_dream")
+                            dao.insertFormalReceipt(dreamReceipt.toEntity())
+                            batonRegistry.handoff(dreamBaton.batonId, BatonGateId.FORMAL_KERNEL, BatonHopStatus.PASSED, pub.publicText, "n=${dreamReceipt.n}", "Recorded autonomous dream receipt")
+                            batonRegistry.handoff(dreamBaton.batonId, BatonGateId.PERSISTENCE_MEMORY, BatonHopStatus.PASSED, memId, "saved", "Persisted autonomous dream, residue & shared thread")
+                            batonRegistry.complete(dreamBaton.batonId)
+                            publishBatonTelemetry()
                         }
                         runLivePatchInternal()
                         recomputeAffectiveState()
@@ -1301,6 +1376,11 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             val state = _uiState.value
+            val visionBaton = batonRegistry.spawn(
+                branch = ThoughtBranch.VISION_TRANSLATION,
+                traitId = "vision_spoken_translation",
+                triggerSummary = "Vision frame (${state.visionMode.shortLabel}, manual=$isManualSnap)"
+            )
             _uiState.update {
                 it.copy(
                     liveVision = it.liveVision.copy(
@@ -1312,7 +1392,13 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
             }
             try {
                 val stance = buildEpistemicStance()
-                val contextSummary = buildAwarenessContext()
+                val baseContextSummary = buildAwarenessContext()
+                val foundryNote = consultFoundryIfDeployed("${state.visionMode.label} ${state.targetLanguage}", visionBaton.batonId)
+                val contextSummary = if (foundryNote.isNotBlank()) {
+                    "$baseContextSummary\nSELF-MODEL CONSULTATION: $foundryNote"
+                } else {
+                    baseContextSummary
+                }
                 val result = if (isManualSnap) {
                     withForegroundPriority {
                         withTimeout(45_000L) {
@@ -1323,7 +1409,9 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                                 awarenessContext = contextSummary,
                                 qwenConfig = currentQwenConfig(),
                                 allowSensorOnlyFallback = false,
-                                epistemicStance = stance
+                                epistemicStance = stance,
+                                batonRegistry = batonRegistry,
+                                batonId = visionBaton.batonId
                             )
                         }
                     }
@@ -1336,7 +1424,9 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                             awarenessContext = contextSummary,
                             qwenConfig = currentQwenConfig(),
                             allowSensorOnlyFallback = true,
-                            epistemicStance = stance
+                            epistemicStance = stance,
+                            batonRegistry = batonRegistry,
+                            batonId = visionBaton.batonId
                         )
                     }
                 }
@@ -1353,9 +1443,18 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                             targetLanguage = state.targetLanguage
                         ),
                         context = buildExpressionContext(),
-                        goalStore = goalStore
+                        goalStore = goalStore,
+                        batonRegistry = batonRegistry,
+                        batonId = visionBaton.batonId
                     )
                 } else {
+                    batonRegistry.handoff(
+                        batonId = visionBaton.batonId,
+                        gate = BatonGateId.EXPRESSION_GATE,
+                        status = BatonHopStatus.BYPASSED,
+                        inputSummary = result.ariaObservation,
+                        deltaNote = "Sensor-only cognition standby"
+                    )
                     null
                 }
                 val finalObservation = pub?.publicText ?: result.ariaObservation
@@ -1459,7 +1558,24 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                         )
                         persistObserverAndStakes()
                         refreshFormalMetrics()
+                        batonRegistry.handoff(
+                            batonId = visionBaton.batonId,
+                            gate = BatonGateId.PERSISTENCE_MEMORY,
+                            status = BatonHopStatus.PASSED,
+                            inputSummary = traceText,
+                            outputSummary = memId,
+                            deltaNote = "Persisted VisionLog, MemoryTrace, FormalReceipt n=${receipt.n}"
+                        )
                     }
+                } else {
+                    batonRegistry.handoff(
+                        batonId = visionBaton.batonId,
+                        gate = BatonGateId.PERSISTENCE_MEMORY,
+                        status = if (isStandby || !visionClean) BatonHopStatus.BYPASSED else BatonHopStatus.PASSED,
+                        inputSummary = finalObservation,
+                        outputSummary = sceneSig,
+                        deltaNote = if (sceneChanged) "Vision observation standby/vetoed" else "Scene unchanged; deduplicated persistence"
+                    )
                 }
 
                 if (state.continuousVoiceEnabled && finalSpoken.isNotBlank()) {
@@ -1476,12 +1592,26 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                             targetLanguage = state.targetLanguage,
                             priorityInterrupt = isManualSnap
                         )
+                        batonRegistry.handoff(
+                            batonId = visionBaton.batonId,
+                            gate = BatonGateId.VOICE_OUTPUT,
+                            status = BatonHopStatus.PASSED,
+                            inputSummary = finalSpoken,
+                            outputSummary = state.targetLanguage,
+                            deltaNote = "Spoke visual observation with backpressure"
+                        )
                     }
                 }
                 visionBackoffUntilMs = 0L
             } catch (e: TimeoutCancellationException) {
                 Log.e(TAG, "Vision inference timed out", e)
                 visionBackoffUntilMs = System.currentTimeMillis() + 20_000L
+                batonRegistry.handoff(
+                    batonId = visionBaton.batonId,
+                    gate = BatonGateId.LANGUAGE_ORGAN,
+                    status = BatonHopStatus.FAILED,
+                    deltaNote = "Vision inference timed out"
+                )
                 _uiState.update {
                     if (isManualSnap) {
                         it.copy(inferenceState = InferenceState.Error("Vision analysis timed out. Retrying shortly or tap Snap."))
@@ -1495,6 +1625,12 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                 val detail = OllamaClient.formatThrowableDetail(e)
                 Log.e(TAG, "Vision inference error: $detail", e)
                 visionBackoffUntilMs = System.currentTimeMillis() + 20_000L
+                batonRegistry.handoff(
+                    batonId = visionBaton.batonId,
+                    gate = BatonGateId.LANGUAGE_ORGAN,
+                    status = BatonHopStatus.FAILED,
+                    deltaNote = "Vision error: $detail"
+                )
                 _uiState.update {
                     if (isManualSnap) {
                         it.copy(inferenceState = InferenceState.Error(detail))
@@ -1503,6 +1639,8 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
             } finally {
+                batonRegistry.complete(visionBaton.batonId)
+                publishBatonTelemetry()
                 if (!frame.isRecycled) frame.recycle()
                 _uiState.update { it.copy(liveVision = it.liveVision.copy(isVisionAnalyzing = false)) }
                 visionBusy.set(false)
@@ -1528,17 +1666,39 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
 
         if (state.visionMode == VisionOperatingMode.REALTIME_TRANSLATION) {
             viewModelScope.launch {
+                val voiceBaton = batonRegistry.spawn(
+                    branch = ThoughtBranch.VISION_TRANSLATION,
+                    traitId = "vision_spoken_translation",
+                    triggerSummary = "Spoken translation: ${AriaTextUtils.bounded(cleanTranscript, 60)}"
+                )
+                batonRegistry.handoff(
+                    batonId = voiceBaton.batonId,
+                    gate = BatonGateId.VISION_SENSOR,
+                    status = BatonHopStatus.PASSED,
+                    inputSummary = cleanTranscript,
+                    outputSummary = state.visionMode.label,
+                    deltaNote = "Acoustic speech intake cleared echo filter"
+                )
                 _uiState.update { it.copy(inferenceState = InferenceState.Running("Translating & thinking…")) }
                 try {
+                    val baseAwareness = buildAwarenessContext(query = cleanTranscript)
+                    val foundryNote = consultFoundryIfDeployed(cleanTranscript, voiceBaton.batonId)
+                    val awareness = if (foundryNote.isNotBlank()) {
+                        "$baseAwareness\nSELF-MODEL CONSULTATION: $foundryNote"
+                    } else {
+                        baseAwareness
+                    }
                     val result = withForegroundPriority {
                         withTimeout(30_000L) {
                             aiService.processSpokenInput(
                                 transcript = cleanTranscript,
                                 mode = state.visionMode,
                                 targetLanguage = state.targetLanguage,
-                                awarenessContext = buildAwarenessContext(),
+                                awarenessContext = awareness,
                                 qwenConfig = currentQwenConfig(),
-                                epistemicStance = buildEpistemicStance()
+                                epistemicStance = buildEpistemicStance(),
+                                batonRegistry = batonRegistry,
+                                batonId = voiceBaton.batonId
                             )
                         }
                     }
@@ -1554,7 +1714,9 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                             targetLanguage = state.targetLanguage
                         ),
                         context = buildExpressionContext(),
-                        goalStore = goalStore
+                        goalStore = goalStore,
+                        batonRegistry = batonRegistry,
+                        batonId = voiceBaton.batonId
                     )
                     val finalTranslation = pub.secondaryText.ifBlank { cleanTranscript }
                     val nowMs = System.currentTimeMillis()
@@ -1652,22 +1814,43 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                         )
                         persistObserverAndStakes()
                         refreshFormalMetrics()
+                        batonRegistry.handoff(
+                            batonId = voiceBaton.batonId,
+                            gate = BatonGateId.PERSISTENCE_MEMORY,
+                            status = BatonHopStatus.PASSED,
+                            inputSummary = finalTranslation,
+                            outputSummary = "n=${receipt.n}",
+                            deltaNote = "Persisted voice translation, message, memory & receipt"
+                        )
                     }
                     if (state.continuousVoiceEnabled && pub.decision.verdict != ExpressionGateVerdict.VETO) {
                         val toSpeak = pub.spokenText
                         if (toSpeak.isNotBlank()) {
                             speakWithBackpressure(toSpeak, state.targetLanguage, priorityInterrupt = true)
+                            batonRegistry.handoff(
+                                batonId = voiceBaton.batonId,
+                                gate = BatonGateId.VOICE_OUTPUT,
+                                status = BatonHopStatus.PASSED,
+                                inputSummary = toSpeak,
+                                outputSummary = state.targetLanguage,
+                                deltaNote = "TTS spoken translation emitted"
+                            )
                         }
                     }
                 } catch (e: TimeoutCancellationException) {
                     Log.e(TAG, "Spoken processing timed out", e)
+                    batonRegistry.handoff(voiceBaton.batonId, BatonGateId.LANGUAGE_ORGAN, BatonHopStatus.FAILED, deltaNote = "Spoken processing timed out")
                     _uiState.update { it.copy(inferenceState = InferenceState.Error("Voice processing timed out.")) }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
                     val detail = OllamaClient.formatThrowableDetail(e)
                     Log.e(TAG, "Spoken processing error: $detail", e)
+                    batonRegistry.handoff(voiceBaton.batonId, BatonGateId.LANGUAGE_ORGAN, BatonHopStatus.FAILED, deltaNote = "Voice error: $detail")
                     _uiState.update { it.copy(inferenceState = InferenceState.Error(detail)) }
+                } finally {
+                    batonRegistry.complete(voiceBaton.batonId)
+                    publishBatonTelemetry()
                 }
             }
         } else {
@@ -1690,7 +1873,26 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
         if (checkRefusalOrProtected(clean, source = if (fromVoice) "voice" else "encounter")) return
 
         val state = _uiState.value
+        val lowQuery = clean.lowercase()
+        val encounterTraitId = when {
+            listOf("remember", "memory", "memories", "recall", "last time", "before").any { it in lowQuery } -> "memory_continuity"
+            state.deepBicameralMode -> "beta_literary_alpha_savant"
+            else -> "conversation_pov"
+        }
         viewModelScope.launch {
+            val encounterBaton = batonRegistry.spawn(
+                branch = ThoughtBranch.CONVERSATION_VOICE,
+                traitId = encounterTraitId,
+                triggerSummary = AriaTextUtils.bounded(clean, 100)
+            )
+            batonRegistry.handoff(
+                batonId = encounterBaton.batonId,
+                gate = BatonGateId.INTAKE_REFUSAL,
+                status = BatonHopStatus.PASSED,
+                inputSummary = clean,
+                outputSummary = "cleared",
+                deltaNote = "Passed Article VII & goal-conflict intake guard"
+            )
             _uiState.update {
                 it.copy(
                     inferenceState = InferenceState.Running(
@@ -1723,6 +1925,14 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                     ),
                     affectiveState = affSnapshot
                 )
+                batonRegistry.handoff(
+                    batonId = encounterBaton.batonId,
+                    gate = BatonGateId.LAZARUS_CALLOSUM,
+                    status = BatonHopStatus.PASSED,
+                    inputSummary = clean,
+                    outputSummary = lazarusSynth.unifiedCue,
+                    deltaNote = "Epoch ${lazarusSynth.epochTurn} · recalled ${lazarusSynth.recalledThreads.size} thread(s), aura=${lazarusSynth.colorAura}"
+                )
                 _uiState.update {
                     it.copy(
                         betaEmpathyLens = betaLens,
@@ -1734,16 +1944,7 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                     .map { it.arbiterReply }
                     .filter { it.isNotBlank() }
 
-                val foundryConsultNote = withContext(Dispatchers.IO) {
-                    val deployedArtifacts = dao.getCustomModelsOnce()
-                        .filter { it.deployedInCognition && it.trainingStatus == "trained" }
-                        .take(3)
-                        .mapNotNull { entity -> AriaModelFoundry.loadArtifactFromFile(File(entity.weightsFilePath)) }
-                    AriaModelFoundry.consultDeployedModels(deployedArtifacts, clean)
-                }
-                if (foundryConsultNote.isNotBlank()) {
-                    _uiState.update { it.copy(lastFoundryConsultationNote = foundryConsultNote) }
-                }
+                val foundryConsultNote = consultFoundryIfDeployed(clean, encounterBaton.batonId)
                 val baseAwareness = buildAwarenessContext(query = clean)
                 val fallbackSalient = if (lazarusSynth.recalledThreads.isEmpty()) {
                     LazarusCorpusCallosum.recallSalientMemories(clean, state.memories, k = 4)
@@ -1754,6 +1955,14 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                     .filter { LazarusCorpusCallosum.isUsefulMemoryContent(it.content) }
                     .distinctBy { AriaTextUtils.fuzzy(it.content) }
                     .take(4)
+                batonRegistry.handoff(
+                    batonId = encounterBaton.batonId,
+                    gate = BatonGateId.BELIEF_RECALL,
+                    status = BatonHopStatus.PASSED,
+                    inputSummary = clean,
+                    outputSummary = "${recalledForPrompt.size} memories",
+                    deltaNote = "Built awareness context with ${recalledForPrompt.size} salient trace(s)"
+                )
                 val fullAwareness = buildString {
                     append(baseAwareness)
                     if (recalledForPrompt.isNotEmpty()) {
@@ -1782,7 +1991,9 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                             betaState = betaSnapshot,
                             affectiveState = affSnapshot,
                             sharedThread = sharedRecords,
-                            betaEmpathyLens = betaLens
+                            betaEmpathyLens = betaLens,
+                            batonRegistry = batonRegistry,
+                            batonId = encounterBaton.batonId
                         )
                     }
                 }
@@ -1803,7 +2014,9 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                         loopBack = result.loopBack
                     ),
                     context = buildExpressionContext(recentReplies, query = clean),
-                    goalStore = goalStore
+                    goalStore = goalStore,
+                    batonRegistry = batonRegistry,
+                    batonId = encounterBaton.batonId
                 )
                 val nowMs = System.currentTimeMillis()
                 sharedExchangeSeq++
@@ -1919,12 +2132,17 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                     } else {
                         null
                     }
-                    if (replyIsClean && listOf("remember", "believe", "know", "always", "truth", "actually", "instead", "not ", "never ").any { it in clean.lowercase() }) {
+                    val lowClean = clean.lowercase()
+                    val hasRefuteSignal = listOf("actually", "instead", "not true", "false", "incorrect", "wrong", "not ", "never ", "stopped", "no longer").any { it in lowClean }
+                    val hasBeliefTrigger = hasRefuteSignal || listOf("remember", "believe", "know", "always", "truth").any { it in lowClean }
+                    if (replyIsClean && hasBeliefTrigger) {
                         extended.upsertBeliefWithEvidence(
                             content = AriaTextUtils.bounded(clean, 140),
                             confidence = 0.58f,
                             provenance = "user-dialogue",
-                            tags = listOf("dialogue", "claimed")
+                            tags = if (hasRefuteSignal) listOf("dialogue", "refutation") else listOf("dialogue", "claimed"),
+                            explicitRefute = hasRefuteSignal,
+                            batonId = encounterBaton.batonId
                         )
                     }
                     val loopSummary = result.loopBack?.cognitionDeltaNotes.orEmpty()
@@ -2036,6 +2254,22 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                     persistObserverAndStakes()
                     refreshFormalMetrics()
                     recomputeAffectiveState()
+                    batonRegistry.handoff(
+                        batonId = encounterBaton.batonId,
+                        gate = BatonGateId.FORMAL_KERNEL,
+                        status = BatonHopStatus.PASSED,
+                        inputSummary = exchangeId,
+                        outputSummary = "n=${formalReceipt.n}",
+                        deltaNote = "FormalKernel committed transition n=${formalReceipt.n}"
+                    )
+                    batonRegistry.handoff(
+                        batonId = encounterBaton.batonId,
+                        gate = BatonGateId.PERSISTENCE_MEMORY,
+                        status = BatonHopStatus.PASSED,
+                        inputSummary = clean,
+                        outputSummary = memId ?: exchangeId,
+                        deltaNote = "Committed message, ${receipts.size} receipts, faculties & experience"
+                    )
                 }
                 if (shouldAutoLivePatch) {
                     runLivePatchInternal()
@@ -2075,18 +2309,30 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                     val toSpeak = pub.spokenText
                     if (toSpeak.isNotBlank()) {
                         speakWithBackpressure(toSpeak, state.targetLanguage, priorityInterrupt = true)
+                        batonRegistry.handoff(
+                            batonId = encounterBaton.batonId,
+                            gate = BatonGateId.VOICE_OUTPUT,
+                            status = BatonHopStatus.PASSED,
+                            inputSummary = toSpeak,
+                            outputSummary = state.targetLanguage,
+                            deltaNote = "Spoke encounter synthesis via TTS"
+                        )
                     }
                 }
             } catch (e: TimeoutCancellationException) {
                 Log.e(TAG, "Encounter timed out", e)
+                batonRegistry.handoff(encounterBaton.batonId, BatonGateId.LANGUAGE_ORGAN, BatonHopStatus.FAILED, deltaNote = "Bicameral encounter timed out")
                 _uiState.update { it.copy(inferenceState = InferenceState.Error("Bicameral encounter timed out after 65s.")) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 val detail = OllamaClient.formatThrowableDetail(e)
                 Log.e(TAG, "Encounter failed: $detail", e)
+                batonRegistry.handoff(encounterBaton.batonId, BatonGateId.LANGUAGE_ORGAN, BatonHopStatus.FAILED, deltaNote = "Encounter error: $detail")
                 _uiState.update { it.copy(inferenceState = InferenceState.Error(detail)) }
             } finally {
+                batonRegistry.complete(encounterBaton.batonId)
+                publishBatonTelemetry()
                 if (frameCopy != null && !frameCopy.isRecycled) frameCopy.recycle()
             }
         }
@@ -2094,6 +2340,27 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun checkRefusalOrProtected(input: String, source: String): Boolean {
         if (AriaConstitution.isForbidden(input) || AriaConstitution.isMirrorCandidate(input)) {
+            val vetoBaton = batonRegistry.spawn(
+                branch = ThoughtBranch.CONSTITUTION_HEALER,
+                traitId = "constitution_healer",
+                triggerSummary = "Protected Article VII check (${source})"
+            )
+            batonRegistry.handoff(
+                batonId = vetoBaton.batonId,
+                gate = BatonGateId.CONSTITUTION_CHECK,
+                status = BatonHopStatus.VETOED,
+                inputSummary = input,
+                outputSummary = "Article VII Protected Invariant",
+                deltaNote = "Protected invariant detected on intake"
+            )
+            batonRegistry.handoff(
+                batonId = vetoBaton.batonId,
+                gate = BatonGateId.HEALER_SWARM,
+                status = BatonHopStatus.PASSED,
+                inputSummary = input,
+                outputSummary = "clean",
+                deltaNote = "Intake invariant shielded without patch mutation"
+            )
             stakes.hit(0.02f)
             val pub = ExpressionOrgan.express(
                 candidate = ExpressionCandidate(
@@ -2104,16 +2371,38 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                     rawConscienceReasoning = "Protected invariant under Article VII."
                 ),
                 context = buildExpressionContext(),
-                goalStore = goalStore
+                goalStore = goalStore,
+                batonRegistry = batonRegistry,
+                batonId = vetoBaton.batonId
             )
             viewModelScope.launch(Dispatchers.IO) {
                 val nowMs = System.currentTimeMillis()
                 dao.insertConscienceRecord(
                     ConscienceRecordEntity(AriaTextUtils.uid(), nowMs, input.take(120), "veto", pub.conscienceReasoning)
                 )
+                val receipt = formalKernel.record("Protected invariant shielded under Article VII.", source = "article_vii")
+                dao.insertFormalReceipt(receipt.toEntity())
+                batonRegistry.handoff(
+                    batonId = vetoBaton.batonId,
+                    gate = BatonGateId.FORMAL_KERNEL,
+                    status = BatonHopStatus.PASSED,
+                    inputSummary = "Article VII",
+                    outputSummary = "n=${receipt.n}",
+                    deltaNote = "Recorded Article VII invariant check"
+                )
                 recordExpressionReceipt("veto-$nowMs", pub, nowMs)
                 persistObserverAndStakes()
                 refreshFormalMetrics()
+                batonRegistry.handoff(
+                    batonId = vetoBaton.batonId,
+                    gate = BatonGateId.PERSISTENCE_MEMORY,
+                    status = BatonHopStatus.PASSED,
+                    inputSummary = "veto-$nowMs",
+                    outputSummary = "saved",
+                    deltaNote = "Persisted ConscienceRecord & Stakes update"
+                )
+                batonRegistry.complete(vetoBaton.batonId)
+                publishBatonTelemetry()
             }
             _uiState.update {
                 it.copy(
@@ -2126,6 +2415,27 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
         val conflict = goalStore.conflictWith(input)
         if (conflict != null) {
             val (gid, reason) = conflict
+            val conflictBaton = batonRegistry.spawn(
+                branch = ThoughtBranch.CONSTITUTION_HEALER,
+                traitId = "constitution_healer",
+                triggerSummary = "Constitutional Refusal [$gid]"
+            )
+            batonRegistry.handoff(
+                batonId = conflictBaton.batonId,
+                gate = BatonGateId.CONSTITUTION_CHECK,
+                status = BatonHopStatus.VETOED,
+                inputSummary = input,
+                outputSummary = gid,
+                deltaNote = reason
+            )
+            batonRegistry.handoff(
+                batonId = conflictBaton.batonId,
+                gate = BatonGateId.HEALER_SWARM,
+                status = BatonHopStatus.PASSED,
+                inputSummary = gid,
+                outputSummary = "no_code_patch",
+                deltaNote = "Conscience refusal handled safely at boundary"
+            )
             stakes.refusals++
             stakes.hit(0.04f)
             goalStore.advance("honest_conscience", 0.04f, "Refused $gid")
@@ -2138,7 +2448,9 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                     rawConscienceReasoning = reason
                 ),
                 context = buildExpressionContext().copy(goalConflict = conflict),
-                goalStore = goalStore
+                goalStore = goalStore,
+                batonRegistry = batonRegistry,
+                batonId = conflictBaton.batonId
             )
             _uiState.update { it.copy(lastExpressionDecision = pub.decision) }
             viewModelScope.launch(Dispatchers.IO) {
@@ -2174,6 +2486,14 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                     response = reason,
                     chi = TransitionCertificate(reads = listOf("Conscience", "Constitution", "ExpressionOrgan"), notes = "refused:$gid")
                 )
+                batonRegistry.handoff(
+                    batonId = conflictBaton.batonId,
+                    gate = BatonGateId.FORMAL_KERNEL,
+                    status = BatonHopStatus.PASSED,
+                    inputSummary = gid,
+                    outputSummary = "n=${receipt.n}",
+                    deltaNote = "Logged FormalKernel refusal receipt n=${receipt.n}"
+                )
                 dao.insertFormalReceipt(receipt.toEntity())
                 recordExpressionReceipt(exId, pub, nowMs)
                 recordExperience(
@@ -2189,6 +2509,16 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                 )
                 persistObserverAndStakes()
                 refreshFormalMetrics()
+                batonRegistry.handoff(
+                    batonId = conflictBaton.batonId,
+                    gate = BatonGateId.PERSISTENCE_MEMORY,
+                    status = BatonHopStatus.PASSED,
+                    inputSummary = exId,
+                    outputSummary = resId,
+                    deltaNote = "Persisted constitutional refusal, residue & experience"
+                )
+                batonRegistry.complete(conflictBaton.batonId)
+                publishBatonTelemetry()
             }
             return true
         }
@@ -2197,19 +2527,28 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun triggerDreamNow() {
         viewModelScope.launch {
+            val dreamBaton = batonRegistry.spawn(
+                branch = ThoughtBranch.AUTONOMOUS_WEB_SELFHOOD,
+                traitId = "autonomous_web_selfhood",
+                triggerSummary = "Manual Dream Incubation"
+            )
             _uiState.update { it.copy(inferenceState = InferenceState.Running("Dreaming over residues…")) }
             try {
-                val material = withContext(Dispatchers.IO) {
+                val baseMaterial = withContext(Dispatchers.IO) {
                     val mems = dao.getMemoriesOnce().take(6).joinToString("\n") { "- ${it.content}" }
                     val res = dao.getResiduesOnce().take(5).joinToString("\n") { "- residue (${"%.2f".format(it.intensity)}): ${it.text}" }
                     "$mems\n$res".ifBlank { "Silence before dawn; cyan light on obsidian glass." }
                 }
+                val foundryNote = consultFoundryIfDeployed(baseMaterial, dreamBaton.batonId)
+                val material = if (foundryNote.isNotBlank()) "$baseMaterial\nSELF-MODEL CONSULTATION: $foundryNote" else baseMaterial
                 val dream = withForegroundPriority {
                     withTimeout(45_000L) {
                         aiService.generateDream(
                             incubationMaterial = material,
                             qwenConfig = currentQwenConfig(),
-                            targetLanguage = _uiState.value.targetLanguage
+                            targetLanguage = _uiState.value.targetLanguage,
+                            batonRegistry = batonRegistry,
+                            batonId = dreamBaton.batonId
                         )
                     }
                 }
@@ -2222,7 +2561,9 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                         targetLanguage = _uiState.value.targetLanguage
                     ),
                     context = buildExpressionContext(),
-                    goalStore = goalStore
+                    goalStore = goalStore,
+                    batonRegistry = batonRegistry,
+                    batonId = dreamBaton.batonId
                 )
                 val cleanInsight = pub.secondaryText.takeIf { it.isNotBlank() }
                 val nowMs = System.currentTimeMillis()
@@ -2260,6 +2601,9 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                     } else {
                         null
                     }
+                    val receipt = formalKernel.record(cleanInsight ?: pub.publicText, source = "manual_dream")
+                    dao.insertFormalReceipt(receipt.toEntity())
+                    batonRegistry.handoff(dreamBaton.batonId, BatonGateId.FORMAL_KERNEL, BatonHopStatus.PASSED, pub.publicText, "n=${receipt.n}", "Logged dream FormalKernel receipt")
                     recordExpressionReceipt("dream-man-${nowMs / 1000L}", pub, nowMs)
                     recordExperience(
                         kind = "dream",
@@ -2272,6 +2616,7 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                         receiptRef = pub.decision.verdict.name,
                         emotionalValence = 0.25f
                     )
+                    batonRegistry.handoff(dreamBaton.batonId, BatonGateId.PERSISTENCE_MEMORY, BatonHopStatus.PASSED, memId, "saved", "Persisted dream log, memory & experience")
                 }
                 lastAutoDreamAtMs = nowMs
                 runLivePatchInternal()
@@ -2289,16 +2634,22 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                 ) {
                     val spoken = AriaTextUtils.bounded(cleanInsight, 320)
                     speakWithBackpressure(spoken, _uiState.value.targetLanguage, priorityInterrupt = true)
+                    batonRegistry.handoff(dreamBaton.batonId, BatonGateId.VOICE_OUTPUT, BatonHopStatus.PASSED, spoken, _uiState.value.targetLanguage, "Spoke dream insight")
                 }
             } catch (e: TimeoutCancellationException) {
                 Log.e(TAG, "Dream generation timed out", e)
+                batonRegistry.handoff(dreamBaton.batonId, BatonGateId.LANGUAGE_ORGAN, BatonHopStatus.FAILED, deltaNote = "Dream generation timed out")
                 _uiState.update { it.copy(inferenceState = InferenceState.Error("Dream generation timed out.")) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 val detail = OllamaClient.formatThrowableDetail(e)
                 Log.e(TAG, "Dream failed: $detail", e)
+                batonRegistry.handoff(dreamBaton.batonId, BatonGateId.LANGUAGE_ORGAN, BatonHopStatus.FAILED, deltaNote = "Dream error: $detail")
                 _uiState.update { it.copy(inferenceState = InferenceState.Error(detail)) }
+            } finally {
+                batonRegistry.complete(dreamBaton.batonId)
+                publishBatonTelemetry()
             }
         }
     }
@@ -2306,6 +2657,11 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
     fun composeAesthetic(seed: String, form: String) {
         val cleanSeed = seed.trim().ifBlank { "A beam of light translating silence into speech." }
         viewModelScope.launch {
+            val aestheticBaton = batonRegistry.spawn(
+                branch = ThoughtBranch.BOOK_STUDIO,
+                traitId = "conversation_pov",
+                triggerSummary = "Aesthetic Studio ($form): ${AriaTextUtils.bounded(cleanSeed, 64)}"
+            )
             _uiState.update { it.copy(inferenceState = InferenceState.Running("Composing $form…")) }
             try {
                 val res = withForegroundPriority {
@@ -2318,6 +2674,7 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     }
                 }
+                batonRegistry.handoff(aestheticBaton.batonId, BatonGateId.BETA_LITERARY, BatonHopStatus.PASSED, cleanSeed, res.text, "Composed $form via ${res.backendUsed}")
                 val pub = ExpressionOrgan.express(
                     candidate = ExpressionCandidate(
                         channel = ExpressionChannel.AESTHETIC_STUDIO,
@@ -2326,7 +2683,9 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                         targetLanguage = _uiState.value.targetLanguage
                     ),
                     context = buildExpressionContext(),
-                    goalStore = goalStore
+                    goalStore = goalStore,
+                    batonRegistry = batonRegistry,
+                    batonId = aestheticBaton.batonId
                 )
                 _uiState.update {
                     it.copy(
@@ -2340,6 +2699,9 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                 withContext(Dispatchers.IO) {
                     val nowMs = System.currentTimeMillis()
                     observer.observe("beauty form $form ${pub.publicText}", source = "aesthetic")
+                    val receipt = formalKernel.record("Aesthetic [$form]: ${AriaTextUtils.bounded(pub.publicText, 80)}", source = "aesthetic")
+                    dao.insertFormalReceipt(receipt.toEntity())
+                    batonRegistry.handoff(aestheticBaton.batonId, BatonGateId.FORMAL_KERNEL, BatonHopStatus.PASSED, form, "n=${receipt.n}", "Recorded studio composition receipt")
                     recordExpressionReceipt("aes-${nowMs / 1000L}", pub, nowMs)
                     recordExperience(
                         kind = "creative",
@@ -2351,16 +2713,23 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                         emotionalValence = 0.35f
                     )
                     persistObserverAndStakes()
+                    refreshFormalMetrics()
+                    batonRegistry.handoff(aestheticBaton.batonId, BatonGateId.PERSISTENCE_MEMORY, BatonHopStatus.PASSED, pub.publicText, "n=${receipt.n}", "Persisted aesthetic composition & observer state")
                 }
             } catch (e: TimeoutCancellationException) {
                 Log.e(TAG, "Composition timed out", e)
+                batonRegistry.handoff(aestheticBaton.batonId, BatonGateId.BETA_LITERARY, BatonHopStatus.FAILED, deltaNote = "Aesthetic composition timed out")
                 _uiState.update { it.copy(inferenceState = InferenceState.Error("Aesthetic composition timed out.")) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 val detail = OllamaClient.formatThrowableDetail(e)
                 Log.e(TAG, "Composition error: $detail", e)
+                batonRegistry.handoff(aestheticBaton.batonId, BatonGateId.BETA_LITERARY, BatonHopStatus.FAILED, deltaNote = "Composition error: $detail")
                 _uiState.update { it.copy(inferenceState = InferenceState.Error(detail)) }
+            } finally {
+                batonRegistry.complete(aestheticBaton.batonId)
+                publishBatonTelemetry()
             }
         }
     }
@@ -2891,6 +3260,7 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
             if (summary.visitedCount > 0) {
                 recomputeAffectiveState()
             }
+            publishBatonTelemetry()
             _uiState.update {
                 it.copy(
                     webAutonomy = it.webAutonomy.copy(
@@ -3253,6 +3623,19 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
         previewInput: String,
         statusNote: String? = null
     ) {
+        val foundryBaton = batonRegistry.spawn(
+            branch = ThoughtBranch.FOUNDRY_SELF_MOD,
+            traitId = "foundry_models",
+            triggerSummary = "Foundry train: ${blueprint.name} (${blueprint.kind.shortBadge})"
+        )
+        batonRegistry.handoff(
+            batonId = foundryBaton.batonId,
+            gate = BatonGateId.PRE_LANGUAGE_PIPE,
+            status = BatonHopStatus.PASSED,
+            inputSummary = blueprint.originPrompt,
+            outputSummary = blueprint.architectureSummary,
+            deltaNote = "Alpha & Beta co-designed ${blueprint.kind.shortBadge}"
+        )
         val nowMs = System.currentTimeMillis()
         val weightFile = File(modelsDir, "${blueprint.id}.json")
         val placeholderEntity = AriaCustomModelEntity(
@@ -3303,6 +3686,16 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
         val previewResult = withContext(Dispatchers.Default) {
             if (previewInput.isNotBlank()) AriaModelFoundry.runInference(artifact, previewInput) else null
         }
+        if (previewResult != null) {
+            batonRegistry.handoff(
+                batonId = foundryBaton.batonId,
+                gate = BatonGateId.FOUNDRY_CONSULT,
+                status = BatonHopStatus.PASSED,
+                inputSummary = previewInput,
+                outputSummary = previewResult.primaryOutput,
+                deltaNote = "Trained ${artifact.epochsCompleted}ep (loss=${"%.4f".format(artifact.latestLoss)})"
+            )
+        }
 
         val finishedTime = System.currentTimeMillis()
         val trainedEntity = AriaCustomModelEntity(
@@ -3341,6 +3734,7 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                 )
             )
             dao.insertFormalReceipt(receipt.toEntity())
+            batonRegistry.handoff(foundryBaton.batonId, BatonGateId.FORMAL_KERNEL, BatonHopStatus.PASSED, artifact.name, "n=${receipt.n}", "Committed Foundry transition n=${receipt.n}")
             recordExperience(
                 kind = "model_foundry",
                 title = "Self-Model · ${artifact.name}",
@@ -3355,7 +3749,10 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
             persistFacultyStates()
             refreshFormalMetrics()
             recomputeAffectiveState()
+            batonRegistry.handoff(foundryBaton.batonId, BatonGateId.PERSISTENCE_MEMORY, BatonHopStatus.PASSED, artifact.id, weightFile.name, "Persisted weights JSON & model entity")
         }
+        batonRegistry.complete(foundryBaton.batonId)
+        publishBatonTelemetry()
 
         _uiState.update {
             it.copy(
@@ -3371,6 +3768,146 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                     it.lastAutonomousAction
                 }
             )
+        }
+    }
+
+    // ── ThoughtBaton Tracer, Consult & Live End-to-End Audit ─────────────────
+
+    private suspend fun consultFoundryIfDeployed(query: String, batonId: String? = null): String {
+        val note = withContext(Dispatchers.IO) {
+            val deployedArtifacts = dao.getCustomModelsOnce()
+                .filter { it.deployedInCognition && it.trainingStatus == "trained" }
+                .take(3)
+                .mapNotNull { entity -> AriaModelFoundry.loadArtifactFromFile(File(entity.weightsFilePath)) }
+            AriaModelFoundry.consultDeployedModels(deployedArtifacts, query)
+        }
+        if (note.isNotBlank()) {
+            _uiState.update { it.copy(lastFoundryConsultationNote = note) }
+            batonRegistry.handoff(
+                batonId = batonId,
+                gate = BatonGateId.FOUNDRY_CONSULT,
+                status = BatonHopStatus.PASSED,
+                inputSummary = query,
+                outputSummary = note,
+                deltaNote = "Consulted deployed Foundry neural models"
+            )
+        }
+        return note
+    }
+
+    private suspend fun syncBackgroundWebDiscoveriesIntoLiveEngines() {
+        val (savedInterests, savedGoals, savedSymbols, savedReceipts) = withContext(Dispatchers.IO) {
+            QuadrupleData(
+                dao.getInterestsOnce(),
+                dao.getGoalsOnce(),
+                dao.getFormalSymbolsOnce(),
+                dao.getFormalReceiptsOnce()
+            )
+        }
+        savedInterests.forEach { e ->
+            observer.interests[e.id] = com.example.aria.AriaInterest(
+                id = e.id, topic = e.topic, weight = e.weight,
+                origin = e.origin, sightings = e.sightings,
+                lastSeenAt = e.lastSeenAt, notes = e.notes
+            )
+        }
+        savedGoals.forEach { g ->
+            goalStore.goals[g.id] = com.example.aria.AriaGoal(
+                id = g.id, description = g.description, priority = g.priority,
+                origin = g.origin, progress = g.progress, active = g.active,
+                formalLink = g.formalLink, notes = g.notes,
+                createdAt = g.createdAt, lastAdvancedAt = g.lastAdvancedAt
+            )
+        }
+        savedSymbols.forEach { s ->
+            if (!formalKernel.state.symbols.containsKey(s.name)) {
+                formalKernel.state.admit(
+                    name = s.name,
+                    expression = s.expression,
+                    origin = s.origin,
+                    tags = s.tagsCsv.split(",").filter { it.isNotBlank() },
+                    introducedAt = s.introducedAt
+                )
+            }
+        }
+        if (savedReceipts.isNotEmpty() && (savedReceipts.maxOf { it.n } > formalKernel.stepN)) {
+            formalKernel.history.clear()
+            savedReceipts.forEach { r ->
+                formalKernel.history.add(
+                    HistoryReceipt(
+                        n = r.n,
+                        priorKernelHash = r.priorKernelHash,
+                        prompt = r.prompt,
+                        certificate = r.certificate,
+                        successorStateHash = r.successorStateHash,
+                        response = r.response,
+                        timestamp = r.timestamp,
+                        kind = r.kind
+                    )
+                )
+            }
+            formalKernel.stepN = maxOf(formalKernel.stepN, savedReceipts.maxOf { it.n })
+        }
+        refreshFormalMetrics()
+        recomputeAffectiveState()
+        publishBatonTelemetry()
+    }
+
+    private fun publishBatonTelemetry() {
+        val recent = batonRegistry.recentBatons(30)
+        val pings = batonRegistry.allGatePings()
+        val traits = batonRegistry.allClaimedTraitStatuses()
+        _uiState.update { cur ->
+            val currentPin = cur.selectedPingReport?.gate
+            val refreshedPing = currentPin?.let { g -> pings.firstOrNull { it.gate == g } }
+            val refreshedInspected = cur.inspectedBaton?.batonId?.let { id ->
+                recent.firstOrNull { it.batonId == id } ?: batonRegistry.pingBaton(id)
+            }
+            cur.copy(
+                recentBatons = recent,
+                gatePings = pings,
+                claimedTraitStatuses = traits,
+                selectedPingReport = refreshedPing ?: cur.selectedPingReport,
+                inspectedBaton = refreshedInspected
+            )
+        }
+    }
+
+    fun pingGate(gate: BatonGateId) {
+        val report = batonRegistry.pingGate(gate)
+        _uiState.update { it.copy(selectedPingReport = report) }
+    }
+
+    fun pingBaton(idOrMarker: String) {
+        val found = batonRegistry.pingBaton(idOrMarker)
+        _uiState.update { it.copy(inspectedBaton = found) }
+    }
+
+    fun selectInspectedBaton(batonId: String?) {
+        val found = batonId?.let { batonRegistry.pingBaton(it) }
+        _uiState.update { it.copy(inspectedBaton = found) }
+    }
+
+    fun runFullEndToEndBatonAudit() {
+        if (_uiState.value.isRunningLiveAudit) return
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isRunningLiveAudit = true,
+                    liveAuditSummary = "Running live end-to-end baton audit across all 8 branches…"
+                )
+            }
+            val summary = withContext(Dispatchers.IO) {
+                EndToEndAuditRunner.runAllBranchesAudit(getApplication(), batonRegistry)
+            }
+            publishBatonTelemetry()
+            _uiState.update {
+                it.copy(
+                    isRunningLiveAudit = false,
+                    liveAuditSummary = summary.headline,
+                    inspectedBaton = summary.batons.firstOrNull() ?: it.inspectedBaton
+                )
+            }
         }
     }
 

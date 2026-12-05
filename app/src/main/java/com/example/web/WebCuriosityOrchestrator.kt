@@ -4,14 +4,29 @@ import android.content.Context
 import com.example.ai.OllamaClient
 import com.example.ai.QwenEndpointConfig
 import com.example.ai.ResolvedEngine
+import com.example.aria.AriaExpressionContext
 import com.example.aria.AriaIdentityCore
+import com.example.aria.AriaModelFoundry
 import com.example.aria.AriaTextUtils
+import com.example.aria.BatonGateId
+import com.example.aria.BatonHopStatus
 import com.example.aria.BeliefRevisionEngine
+import com.example.aria.CreativeObserver
+import com.example.aria.ExpressionCandidate
+import com.example.aria.ExpressionChannel
+import com.example.aria.ExpressionOrgan
+import com.example.aria.FormalKernel
+import com.example.aria.GoalStore
+import com.example.aria.ThoughtBatonRegistry
+import com.example.aria.ThoughtBranch
+import com.example.aria.TransitionCertificate
 import com.example.data.AriaDao
 import com.example.data.AriaPreferences
 import com.example.data.BeliefEntity
 import com.example.data.DreamLogEntity
 import com.example.data.ExperienceRecordEntity
+import com.example.data.FormalReceiptEntity
+import com.example.data.FormalSymbolEntity
 import com.example.data.GoalEntity
 import com.example.data.InterestEntity
 import com.example.data.MemoryTraceEntity
@@ -21,6 +36,7 @@ import com.example.data.WebRevisitReminderEntity
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
+import java.io.File
 import kotlin.math.min
 
 data class WebExploreProgress(
@@ -78,7 +94,12 @@ private data class QueryCandidate(
 class WebCuriosityOrchestrator(
     private val context: Context,
     private val dao: AriaDao,
-    private val prefs: AriaPreferences
+    private val prefs: AriaPreferences,
+    private val formalKernel: FormalKernel? = null,
+    private val observer: CreativeObserver? = null,
+    private val goalStore: GoalStore? = null,
+    private val batonRegistry: ThoughtBatonRegistry? = null,
+    private val onPersistSyncedState: (suspend () -> Unit)? = null
 ) {
 
     companion object {
@@ -222,6 +243,13 @@ class WebCuriosityOrchestrator(
         var yieldedToForeground = false
         val allowedHops = maxHops.coerceIn(1, 3)
 
+        val baton = batonRegistry?.spawn(
+            branch = ThoughtBranch.AUTONOMOUS_WEB_SELFHOOD,
+            traitId = "autonomous_web_selfhood",
+            triggerSummary = "Web curiosity cycle: $currentQuery"
+        )
+        val batonId = baton?.batonId
+
         while (depth <= allowedHops) {
             if (shouldYieldToForeground()) {
                 yieldedToForeground = true
@@ -254,7 +282,28 @@ class WebCuriosityOrchestrator(
                 query = currentQuery,
                 preferredUrl = currentUrlOverride,
                 recentUrls = recentUrls
-            ) ?: break
+            )
+            if (page == null) {
+                if (visited == 0) {
+                    batonRegistry?.handoff(
+                        batonId = batonId,
+                        gate = BatonGateId.WEB_FETCH,
+                        status = BatonHopStatus.FAILED,
+                        inputSummary = currentQuery,
+                        deltaNote = "No reachable public page matched '$currentQuery'"
+                    )
+                }
+                break
+            }
+
+            batonRegistry?.handoff(
+                batonId = batonId,
+                gate = BatonGateId.WEB_FETCH,
+                status = BatonHopStatus.PASSED,
+                inputSummary = currentQuery,
+                outputSummary = "${page.domain}: ${page.title}",
+                deltaNote = "Fetched ${page.title} (${page.domain}, depth=$depth)"
+            )
 
             recentUrls.add(page.url)
             onProgress(
@@ -276,7 +325,8 @@ class WebCuriosityOrchestrator(
                 page = page,
                 seedsCorpus = seedsCorpus,
                 qwenConfig = qwenConfig,
-                shouldYieldToForeground = shouldYieldToForeground
+                shouldYieldToForeground = shouldYieldToForeground,
+                batonId = batonId
             )
 
             val isHighRes = eval.compositeResonance >= HIGH_RESONANCE_THRESHOLD ||
@@ -324,7 +374,7 @@ class WebCuriosityOrchestrator(
                 discoveredAt = System.currentTimeMillis()
             )
             dao.upsertWebDiscovery(discovery)
-            assimilateIntoInnerLife(discovery, eval)
+            assimilateIntoInnerLife(discovery, eval, batonId)
 
             visited++
             lastSaved = discovery
@@ -396,6 +446,7 @@ class WebCuriosityOrchestrator(
                 revisitScheduled = lastSaved?.revisitReminderId != null
             )
         )
+        batonRegistry?.complete(batonId)
         return WebCuriosityCycleSummary(
             visitedCount = visited,
             highResonanceCount = highCount,
@@ -469,23 +520,55 @@ class WebCuriosityOrchestrator(
         page: PublicWebPage,
         seedsCorpus: String,
         qwenConfig: QwenEndpointConfig,
-        shouldYieldToForeground: () -> Boolean = { false }
+        shouldYieldToForeground: () -> Boolean = { false },
+        batonId: String? = null
     ): ResonanceEvaluation {
         val deterministic = scoreDeterministicResonance(query, page, seedsCorpus)
-        if (shouldYieldToForeground()) return deterministic
+        val deployedArtifacts = runCatching {
+            dao.getCustomModelsOnce()
+                .filter { it.deployedInCognition && it.weightsFilePath.isNotBlank() }
+                .mapNotNull { AriaModelFoundry.loadArtifactFromFile(File(it.weightsFilePath)) }
+        }.getOrDefault(emptyList())
+        val foundryCue = if (deployedArtifacts.isNotEmpty()) {
+            AriaModelFoundry.consultDeployedModels(deployedArtifacts, "$query ${page.title}").also { note ->
+                if (note.isNotBlank()) {
+                    batonRegistry?.handoff(
+                        batonId = batonId,
+                        gate = BatonGateId.FOUNDRY_CONSULT,
+                        status = BatonHopStatus.PASSED,
+                        inputSummary = query,
+                        outputSummary = note,
+                        deltaNote = "Consulted ${deployedArtifacts.size} deployed model(s) on web page"
+                    )
+                }
+            }
+        } else {
+            ""
+        }
+
+        if (shouldYieldToForeground()) {
+            batonRegistry?.handoff(batonId, BatonGateId.ALPHA_SAVANT, BatonHopStatus.PASSED, page.title, deterministic.alphaNote, "Deterministic Alpha note (foreground yield)")
+            batonRegistry?.handoff(batonId, BatonGateId.BETA_LITERARY, BatonHopStatus.PASSED, page.title, deterministic.betaImpression, "Deterministic Beta impression (foreground yield)")
+            return deterministic
+        }
 
         val llmAvailable = runCatching {
             val (resolved, _) = OllamaClient.resolveEngine(qwenConfig)
             if (resolved == ResolvedEngine.ONBOARD) qwenConfig.onboardEngine?.state?.value?.ready == true else true
         }.getOrDefault(false)
 
-        if (!llmAvailable || shouldYieldToForeground()) return deterministic
+        if (!llmAvailable || shouldYieldToForeground()) {
+            batonRegistry?.handoff(batonId, BatonGateId.ALPHA_SAVANT, BatonHopStatus.PASSED, page.title, deterministic.alphaNote, "Alpha deterministic resonance (${(deterministic.structuralScore * 100).toInt()}%)")
+            batonRegistry?.handoff(batonId, BatonGateId.BETA_LITERARY, BatonHopStatus.PASSED, page.title, deterministic.betaImpression, "Beta deterministic whimsy (${(deterministic.whimsyScore * 100).toInt()}%)")
+            return deterministic
+        }
 
         val prompt = buildString {
             appendLine(AriaIdentityCore.ALPHA_SYSTEM)
             appendLine(AriaIdentityCore.BETA_SYSTEM)
             appendLine("You are reading a VERIFIED PUBLIC WEB PAGE while your human partner is away.")
             appendLine("Strict truthfulness rule: cite ONLY facts present in the SOURCE EXCERPT below. Separate facts from reflection.")
+            if (foundryCue.isNotBlank()) appendLine("Deployed neural model intuition: $foundryCue")
             appendLine("QUERY: $query")
             appendLine("TITLE: ${page.title}")
             appendLine("URL: ${page.url}")
@@ -517,10 +600,27 @@ class WebCuriosityOrchestrator(
                     )
                 }
             }
-        }.getOrNull() ?: return deterministic
+        }.getOrNull()
 
-        val json = OllamaClient.parseJsonSafe(OllamaClient.stripThinkingTags(raw)) ?: return deterministic
-        return parseLlmEvaluation(json, page, deterministic)
+        val json = raw?.let { OllamaClient.parseJsonSafe(OllamaClient.stripThinkingTags(it)) }
+        val finalEval = if (json != null) parseLlmEvaluation(json, page, deterministic) else deterministic
+        batonRegistry?.handoff(
+            batonId = batonId,
+            gate = BatonGateId.ALPHA_SAVANT,
+            status = BatonHopStatus.PASSED,
+            inputSummary = page.title,
+            outputSummary = finalEval.alphaNote,
+            deltaNote = "Alpha web reading resonance (${(finalEval.structuralScore * 100).toInt()}%)"
+        )
+        batonRegistry?.handoff(
+            batonId = batonId,
+            gate = BatonGateId.BETA_LITERARY,
+            status = BatonHopStatus.PASSED,
+            inputSummary = page.title,
+            outputSummary = finalEval.betaImpression,
+            deltaNote = "Beta web literary wonder (${(finalEval.whimsyScore * 100).toInt()}%)"
+        )
+        return finalEval
     }
 
     private fun parseLlmEvaluation(
@@ -607,12 +707,77 @@ class WebCuriosityOrchestrator(
         return newId
     }
 
-    private suspend fun assimilateIntoInnerLife(
+    internal suspend fun assimilateIntoInnerLife(
         discovery: WebDiscoveryEntity,
-        eval: ResonanceEvaluation
+        eval: ResonanceEvaluation,
+        batonId: String? = null
     ) {
         val now = System.currentTimeMillis()
-        if (discovery.persistenceTier == TIER_EPHEMERAL) return
+        val exprCtx = AriaExpressionContext(
+            formalPressure = formalKernel?.pressure() ?: 0.25f,
+            awarenessNotes = discovery.alphaNote,
+            activeGoalsSummary = goalStore?.goals?.values?.filter { it.active }?.map { it.description }.orEmpty()
+        )
+        val filteredArbiterNote = ExpressionOrgan.express(
+            candidate = ExpressionCandidate(
+                channel = ExpressionChannel.SHARED_HUB,
+                userInput = discovery.queryUsed,
+                cognitiveDraft = "Resonant web discovery saved (${discovery.persistenceTier}): ${AriaTextUtils.bounded(discovery.alphaNote, 130)}",
+                alphaVoice = discovery.alphaNote,
+                betaVoice = discovery.betaImpression
+            ),
+            context = exprCtx,
+            goalStore = goalStore,
+            batonRegistry = batonRegistry,
+            batonId = batonId
+        ).publicText
+
+        if (discovery.persistenceTier == TIER_EPHEMERAL) {
+            batonRegistry?.handoff(
+                batonId = batonId,
+                gate = BatonGateId.BELIEF_REVISION,
+                status = BatonHopStatus.PASSED,
+                inputSummary = discovery.title,
+                deltaNote = "Ephemeral web page evaluated; held without polluting durable beliefs"
+            )
+            observer?.observe("${discovery.title} ${discovery.alphaNote}", source = "web_ephemeral")
+            goalStore?.advance("observe", 0.02f, "Skimmed ${discovery.domain}")
+            batonRegistry?.handoff(
+                batonId = batonId,
+                gate = BatonGateId.WEB_ASSIMILATE,
+                status = BatonHopStatus.PASSED,
+                inputSummary = discovery.title,
+                deltaNote = "Synced ephemeral observation cue into live CreativeObserver"
+            )
+            formalKernel?.transition(
+                prompt = "WEB_OBSERVE ${discovery.domain}",
+                response = AriaTextUtils.bounded(discovery.title, 120),
+                chi = TransitionCertificate(reads = listOf("ARIA"), notes = "web_ephemeral_observe"),
+                kind = "observe"
+            )?.let { rec ->
+                dao.insertFormalReceipt(
+                    FormalReceiptEntity(
+                        n = rec.n,
+                        priorKernelHash = rec.priorKernelHash,
+                        prompt = rec.prompt,
+                        certificate = rec.certificate,
+                        successorStateHash = rec.successorStateHash,
+                        response = rec.response,
+                        timestamp = rec.timestamp,
+                        kind = rec.kind
+                    )
+                )
+            }
+            batonRegistry?.handoff(
+                batonId = batonId,
+                gate = BatonGateId.FORMAL_KERNEL,
+                status = BatonHopStatus.PASSED,
+                inputSummary = discovery.domain,
+                deltaNote = "Anchored formal observe receipt (${formalKernel?.stepN ?: 0})"
+            )
+            onPersistSyncedState?.invoke()
+            return
+        }
 
         // Medium & High: persist into memory traces & interests
         val memId = "mem-${AriaTextUtils.uid()}"
@@ -665,18 +830,33 @@ class WebCuriosityOrchestrator(
         }
 
         var linkedGoalId: String? = null
-        if (discovery.persistenceTier == TIER_DEEP_BELIEF) {
-            val outcome = BeliefRevisionEngine.incorporateEvidence(
-                existingBeliefs = dao.getBeliefsOnce(),
-                content = eval.beliefCandidate.ifBlank { "${discovery.title}: ${discovery.alphaNote}" },
-                provenance = "web:${discovery.url}",
-                confidenceHint = (0.62f + discovery.relevanceScore * 0.28f).coerceIn(0.55f, 0.92f),
-                tags = listOf("web", "grounded", discovery.domain),
-                nowMs = now
-            )
-            dao.upsertBelief(outcome.primaryBelief)
-            outcome.secondarySupersedingBelief?.let { dao.upsertBelief(it) }
+        val evidenceText = eval.beliefCandidate.ifBlank { "${discovery.title}: ${discovery.alphaNote}" }
+        val beliefOutcome = BeliefRevisionEngine.incorporateEvidence(
+            existingBeliefs = dao.getBeliefsOnce(),
+            content = evidenceText,
+            provenance = "web:${discovery.url}",
+            confidenceHint = if (discovery.persistenceTier == TIER_DEEP_BELIEF) {
+                (0.62f + discovery.relevanceScore * 0.28f).coerceIn(0.55f, 0.92f)
+            } else {
+                (0.45f + discovery.relevanceScore * 0.20f).coerceIn(0.42f, 0.72f)
+            },
+            tags = listOf("web", "grounded", discovery.domain),
+            nowMs = now
+        )
+        if (discovery.persistenceTier == TIER_DEEP_BELIEF || beliefOutcome.relation != com.example.aria.BeliefEvidenceRelation.UNRELATED) {
+            dao.upsertBelief(beliefOutcome.primaryBelief)
+            beliefOutcome.secondarySupersedingBelief?.let { dao.upsertBelief(it) }
+        }
+        batonRegistry?.handoff(
+            batonId = batonId,
+            gate = BatonGateId.BELIEF_REVISION,
+            status = BatonHopStatus.PASSED,
+            inputSummary = evidenceText,
+            outputSummary = beliefOutcome.summary,
+            deltaNote = "Web evidence relation=${beliefOutcome.relation.name}: ${beliefOutcome.summary}"
+        )
 
+        if (discovery.persistenceTier == TIER_DEEP_BELIEF) {
             dao.insertSharedThreadEntry(
                 SharedThreadEntryEntity(
                     id = "sth-${AriaTextUtils.uid()}",
@@ -687,7 +867,7 @@ class WebCuriosityOrchestrator(
                     betaSummary = discovery.betaImpression,
                     alphaCross = "Source verified at ${discovery.domain}; queued revisit if unresolved.",
                     betaCross = "Held in memory with ${(discovery.whimsyScore * 100).toInt()}% wonder.",
-                    arbiterSummary = "Resonant web discovery saved (${discovery.persistenceTier}).",
+                    arbiterSummary = AriaTextUtils.bounded(filteredArbiterNote, 200),
                     empathyLens = "curious / unhurried / grounded",
                     harmonyScore = discovery.resonanceScore,
                     source = "web_curiosity"
@@ -695,12 +875,28 @@ class WebCuriosityOrchestrator(
             )
 
             if (discovery.whimsyScore >= 0.65f && eval.dreamSeed.isNotBlank()) {
+                val filteredDream = ExpressionOrgan.express(
+                    candidate = ExpressionCandidate(
+                        channel = ExpressionChannel.DREAM_INSIGHT,
+                        userInput = discovery.title,
+                        cognitiveDraft = eval.dreamSeed,
+                        alphaVoice = discovery.alphaNote,
+                        betaVoice = discovery.betaImpression,
+                        secondaryText = "Inspired by reading '${discovery.title}' (${discovery.domain})."
+                    ),
+                    context = exprCtx,
+                    goalStore = goalStore,
+                    batonRegistry = batonRegistry,
+                    batonId = batonId
+                )
                 dao.insertDreamLog(
                     DreamLogEntity(
                         id = "drm-${AriaTextUtils.uid()}",
                         timestamp = now,
-                        dreamText = eval.dreamSeed,
-                        insight = "Inspired by reading '${discovery.title}' (${discovery.domain})."
+                        dreamText = filteredDream.publicText,
+                        insight = filteredDream.secondaryText.ifBlank {
+                            "Inspired by reading '${discovery.title}' (${discovery.domain})."
+                        }
                     )
                 )
             }
@@ -713,11 +909,12 @@ class WebCuriosityOrchestrator(
                 if (!alreadyTracked && existingGoals.size < 14) {
                     val goalId = "goal-${AriaTextUtils.uid()}"
                     linkedGoalId = goalId
+                    val desc = "Explore further: ${AriaTextUtils.bounded(discovery.title, 72)}"
                     dao.upsertGoals(
                         listOf(
                             GoalEntity(
                                 id = goalId,
-                                description = "Explore further: ${AriaTextUtils.bounded(discovery.title, 72)}",
+                                description = desc,
                                 priority = discovery.resonanceScore.coerceIn(0.6f, 0.92f),
                                 origin = "web_resonance",
                                 progress = 0.15f,
@@ -729,9 +926,83 @@ class WebCuriosityOrchestrator(
                             )
                         )
                     )
+                    goalStore?.addOrAdvanceEmergentGoal(
+                        id = goalId,
+                        description = desc,
+                        priority = discovery.resonanceScore.coerceIn(0.6f, 0.92f),
+                        delta = 0.15f,
+                        note = eval.revisitReason
+                    )
                 }
             }
         }
+
+        // Sync directly into live CreativeObserver, GoalStore, and FormalKernel
+        val obsReport = observer?.observe(
+            "${discovery.title} ${discovery.alphaNote} ${discovery.betaImpression}",
+            source = "web:${discovery.domain}"
+        )
+        goalStore?.advance("observe", 0.04f, "Web discovery: ${AriaTextUtils.bounded(discovery.title, 60)}")
+        batonRegistry?.handoff(
+            batonId = batonId,
+            gate = BatonGateId.WEB_ASSIMILATE,
+            status = BatonHopStatus.PASSED,
+            inputSummary = discovery.title,
+            outputSummary = "tier=${discovery.persistenceTier}, interests=${obsReport?.touchedInterests?.size ?: 0}",
+            deltaNote = "Synced web discovery into CreativeObserver, GoalStore & Room memories"
+        )
+
+        val conceptToken = AriaTextUtils.tokens(discovery.title).firstOrNull { it.length >= 4 } ?: discovery.domain
+        val symName = formalKernel?.assimilateEncounterConcept(conceptToken, anchor = "ARIA")
+        val receipt = formalKernel?.transition(
+            prompt = "WEB_ASSIMILATE ${discovery.domain} (${discovery.persistenceTier})",
+            response = symName ?: AriaTextUtils.bounded(discovery.title, 120),
+            chi = TransitionCertificate(
+                reads = listOf("ARIA"),
+                writes = listOfNotNull(symName),
+                notes = "web_${discovery.persistenceTier.lowercase()}"
+            ),
+            kind = if (symName != null) "assimilate" else "observe"
+        )
+        if (receipt != null) {
+            dao.insertFormalReceipt(
+                FormalReceiptEntity(
+                    n = receipt.n,
+                    priorKernelHash = receipt.priorKernelHash,
+                    prompt = receipt.prompt,
+                    certificate = receipt.certificate,
+                    successorStateHash = receipt.successorStateHash,
+                    response = receipt.response,
+                    timestamp = receipt.timestamp,
+                    kind = receipt.kind
+                )
+            )
+            if (symName != null) {
+                formalKernel.state.symbols[symName]?.let { sym ->
+                    dao.upsertFormalSymbols(
+                        listOf(
+                            FormalSymbolEntity(
+                                name = sym.name,
+                                defined = sym.defined,
+                                expression = sym.expression,
+                                origin = sym.origin,
+                                tagsCsv = sym.tags.joinToString(","),
+                                introducedAt = sym.introducedAt
+                            )
+                        )
+                    )
+                }
+            }
+        }
+        batonRegistry?.handoff(
+            batonId = batonId,
+            gate = BatonGateId.FORMAL_KERNEL,
+            status = BatonHopStatus.PASSED,
+            inputSummary = conceptToken,
+            outputSummary = symName ?: "receipt#${receipt?.n ?: 0}",
+            deltaNote = if (symName != null) "Assimilated concept '$symName' into FormalKernel" else "Recorded formal web observation"
+        )
+        onPersistSyncedState?.invoke()
 
         dao.insertExperienceRecord(
             ExperienceRecordEntity(

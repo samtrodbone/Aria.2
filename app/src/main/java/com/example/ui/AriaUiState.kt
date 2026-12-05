@@ -10,13 +10,17 @@ import com.example.ai.RecognizedObjectItem
 import com.example.ai.StochasticSwarmResult
 import com.example.aria.AffectiveState
 import com.example.aria.AriaModelKind
+import com.example.aria.BatonGateId
 import com.example.aria.BetaEmpathyLensSnapshot
+import com.example.aria.ClaimedTraitStatus
 import com.example.aria.CorpusEntry
 import com.example.aria.ExpressionDecision
 import com.example.aria.FacultyCortexSettings
 import com.example.aria.FacultyStateSnapshot
+import com.example.aria.GatePingReport
 import com.example.aria.HarnessRunReport
 import com.example.aria.LazarusSynthesisSnapshot
+import com.example.aria.ThoughtBaton
 import com.example.aria.LivePatchCycleReport
 import com.example.aria.LoopBackEvaluation
 import com.example.aria.MigrationReadiness
@@ -264,5 +268,14 @@ data class AriaUiState(
     // APK Install & Signature Blocker Diagnostics Overlay
     val isInstallDiagnosticsOpen: Boolean = false,
     val isRunningInstallDiagnostics: Boolean = false,
-    val installDiagnosticsReport: InstallDiagnosticsReport? = null
+    val installDiagnosticsReport: InstallDiagnosticsReport? = null,
+
+    // Live Thought Baton & Junction Tracer Deck
+    val recentBatons: List<ThoughtBaton> = emptyList(),
+    val gatePings: List<GatePingReport> = emptyList(),
+    val claimedTraitStatuses: List<ClaimedTraitStatus> = emptyList(),
+    val selectedPingReport: GatePingReport? = null,
+    val inspectedBaton: ThoughtBaton? = null,
+    val isRunningLiveAudit: Boolean = false,
+    val liveAuditSummary: String? = null
 )

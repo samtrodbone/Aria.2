@@ -663,7 +663,11 @@ fun AriaRootApp(
                             onTogglePrompts = { viewModel.extended.toggleLivePromptsView() },
                             onConscienceCheck = { act -> viewModel.extended.evaluateConscienceStandalone(act) },
                             onRunHarness = { viewModel.runTestHarness() },
-                            onOpenInstallDiagnostics = { viewModel.openInstallDiagnostics() }
+                            onOpenInstallDiagnostics = { viewModel.openInstallDiagnostics() },
+                            onRunLiveAudit = { viewModel.runFullEndToEndBatonAudit() },
+                            onPingGate = { gate -> viewModel.pingGate(gate) },
+                            onPingBaton = { code -> viewModel.pingBaton(code) },
+                            onInspectBaton = { id -> viewModel.selectInspectedBaton(id) }
                         )
                     }
                 }
