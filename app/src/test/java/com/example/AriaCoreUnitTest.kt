@@ -2041,7 +2041,165 @@ class AriaCoreUnitTest {
         assertEquals(com.example.diag.DiagnosticSeverity.BLOCKER, standbyCheck.severity)
         assertTrue(standbyCheck.remediation.contains("aria.includeX86_64=true"))
     }
+
+    @Test
+    fun lazarusCorpusCallosumAndLegacyMigrationSupportShadowLogDreamsGenomeAndCanvas() {
+        val memories = listOf(
+            com.example.data.MemoryTraceEntity(
+                id = "m1",
+                content = "Hello world from garland_tx dawn sky",
+                modality = "text",
+                importance = 0.7f,
+                emotionalValence = 0.4f,
+                tagsCsv = "lazarus",
+                provenance = "aria-core",
+                createdAt = 2_000L,
+                lastAccessedAt = 2_000L
+            ),
+            com.example.data.MemoryTraceEntity(
+                id = "m2",
+                content = "Unrelated compiler checksum trace",
+                modality = "text",
+                importance = 0.5f,
+                emotionalValence = 0f,
+                tagsCsv = "system",
+                provenance = "aria-core",
+                createdAt = 1_000L,
+                lastAccessedAt = 1_000L
+            )
+        )
+
+        val synthesis = com.example.aria.LazarusCorpusCallosum.processThought(
+            inputText = "Hello garland_tx, who am I?",
+            memories = memories,
+            epochTurn = 11,
+            affectiveState = com.example.aria.AffectiveState(dominantMood = "Luminous Wonder"),
+            nowMs = 3_000L
+        )
+        assertEquals(12, synthesis.epochTurn)
+        assertEquals("curious", synthesis.canvasMood)
+        assertEquals(36, synthesis.brushStrokes)
+        assertTrue(synthesis.colorAura.matches(Regex("#[0-9a-f]{6}")))
+        assertEquals(1, synthesis.recalledThreads.size)
+        assertTrue(synthesis.wovenNarrative.contains("In the 1st hour, ARIA dreamt of"))
+        assertEquals(3, synthesis.haiku.lines().size)
+    }
+
+    @Test
+    fun beliefRevisionAndEmpiricalSelfModificationVerifyEndToEnd() {
+        val initialBelief = com.example.data.BeliefEntity(
+            id = "b_test_1",
+            content = "Local inference latency stays fast when context stays concise",
+            confidence = 0.62f,
+            provenance = "observation:session-1",
+            revision = 0,
+            tagsCsv = "local,latency",
+            status = "active",
+            createdAt = 1_000L,
+            lastRevisedAt = 1_000L
+        )
+
+        // 1. Corroborating evidence raises confidence and increments revision in place
+        val corroborated = com.example.aria.BeliefRevisionEngine.incorporateEvidence(
+            existingBeliefs = listOf(initialBelief),
+            content = "Local inference latency remains fast while context stays concise",
+            provenance = "benchmark:session-2",
+            confidenceHint = 0.85f,
+            nowMs = 2_000L
+        )
+        assertEquals(com.example.aria.BeliefEvidenceRelation.CORROBORATES, corroborated.relation)
+        assertEquals("b_test_1", corroborated.primaryBelief.id)
+        assertEquals(1, corroborated.primaryBelief.revision)
+        assertEquals("revised", corroborated.primaryBelief.status)
+        assertTrue(corroborated.primaryBelief.confidence > initialBelief.confidence)
+
+        // 2. Contradicting evidence reduces confidence, revises the prior belief, and admits superseding claim
+        val contradicted = com.example.aria.BeliefRevisionEngine.incorporateEvidence(
+            existingBeliefs = listOf(corroborated.primaryBelief),
+            content = "Local inference latency does not stay fast when context stays concise",
+            provenance = "benchmark:session-3",
+            confidenceHint = 0.82f,
+            nowMs = 3_000L
+        )
+        assertEquals(com.example.aria.BeliefEvidenceRelation.CONTRADICTS, contradicted.relation)
+        assertEquals("b_test_1", contradicted.primaryBelief.id)
+        assertEquals(2, contradicted.primaryBelief.revision)
+        assertTrue(contradicted.primaryBelief.confidence < corroborated.primaryBelief.confidence)
+        assertNotNull(contradicted.secondarySupersedingBelief)
+        assertEquals("active", contradicted.secondarySupersedingBelief?.status)
+
+        // 3. Explicit ID-level refutation drops confidence and records revised/refuted status
+        val manualRefute = com.example.aria.BeliefRevisionEngine.reviseById(
+            target = corroborated.primaryBelief,
+            supports = false,
+            evidenceSummary = "measured thermal throttling",
+            nowMs = 4_000L
+        )
+        assertEquals(2, manualRefute.primaryBelief.revision)
+        assertTrue(manualRefute.primaryBelief.confidence < corroborated.primaryBelief.confidence)
+        assertTrue(manualRefute.primaryBelief.provenance.contains("refuted:"))
+
+        // 4. EmpiricalSelfModEngine accepts healthy improvement and blocks protected keys
+        val formal = com.example.aria.FormalKernel()
+        val goals = com.example.aria.GoalStore()
+        val observer = com.example.aria.CreativeObserver()
+        val stakes = com.example.aria.Stakes()
+        val currentCfg = com.example.aria.RuntimeConfigSnapshot(maxStm = 12, healerAnomalyThreshold = 0.20f)
+        val betterCfg = currentCfg.copy(maxStm = 32, healerAnomalyThreshold = 0.48f)
+
+        val passVerdict = com.example.aria.EmpiricalSelfModEngine.verifyCandidateConfigModification(
+            currentConfig = currentCfg,
+            candidateConfig = betterCfg,
+            key = "max_stm",
+            formal = formal,
+            goals = goals,
+            observer = observer,
+            stakes = stakes,
+            memoryCount = 60,
+            residueCount = 16,
+            strictEmpiricalImprovement = true
+        )
+        assertTrue(passVerdict.approved)
+        assertTrue(passVerdict.postScore.harnessAllGreen)
+        assertTrue(passVerdict.deltaFit > 0f)
+        assertTrue(passVerdict.summary.contains("Empirical PASS"))
+
+        val protectedVerdict = com.example.aria.EmpiricalSelfModEngine.verifyCandidateConfigModification(
+            currentConfig = currentCfg,
+            candidateConfig = betterCfg,
+            key = "constitution",
+            formal = formal,
+            goals = goals,
+            observer = observer,
+            stakes = stakes,
+            memoryCount = 60,
+            residueCount = 16,
+            strictEmpiricalImprovement = true
+        )
+        assertFalse(protectedVerdict.approved)
+        assertTrue(protectedVerdict.summary.contains("protected key"))
+
+        // 5. Transparent architecture report exposes live config, beliefs, and audit history
+        val report = com.example.aria.EmpiricalSelfModEngine.buildTransparentArchitectureReport(
+            runtimeConfig = betterCfg,
+            formalKernel = formal,
+            goalStore = goals,
+            observer = observer,
+            stakes = stakes,
+            beliefs = listOf(contradicted.primaryBelief, contradicted.secondarySupersedingBelief!!),
+            customModels = emptyList(),
+            configProposals = emptyList(),
+            selfWriteProposals = emptyList(),
+            sharedReceiptsCount = 2,
+            conscienceCount = 1
+        )
+        assertTrue(report.contains("ARIA TRANSPARENT ARCHITECTURE & CHANGE LEDGER"))
+        assertTrue(report.contains("max_stm = 32"))
+        assertTrue(report.contains("evidence-revised="))
+        assertTrue(report.contains("APK bytecode is immutable on Android"))
+    }
 }
+
 
 
 

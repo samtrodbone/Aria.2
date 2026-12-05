@@ -635,7 +635,8 @@ fun AriaRootApp(
                             onRollbackConfig = { prop -> viewModel.extended.rollbackConfigProposal(prop) },
                             onRollbackSelfWrite = { sw -> viewModel.extended.rollbackSelfWriteProposal(sw) },
                             onRecoverOnboardCpuSafe = { viewModel.recoverOnboardCpuSafe() },
-                            onOpenModelFoundry = { viewModel.openModelFoundry() }
+                            onOpenModelFoundry = { viewModel.openModelFoundry() },
+                            onInspectArchitecture = { viewModel.extended.inspectArchitectureTransparencyNow() }
                         )
                     }
                     composable(ROUTE_MEMORY) {
@@ -648,7 +649,8 @@ fun AriaRootApp(
                             onRunCraftLoop = { viewModel.extended.runCraftLoop(it) },
                             onAddProject = { t, d, n -> viewModel.extended.addProject(t, d, n) },
                             onTouchProject = { id, step -> viewModel.extended.touchProject(id, step) },
-                            onAssertBelief = { content, conf -> viewModel.extended.assertManualBelief(content, conf) }
+                            onAssertBelief = { content, conf -> viewModel.extended.assertManualBelief(content, conf) },
+                            onReviseBelief = { belief, supports -> viewModel.extended.reviseBeliefWithEvidence(belief, supports) }
                         )
                     }
                     composable(ROUTE_KERNEL) {

@@ -209,7 +209,15 @@ object LegacyStateMigration {
         }
         return runCatching {
             val out = mutableListOf<ParsedStateSnapshot>()
+            val ndjsonLines = clean.lineSequence()
+                .map { it.trim() }
+                .filter { it.startsWith("{") && it.endsWith("}") }
+                .toList()
             when {
+                ndjsonLines.size >= 2 -> {
+                    val mergedNdjson = buildLazarusNdjsonObject(ndjsonLines)
+                    out.addAll(extractSnapshotsFromObject(mergedNdjson, sourceLabel, fallbackNowMs))
+                }
                 clean.startsWith("[") -> {
                     val arr = JSONArray(clean)
                     for (i in 0 until arr.length()) {
@@ -224,7 +232,7 @@ object LegacyStateMigration {
                     out.addAll(extractSnapshotsFromObject(stateObj, sourceLabel, fallbackNowMs))
                 }
                 else -> {
-                    throw IllegalArgumentException("$sourceLabel is not valid JSON (expected '{' or '[').")
+                    throw IllegalArgumentException("$sourceLabel is not valid JSON (expected '{', '[', or JSON lines).")
                 }
             }
             if (out.isEmpty()) {
@@ -452,6 +460,9 @@ object LegacyStateMigration {
             ?: firstNonBlankString(root, listOf("version", "schema", "schema_version", "bcde_version"))
             ?: when {
                 root.has("journal") && !root.has("memories") -> "Lazarus"
+                root.has("shadow_entries") || root.has("lazarus_dreams") -> "Lazarus-Log"
+                root.has("turn") && root.length() <= 4 -> "Lazarus-Genome"
+                (root.has("current_mood") || root.has("dominant_element")) && root.has("brush_strokes") -> "Lazarus-Canvas"
                 root.has("formal_state") || root.has("formal_kernel") -> "BCDE-Legacy"
                 else -> sourceLabel.substringAfterLast('/').substringBeforeLast('.').ifBlank { "Legacy" }
             }
@@ -461,6 +472,7 @@ object LegacyStateMigration {
         val nestedFormalState = formalObj?.let { firstObject(it, listOf("state", "S", "formal_state")) }
 
         val stakesObj = root.optJSONObject("stakes")
+        val genomeTurn = optIntNullable(root, listOf("turn", "epoch"))
         val stakes = LegacyStakesPatch(
             integrity = optFloatNullable(stakesObj ?: root, listOf("integrity", "stakes_integrity"))?.coerceIn(0.05f, 1f),
             trust = optFloatNullable(stakesObj ?: root, listOf("trust", "stakes_trust"))?.coerceIn(0.05f, 1f),
@@ -468,6 +480,7 @@ object LegacyStateMigration {
             recoveries = optIntNullable(stakesObj ?: root, listOf("recoveries", "recovery_count")),
             formalStepN = optIntNullable(formalObj ?: root, listOf("formalStepN", "stepN", "step_n", "n"))
                 ?: optIntNullable(root, listOf("formalStepN", "stepN", "step_n"))
+                ?: genomeTurn
         )
 
         val memories = parseMemories(root, provenanceTag, createdAt)
@@ -556,7 +569,61 @@ object LegacyStateMigration {
             absorbArray(root.optJSONArray(k), mod, provenance)
         }
         absorbArray(root.optJSONArray("journal"), "lazarus", "lazarus-import")
+        absorbArray(root.optJSONArray("shadow_entries"), "lazarus", "lazarus-shadow-log")
+        if (rawGenomeOrCanvasSummary(root) != null) {
+            out.add(
+                LegacyMemoryRecord(
+                    content = rawGenomeOrCanvasSummary(root)!!,
+                    modality = "lazarus",
+                    importance = 0.62f,
+                    emotionalValence = 0.25f,
+                    tags = listOf("migrated", "lazarus"),
+                    provenance = provenance,
+                    createdAt = fallbackTs
+                )
+            )
+        }
         return out
+    }
+
+    private fun rawGenomeOrCanvasSummary(root: JSONObject): String? {
+        if (root.has("turn") && root.length() <= 4) {
+            return "Lazarus Genome epoch restored at Turn ${root.optInt("turn", 0)}."
+        }
+        if ((root.has("current_mood") || root.has("dominant_element")) && root.has("brush_strokes")) {
+            val epoch = root.optInt("epoch", 0)
+            val mood = root.optString("current_mood", "awakening")
+            val elem = root.optString("dominant_element", "light")
+            val strokes = root.optInt("brush_strokes", 0)
+            return "Lazarus Canvas restored: epoch $epoch · mood '$mood' · element '$elem' · $strokes brush strokes."
+        }
+        return null
+    }
+
+    private fun buildLazarusNdjsonObject(lines: List<String>): JSONObject {
+        val shadowArr = JSONArray()
+        val dreamArr = JSONArray()
+        for (line in lines) {
+            val obj = runCatching { JSONObject(line) }.getOrNull() ?: continue
+            when {
+                obj.has("color_aura") || obj.has("elemental_resonance") -> dreamArr.put(obj)
+                obj.has("input") -> {
+                    val norm = JSONObject().apply {
+                        put("content", obj.optString("input"))
+                        if (obj.has("ts")) put("timestamp", obj.opt("ts"))
+                        put("modality", "lazarus")
+                        put("provenance", "lazarus-shadow-log")
+                    }
+                    shadowArr.put(norm)
+                }
+                else -> shadowArr.put(obj)
+            }
+        }
+        return JSONObject().apply {
+            put("version", "Lazarus-Log")
+            if (shadowArr.length() > 0) put("shadow_entries", shadowArr)
+            if (dreamArr.length() > 0) put("lazarus_dreams", dreamArr)
+        }
     }
 
     private fun parseResidues(root: JSONObject, provenance: String, fallbackTs: Long): List<LegacyResidueRecord> {
@@ -930,16 +997,31 @@ object LegacyStateMigration {
 
     private fun parseDreams(root: JSONObject, fallbackTs: Long): List<LegacyDreamRecord> {
         val out = mutableListOf<LegacyDreamRecord>()
-        for (k in listOf("dreams", "dream_log", "dreamLog", "dream_logs", "dreamLogs")) {
+        for (k in listOf("dreams", "dream_log", "dreamLog", "dream_logs", "dreamLogs", "lazarus_dreams")) {
             val arr = root.optJSONArray(k) ?: continue
             for (i in 0 until arr.length()) {
                 when (val item = arr.opt(i)) {
                     is String -> if (item.isNotBlank()) out.add(LegacyDreamRecord(item.trim(), null, fallbackTs))
                     is JSONObject -> {
-                        val txt = firstNonBlankString(item, listOf("dreamText", "dream_text", "dream", "text", "content")) ?: continue
-                        val insight = firstNonBlankString(item, listOf("insight", "meaning", "reflection"))
-                        val ts = parseTimestamp(item, listOf("timestamp", "createdAt", "created_at"), fallbackTs)
-                        out.add(LegacyDreamRecord(txt, insight, ts))
+                        val rawText = firstNonBlankString(item, listOf("dreamText", "dream_text", "dream", "text", "content"))
+                        if (rawText != null) {
+                            val insight = firstNonBlankString(item, listOf("insight", "meaning", "reflection"))
+                            val ts = parseTimestamp(item, listOf("timestamp", "createdAt", "created_at"), fallbackTs)
+                            out.add(LegacyDreamRecord(rawText, insight, ts))
+                        } else if (item.has("source") && (item.has("color_aura") || item.has("elemental_resonance"))) {
+                            val src = item.optString("source", "")
+                            val aura = item.optString("color_aura", "")
+                            val elem = item.optString("elemental_resonance", "light")
+                            val tex = item.optString("texture", "woven")
+                            val ts = parseTimestamp(item, listOf("timestamp", "createdAt", "created_at"), fallbackTs)
+                            out.add(
+                                LegacyDreamRecord(
+                                    dreamText = "Beta perceived '$src' as a $tex manifestation of $elem.",
+                                    insight = if (aura.isNotBlank()) "Aura: $aura · Element: $elem" else null,
+                                    timestamp = ts
+                                )
+                            )
+                        }
                     }
                 }
             }

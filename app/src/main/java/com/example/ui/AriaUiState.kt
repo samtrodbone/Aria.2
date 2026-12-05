@@ -16,6 +16,7 @@ import com.example.aria.ExpressionDecision
 import com.example.aria.FacultyCortexSettings
 import com.example.aria.FacultyStateSnapshot
 import com.example.aria.HarnessRunReport
+import com.example.aria.LazarusSynthesisSnapshot
 import com.example.aria.LivePatchCycleReport
 import com.example.aria.LoopBackEvaluation
 import com.example.aria.MigrationReadiness
@@ -241,6 +242,7 @@ data class AriaUiState(
     val sharedThread: List<SharedThreadEntryEntity> = emptyList(),
     val betaEmpathyLens: BetaEmpathyLensSnapshot = BetaEmpathyLensSnapshot(),
     val affectiveState: AffectiveState = AffectiveState(),
+    val lazarusSynthesis: LazarusSynthesisSnapshot = LazarusSynthesisSnapshot(),
     val lastAutonomousAction: String? = null,
 
     // Autonomous Web Explorer & Idle Desk Salon

@@ -71,6 +71,7 @@ fun MemoryScreen(
     onAddProject: (String, String, String) -> Unit,
     onTouchProject: (String, String) -> Unit,
     onAssertBelief: (String, Float) -> Unit,
+    onReviseBelief: (com.example.data.BeliefEntity, Boolean) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     var traitTarget by remember { mutableStateOf<TraitStateEntity?>(null) }
@@ -476,20 +477,35 @@ fun MemoryScreen(
                     }
                 }
             }
-            items(uiState.beliefs.take(10), key = { it.id }) { belief ->
+            items(uiState.beliefs.take(12), key = { it.id }) { belief ->
+                val badgeColor = when (belief.status) {
+                    "refuted" -> ConscienceCoral
+                    "revised" -> BetaAmber
+                    else -> ArbiterEmerald
+                }
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, GlassBorder),
-                    modifier = Modifier.fillMaxWidth()
+                    border = BorderStroke(1.dp, if (belief.revision > 0) badgeColor.copy(alpha = 0.45f) else GlassBorder),
+                    modifier = Modifier.fillMaxWidth().testTag("belief_card_${belief.id}")
                 ) {
-                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         Text(
-                            text = "${belief.provenance} · conf=${(belief.confidence * 100).toInt()}% · ${belief.status}",
+                            text = "${belief.provenance} · conf=${(belief.confidence * 100).toInt()}% · rev=${belief.revision} · ${belief.status}",
                             style = MaterialTheme.typography.labelSmall,
-                            color = ArbiterEmerald
+                            color = badgeColor
                         )
                         Text(belief.content, style = MaterialTheme.typography.bodySmall)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = { onReviseBelief(belief, true) },
+                                modifier = Modifier.heightIn(min = 48.dp).testTag("corroborate_belief_${belief.id}")
+                            ) { Text("Corroborate (+)") }
+                            OutlinedButton(
+                                onClick = { onReviseBelief(belief, false) },
+                                modifier = Modifier.heightIn(min = 48.dp).testTag("refute_belief_${belief.id}")
+                            ) { Text("Challenge (-)") }
+                        }
                     }
                 }
             }

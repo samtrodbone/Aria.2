@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -23,6 +24,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ReceiptLong
@@ -1080,6 +1082,65 @@ private fun EpistemicPulseCard(uiState: AriaUiState) {
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    val lazarus = uiState.lazarusSynthesis
+                    val auraSwatchColor = remember(lazarus.colorAura) {
+                        runCatching { Color(android.graphics.Color.parseColor(lazarus.colorAura)) }
+                            .getOrElse { DreamViolet }
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = auraSwatchColor.copy(alpha = 0.10f),
+                        border = BorderStroke(1.dp, auraSwatchColor.copy(alpha = 0.42f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("lazarus_corpus_callosum_card")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(12.dp)
+                                        .clip(CircleShape)
+                                        .background(auraSwatchColor)
+                                )
+                                Text(
+                                    text = "CORPUS CALLOSUM · EPOCH ${lazarus.epochTurn} · ${lazarus.canvasMood.uppercase()}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = AlphaCyan,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    text = "${lazarus.colorAura} · ${lazarus.brushStrokes} strokes",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = BetaAmber
+                                )
+                            }
+                            Text(
+                                text = "Beta Canvas: ${lazarus.texture} ${lazarus.elementalResonance} · Alpha Recall: ${lazarus.recalledThreads.size} thread(s)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = lazarus.wovenNarrative,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = lazarus.haiku.replace("\n", " / "),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ArbiterEmerald
                             )
                         }
                     }

@@ -6,6 +6,7 @@ import com.example.ai.QwenEndpointConfig
 import com.example.ai.ResolvedEngine
 import com.example.aria.AriaIdentityCore
 import com.example.aria.AriaTextUtils
+import com.example.aria.BeliefRevisionEngine
 import com.example.data.AriaDao
 import com.example.data.AriaPreferences
 import com.example.data.BeliefEntity
@@ -665,19 +666,16 @@ class WebCuriosityOrchestrator(
 
         var linkedGoalId: String? = null
         if (discovery.persistenceTier == TIER_DEEP_BELIEF) {
-            dao.upsertBelief(
-                BeliefEntity(
-                    id = "bel-${AriaTextUtils.uid()}",
-                    content = eval.beliefCandidate.ifBlank { "${discovery.title}: ${discovery.alphaNote}" },
-                    confidence = (0.62f + discovery.relevanceScore * 0.28f).coerceIn(0.55f, 0.92f),
-                    provenance = "web:${discovery.url}",
-                    revision = 1,
-                    tagsCsv = "web,grounded,${discovery.domain}",
-                    status = "active",
-                    createdAt = now,
-                    lastRevisedAt = now
-                )
+            val outcome = BeliefRevisionEngine.incorporateEvidence(
+                existingBeliefs = dao.getBeliefsOnce(),
+                content = eval.beliefCandidate.ifBlank { "${discovery.title}: ${discovery.alphaNote}" },
+                provenance = "web:${discovery.url}",
+                confidenceHint = (0.62f + discovery.relevanceScore * 0.28f).coerceIn(0.55f, 0.92f),
+                tags = listOf("web", "grounded", discovery.domain),
+                nowMs = now
             )
+            dao.upsertBelief(outcome.primaryBelief)
+            outcome.secondarySupersedingBelief?.let { dao.upsertBelief(it) }
 
             dao.insertSharedThreadEntry(
                 SharedThreadEntryEntity(

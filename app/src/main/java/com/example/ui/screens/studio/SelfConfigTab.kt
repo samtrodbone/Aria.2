@@ -103,7 +103,8 @@ fun SelfConfigTab(
     onRollbackConfig: (ConfigProposalEntity) -> Unit = {},
     onRollbackSelfWrite: (SelfWriteProposalEntity) -> Unit = {},
     onRecoverOnboardCpuSafe: () -> Unit = {},
-    onOpenModelFoundry: () -> Unit = {}
+    onOpenModelFoundry: () -> Unit = {},
+    onInspectArchitecture: () -> Unit = {}
 ) {
     val cfgMap = uiState.runtimeConfig.asMap()
     var selectedKey by remember { mutableStateOf("book_chunk") }
@@ -672,6 +673,9 @@ fun SelfConfigTab(
                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("[${prop.id}] ${prop.status.uppercase()} — ${prop.description}", style = MaterialTheme.typography.titleSmall, color = AlphaCyan)
                     Text("${prop.diffText} (SHA ${prop.deltaSha256.take(10)})", style = MaterialTheme.typography.bodySmall)
+                    if (prop.decisionNote.isNotBlank()) {
+                        Text(prop.decisionNote, style = MaterialTheme.typography.labelSmall, color = BetaAmber)
+                    }
                     if (prop.status == "pending") {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(
@@ -717,11 +721,22 @@ fun SelfConfigTab(
                         Icon(Icons.Rounded.AutoFixHigh, contentDescription = null, tint = DreamViolet)
                         Text("Self-Write Engine (self-analyze / propose / apply)", style = MaterialTheme.typography.titleMedium, color = DreamViolet)
                     }
-                    OutlinedButton(
-                        onClick = onRunSelfAnalyze,
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("self_analyze_button")
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Text("Run Deep Self-Analyze (Alpha · Beta · Arbiter)")
+                        OutlinedButton(
+                            onClick = onInspectArchitecture,
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("inspect_architecture_button")
+                        ) {
+                            Text("Inspect Architecture & Changes")
+                        }
+                        OutlinedButton(
+                            onClick = onRunSelfAnalyze,
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("self_analyze_button")
+                        ) {
+                            Text("Run Deep Self-Analyze (Alpha · Beta · Arbiter)")
+                        }
                     }
                     uiState.selfAnalyzeReport?.let { rep ->
                         Surface(

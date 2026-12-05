@@ -13,11 +13,15 @@ import com.example.aria.AriaExpressionContext
 import com.example.aria.AriaGoal
 import com.example.aria.AriaIdentityCore
 import com.example.aria.AriaInterest
+import com.example.aria.AriaTestHarness
 import com.example.aria.AriaTextUtils
 import com.example.aria.AriaTrait
 import com.example.aria.AutonomousSelfhoodEngine
+import com.example.aria.BeliefEvidenceRelation
+import com.example.aria.BeliefRevisionEngine
 import com.example.aria.BuiltinCapabilities
 import com.example.aria.CreativeObserver
+import com.example.aria.EmpiricalSelfModEngine
 import com.example.aria.ExpressionCandidate
 import com.example.aria.ExpressionChannel
 import com.example.aria.ExpressionDecision
@@ -749,18 +753,11 @@ class AriaExtendedController(
     fun approveHealingPatch(diagnosis: HealingDiagnosisEntity) {
         scope.launch(Dispatchers.IO) {
             dao.upsertHealingDiagnosis(diagnosis.copy(applied = true))
-            dao.upsertBelief(
-                BeliefEntity(
-                    id = AriaTextUtils.uid(),
-                    content = "Human approved healing prescription for ${diagnosis.targetName} (anomaly=${"%.2f".format(diagnosis.anomalyScore)}).",
-                    confidence = 0.9f,
-                    provenance = "rogue-healer-human-gate",
-                    revision = 0,
-                    tagsCsv = "healing,human-gated",
-                    status = "active",
-                    createdAt = System.currentTimeMillis(),
-                    lastRevisedAt = System.currentTimeMillis()
-                )
+            upsertBeliefWithEvidence(
+                content = "Human approved healing prescription for ${diagnosis.targetName} (anomaly=${"%.2f".format(diagnosis.anomalyScore)}).",
+                confidence = 0.9f,
+                provenance = "rogue-healer-human-gate",
+                tags = listOf("healing", "human-gated")
             )
             goalStore.advance("heal", 0.08f, "Human applied patch for ${diagnosis.targetName}")
             recordExperienceFn(
@@ -789,18 +786,11 @@ class AriaExtendedController(
                 }
                 withContext(Dispatchers.IO) {
                     onSwarmRiskDetected(res.meanCausalRisk)
-                    dao.upsertBelief(
-                        BeliefEntity(
-                            id = AriaTextUtils.uid(),
-                            content = "Stochastic Swarm complete: MeanRisk=${"%.2f".format(res.meanCausalRisk)}, FailureProb=${"%.2f".format(res.meanFailureProb)}",
-                            confidence = 0.92f,
-                            provenance = "swarm-stochastic",
-                            revision = 0,
-                            tagsCsv = "swarm,overhaul",
-                            status = "active",
-                            createdAt = System.currentTimeMillis(),
-                            lastRevisedAt = System.currentTimeMillis()
-                        )
+                    upsertBeliefWithEvidence(
+                        content = "Stochastic Swarm assessment: MeanRisk=${"%.2f".format(res.meanCausalRisk)}, FailureProb=${"%.2f".format(res.meanFailureProb)}",
+                        confidence = 0.92f,
+                        provenance = "swarm-stochastic",
+                        tags = listOf("swarm", "overhaul")
                     )
                     persistAllStateFn()
                 }
@@ -865,7 +855,49 @@ class AriaExtendedController(
         val current = uiState.value.runtimeConfig
         val built = SelfRevisionEngine.buildProposal(key, newValue, current)
         val rev = built.getOrNull() ?: return false
+        val nextCfg = SelfRevisionEngine.applyRevisionToConfig(current, rev.key, rev.newValue)
+        val memCount = dao.getMemoriesOnce().size
+        val resCount = dao.getResiduesOnce().count { !it.resolved }
+        val empirical = EmpiricalSelfModEngine.verifyCandidateConfigModification(
+            currentConfig = current,
+            candidateConfig = nextCfg,
+            key = rev.key,
+            formal = formalKernel,
+            goals = goalStore,
+            observer = observer,
+            stakes = stakes,
+            memoryCount = memCount,
+            residueCount = resCount,
+            strictEmpiricalImprovement = true
+        )
+        val harnessReport = AriaTestHarness.run(formalKernel, goalStore, observer, stakes)
         val propId = AriaTextUtils.uid().take(8)
+        if (!empirical.approved) {
+            val rejectedNote = "$reason | ${empirical.summary}"
+            dao.upsertConfigProposal(
+                ConfigProposalEntity(
+                    id = propId,
+                    createdAt = System.currentTimeMillis(),
+                    description = reason.ifBlank { "Autonomous self-revision of ${rev.key}" },
+                    paramKey = rev.key,
+                    previousValue = rev.previousValue,
+                    proposedValue = rev.newValue,
+                    diffText = rev.diffText,
+                    deltaSha256 = rev.deltaSha256,
+                    status = "rejected",
+                    decisionNote = rejectedNote
+                )
+            )
+            uiState.update {
+                it.copy(
+                    harnessReport = harnessReport,
+                    configStatusMessage = "Autonomous revision held by empirical testing: ${empirical.summary}"
+                )
+            }
+            return false
+        }
+
+        val fullNote = "$reason | ${empirical.summary}"
         val prop = ConfigProposalEntity(
             id = propId,
             createdAt = System.currentTimeMillis(),
@@ -876,34 +908,26 @@ class AriaExtendedController(
             diffText = rev.diffText,
             deltaSha256 = rev.deltaSha256,
             status = "auto_applied",
-            decisionNote = reason
+            decisionNote = fullNote
         )
-        val nextCfg = SelfRevisionEngine.applyRevisionToConfig(current, rev.key, rev.newValue)
         prefs.saveRuntimeConfig(nextCfg)
         dao.upsertConfigProposal(prop)
-        dao.upsertBelief(
-            BeliefEntity(
-                id = AriaTextUtils.uid(),
-                content = "Autonomous config revision (${prop.id}): ${rev.diffText} — $reason",
-                confidence = 0.90f,
-                provenance = "autonomous-self-revision",
-                revision = 0,
-                tagsCsv = "self-revision,autonomous,config",
-                status = "active",
-                createdAt = System.currentTimeMillis(),
-                lastRevisedAt = System.currentTimeMillis()
-            )
+        upsertBeliefWithEvidence(
+            content = "Autonomous config revision (${prop.id}): ${rev.diffText} — ${empirical.summary}",
+            confidence = 0.90f,
+            provenance = "autonomous-self-revision",
+            tags = listOf("self-revision", "autonomous", "config", "empirical")
         )
         val r = formalKernel.transition(
             prompt = "AUTO CONFIG ${prop.id}",
-            response = rev.diffText,
-            chi = TransitionCertificate(reads = listOf("FormalKernel", "AffectiveState"), writes = listOf("Config"), notes = "autonomous_self_revision")
+            response = "${rev.diffText} | ${empirical.summary}",
+            chi = TransitionCertificate(reads = listOf("FormalKernel", "AffectiveState", "AriaTestHarness"), writes = listOf("Config"), notes = "autonomous_self_revision")
         )
         dao.insertFormalReceipt(r.toEntity())
         recordExperienceFn(
             "self_revision",
             "Auto Config · ${prop.id}",
-            "${rev.diffText} — $reason",
+            "${rev.diffText} — $fullNote",
             "autonomous-self-revision",
             "elegant_self",
             null,
@@ -918,8 +942,9 @@ class AriaExtendedController(
         uiState.update {
             it.copy(
                 runtimeConfig = nextCfg,
-                configStatusMessage = "Auto-applied ${rev.diffText} ($reason)",
-                lastAutonomousAction = "Config tuned: ${rev.diffText}"
+                harnessReport = harnessReport,
+                configStatusMessage = "Auto-applied ${rev.diffText} (${empirical.summary})",
+                lastAutonomousAction = "Config tuned (${empirical.summary}): ${rev.diffText}"
             )
         }
         return true
@@ -952,27 +977,57 @@ class AriaExtendedController(
                 return@launch
             }
             val nextCfg = SelfRevisionEngine.applyRevisionToConfig(uiState.value.runtimeConfig, proposal.paramKey, proposal.proposedValue)
-            prefs.saveRuntimeConfig(nextCfg)
-            dao.upsertConfigProposal(proposal.copy(status = "accepted", decisionNote = "Human accepted"))
-            dao.upsertBelief(
-                BeliefEntity(
-                    id = AriaTextUtils.uid(),
-                    content = "Architecture config revision accepted (${proposal.id}): ${proposal.diffText}",
-                    confidence = 0.94f,
-                    provenance = "self-revision-accepted",
-                    revision = 0,
-                    tagsCsv = "self-revision,config",
-                    status = "active",
-                    createdAt = System.currentTimeMillis(),
-                    lastRevisedAt = System.currentTimeMillis()
-                )
+            val memCount = dao.getMemoriesOnce().size
+            val resCount = dao.getResiduesOnce().count { !it.resolved }
+            val empirical = EmpiricalSelfModEngine.verifyCandidateConfigModification(
+                currentConfig = uiState.value.runtimeConfig,
+                candidateConfig = nextCfg,
+                key = proposal.paramKey,
+                formal = formalKernel,
+                goals = goalStore,
+                observer = observer,
+                stakes = stakes,
+                memoryCount = memCount,
+                residueCount = resCount,
+                strictEmpiricalImprovement = false
             )
-            val r = formalKernel.transition("CONFIG ACCEPT ${proposal.id}", proposal.diffText, TransitionCertificate(writes = listOf("Config"), notes = "human_accepted"))
+            val harnessReport = AriaTestHarness.run(formalKernel, goalStore, observer, stakes)
+            if (!empirical.approved) {
+                dao.upsertConfigProposal(proposal.copy(status = "rejected", decisionNote = "Empirical check failed: ${empirical.summary}"))
+                val rFail = formalKernel.transition(
+                    prompt = "CONFIG EMPIRICAL REJECT ${proposal.id}",
+                    response = empirical.summary,
+                    chi = TransitionCertificate(reads = listOf("AriaTestHarness"), writes = listOf("Config"), notes = "empirical_gate_rejected")
+                )
+                dao.insertFormalReceipt(rFail.toEntity())
+                refreshFormalMetricsFn()
+                uiState.update {
+                    it.copy(
+                        harnessReport = harnessReport,
+                        configStatusMessage = "Refused after empirical test: ${empirical.summary}"
+                    )
+                }
+                return@launch
+            }
+
+            prefs.saveRuntimeConfig(nextCfg)
+            dao.upsertConfigProposal(proposal.copy(status = "accepted", decisionNote = "Human accepted | ${empirical.summary}"))
+            upsertBeliefWithEvidence(
+                content = "Architecture config revision accepted (${proposal.id}): ${proposal.diffText} (${empirical.summary})",
+                confidence = 0.94f,
+                provenance = "self-revision-accepted",
+                tags = listOf("self-revision", "config", "empirical")
+            )
+            val r = formalKernel.transition(
+                "CONFIG ACCEPT ${proposal.id}",
+                "${proposal.diffText} | ${empirical.summary}",
+                TransitionCertificate(reads = listOf("AriaTestHarness"), writes = listOf("Config"), notes = "human_accepted")
+            )
             dao.insertFormalReceipt(r.toEntity())
             recordExperienceFn(
                 "self_revision",
                 "Config Accepted · ${proposal.id}",
-                proposal.diffText,
+                "${proposal.diffText} (${empirical.summary})",
                 "self-revision-accepted",
                 "elegant_self",
                 null,
@@ -984,7 +1039,13 @@ class AriaExtendedController(
             persistAllStateFn()
             refreshFormalMetricsFn()
             onAffectiveRecomputeFn(0f)
-            uiState.update { it.copy(runtimeConfig = nextCfg, configStatusMessage = "Proposal ${proposal.id} ACCEPTED: ${proposal.diffText}") }
+            uiState.update {
+                it.copy(
+                    runtimeConfig = nextCfg,
+                    harnessReport = harnessReport,
+                    configStatusMessage = "Proposal ${proposal.id} ACCEPTED: ${proposal.diffText} (${empirical.summary})"
+                )
+            }
         }
     }
 
@@ -1009,18 +1070,11 @@ class AriaExtendedController(
             prefs.saveRuntimeConfig(restoredCfg)
             val rollbackNote = "Rolled back ${proposal.paramKey}: ${proposal.proposedValue} -> ${proposal.previousValue}"
             dao.upsertConfigProposal(proposal.copy(status = "rolled_back", decisionNote = rollbackNote))
-            dao.upsertBelief(
-                BeliefEntity(
-                    id = AriaTextUtils.uid(),
-                    content = "Config revision rolled back (${proposal.id}): $rollbackNote",
-                    confidence = 0.94f,
-                    provenance = "self-revision-rollback",
-                    revision = 0,
-                    tagsCsv = "self-revision,rollback,config",
-                    status = "active",
-                    createdAt = System.currentTimeMillis(),
-                    lastRevisedAt = System.currentTimeMillis()
-                )
+            upsertBeliefWithEvidence(
+                content = "Config revision rolled back (${proposal.id}): $rollbackNote",
+                confidence = 0.94f,
+                provenance = "self-revision-rollback",
+                tags = listOf("self-revision", "rollback", "config")
             )
             val r = formalKernel.transition(
                 prompt = "CONFIG ROLLBACK ${proposal.id}",
@@ -1048,6 +1102,7 @@ class AriaExtendedController(
             uiState.update {
                 it.copy(
                     runtimeConfig = restoredCfg,
+                    harnessReport = AriaTestHarness.run(formalKernel, goalStore, observer, stakes),
                     configStatusMessage = "ROLLED BACK ${proposal.id}: ${proposal.proposedValue} -> ${proposal.previousValue}"
                 )
             }
@@ -1120,6 +1175,16 @@ class AriaExtendedController(
 
     fun applySelfWriteProposal(proposal: SelfWriteProposalEntity, auto: Boolean) {
         if (proposal.status != "pending") return
+        val preHarness = AriaTestHarness.run(formalKernel, goalStore, observer, stakes)
+        if (!preHarness.allGreen) {
+            uiState.update {
+                it.copy(
+                    harnessReport = preHarness,
+                    selfWriteStatusMessage = "Self-write blocked: invariant harness ${preHarness.passed}/${preHarness.total} not all green."
+                )
+            }
+            return
+        }
         if (auto) {
             val (okH, msgH) = formalKernel.requireHistoryIntegrity()
             if (!okH) {
@@ -1152,27 +1217,39 @@ class AriaExtendedController(
         }
 
         scope.launch {
-            uiState.update { it.copy(inferenceState = InferenceState.Running("Generating surgical patch…")) }
+            uiState.update { it.copy(inferenceState = InferenceState.Running("Generating empirically-verified surgical patch…")) }
             try {
                 val patch = withTimeout(45_000L) {
                     extendedAi.generateSelfPatch(proposal.proposalText, buildArchitectureSnapshot(), currentQwenConfig(), currentLanguage())
                 }
+                val postHarness = AriaTestHarness.run(formalKernel, goalStore, observer, stakes)
+                if (!postHarness.allGreen) {
+                    uiState.update {
+                        it.copy(
+                            harnessReport = postHarness,
+                            selfWriteStatusMessage = "Proposal ${proposal.id} held: post-patch harness ${postHarness.passed}/${postHarness.total} failed.",
+                            inferenceState = InferenceState.Idle
+                        )
+                    }
+                    return@launch
+                }
                 val mode = if (auto) "autonomous" else "human"
+                val annotatedPatch = "[Harness ${postHarness.passed}/${postHarness.total} green · staged Kotlin source diff (Android APK bytecode immutable; live adaptation executes via RuntimeConfig + ModelFoundry)]\n$patch"
                 withContext(Dispatchers.IO) {
                     dao.upsertSelfWriteProposal(
-                        proposal.copy(status = "applied", appliedMode = mode, patchSummary = patch)
+                        proposal.copy(status = "applied", appliedMode = mode, patchSummary = annotatedPatch.take(2400))
                     )
                     goalStore.advance("elegant_self", 0.08f, "Applied ${proposal.id} ($mode)")
                     val r = formalKernel.transition(
                         prompt = "SELF-APPLY $mode ${proposal.id}",
-                        response = AriaTextUtils.bounded(proposal.description, 120),
-                        chi = TransitionCertificate(reads = listOf("SelfWrite", "FormalKernel"), writes = listOf("ARIA"), notes = "self_apply_$mode")
+                        response = "${AriaTextUtils.bounded(proposal.description, 100)} [Harness ${postHarness.passed}/${postHarness.total}]",
+                        chi = TransitionCertificate(reads = listOf("SelfWrite", "FormalKernel", "AriaTestHarness"), writes = listOf("ARIA"), notes = "self_apply_$mode")
                     )
                     dao.insertFormalReceipt(r.toEntity())
                     recordExperienceFn(
                         "self_write",
                         "Self-Write ($mode) · ${proposal.id}",
-                        AriaTextUtils.bounded(proposal.description, 220),
+                        AriaTextUtils.bounded("${proposal.description} (Harness ${postHarness.passed}/${postHarness.total} green)", 220),
                         "self-write-$mode",
                         "elegant_self",
                         null,
@@ -1187,7 +1264,8 @@ class AriaExtendedController(
                 }
                 uiState.update {
                     it.copy(
-                        selfWriteStatusMessage = "Proposal ${proposal.id} APPLIED ($mode). Surgical patch staged.",
+                        harnessReport = postHarness,
+                        selfWriteStatusMessage = "Proposal ${proposal.id} APPLIED ($mode). Surgical diff staged (${postHarness.passed}/${postHarness.total} harness green).",
                         lastAutonomousAction = if (auto) "Self-write staged (${proposal.id})" else it.lastAutonomousAction,
                         inferenceState = InferenceState.Idle
                     )
@@ -2055,23 +2133,90 @@ class AriaExtendedController(
         }
     }
 
+    suspend fun upsertBeliefWithEvidence(
+        content: String,
+        confidence: Float,
+        provenance: String,
+        tags: List<String> = listOf("belief"),
+        explicitRefute: Boolean = false
+    ): String {
+        val clean = content.trim()
+        if (clean.isEmpty()) return "Empty belief ignored."
+        val existing = dao.getBeliefsOnce()
+        val outcome = BeliefRevisionEngine.incorporateEvidence(
+            existingBeliefs = existing,
+            content = clean,
+            provenance = provenance,
+            confidenceHint = confidence,
+            tags = tags,
+            explicitRefute = explicitRefute
+        )
+        dao.upsertBelief(outcome.primaryBelief)
+        outcome.secondarySupersedingBelief?.let { dao.upsertBelief(it) }
+        if (outcome.relation != BeliefEvidenceRelation.UNRELATED) {
+            val r = formalKernel.transition(
+                prompt = "BELIEF EVIDENCE (${outcome.relation.name})",
+                response = AriaTextUtils.bounded(outcome.summary, 160),
+                chi = TransitionCertificate(reads = listOf("Belief"), writes = listOf("Belief"), notes = "belief_evidence_revision")
+            )
+            dao.insertFormalReceipt(r.toEntity())
+            recordExperienceFn(
+                "epistemic",
+                "Belief ${outcome.relation.name.lowercase().replaceFirstChar { it.uppercase() }}",
+                outcome.summary,
+                provenance,
+                "understand",
+                null,
+                null,
+                null,
+                "n=${r.n}",
+                if (outcome.relation == BeliefEvidenceRelation.CONTRADICTS) -0.1f else 0.12f
+            )
+            refreshFormalMetricsFn()
+        }
+        return outcome.summary
+    }
+
     fun assertManualBelief(content: String, confidence: Float) {
         if (content.isBlank()) return
         scope.launch(Dispatchers.IO) {
-            val nowMs = System.currentTimeMillis()
-            dao.upsertBelief(
-                BeliefEntity(
-                    id = AriaTextUtils.uid(),
-                    content = content.trim(),
-                    confidence = confidence.coerceIn(0.1f, 1f),
-                    provenance = "human-asserted",
-                    revision = 0,
-                    tagsCsv = "belief,manual",
-                    status = "active",
-                    createdAt = nowMs,
-                    lastRevisedAt = nowMs
-                )
+            val summary = upsertBeliefWithEvidence(
+                content = content.trim(),
+                confidence = confidence,
+                provenance = "human-asserted",
+                tags = listOf("belief", "manual")
             )
+            persistAllStateFn()
+            uiState.update { it.copy(lastAutonomousAction = summary) }
+        }
+    }
+
+    fun reviseBeliefWithEvidence(belief: BeliefEntity, supports: Boolean, evidenceNote: String = "") {
+        scope.launch(Dispatchers.IO) {
+            val outcome = BeliefRevisionEngine.reviseById(belief, supports, evidenceNote)
+            dao.upsertBelief(outcome.primaryBelief)
+            val r = formalKernel.transition(
+                prompt = "BELIEF REVISE ${belief.id}",
+                response = AriaTextUtils.bounded(outcome.summary, 160),
+                chi = TransitionCertificate(reads = listOf("Belief"), writes = listOf("Belief"), notes = if (supports) "corroborate" else "refute")
+            )
+            dao.insertFormalReceipt(r.toEntity())
+            goalStore.advance("understand", 0.03f, outcome.summary)
+            recordExperienceFn(
+                "epistemic",
+                "Belief Revision rev=${outcome.primaryBelief.revision}",
+                outcome.summary,
+                if (supports) "evidence-corroboration" else "evidence-refutation",
+                "understand",
+                null,
+                null,
+                null,
+                "n=${r.n}",
+                if (supports) 0.14f else -0.12f
+            )
+            persistAllStateFn()
+            refreshFormalMetricsFn()
+            uiState.update { it.copy(lastAutonomousAction = outcome.summary) }
         }
     }
 
@@ -2242,16 +2387,27 @@ class AriaExtendedController(
         }
     }
 
-    private fun buildArchitectureSnapshot(): String {
+    fun buildArchitectureSnapshot(): String {
         val state = uiState.value
-        return buildString {
-            appendLine("ARIA v3.2 + LivePatch Android Architecture")
-            appendLine("Modules: FormalKernel (stepN=${formalKernel.stepN}, prims=${formalKernel.state.prim().size}, defs=${formalKernel.depthEstimate()})")
-            appendLine("BicameralCore (Alpha/Beta/Arbiter) + SharedHub (${state.sharedReceipts.size} receipts)")
-            appendLine("ConscienceLayer (${state.conscienceRecords.size} records), CreativeObserver (${observer.traits.size} traits)")
-            appendLine("GoalStore (${goalStore.goals.size} intrinsic goals), Stakes (integrity=${stakes.integrity}, trust=${stakes.trust})")
-            appendLine("Sensors: CameraX Vision + SpeechRecognizer + TTS + InteractiveBookReader + RogueHealer + StochasticSwarm")
-        }
+        return EmpiricalSelfModEngine.buildTransparentArchitectureReport(
+            runtimeConfig = state.runtimeConfig,
+            formalKernel = formalKernel,
+            goalStore = goalStore,
+            observer = observer,
+            stakes = stakes,
+            beliefs = state.beliefs,
+            customModels = state.customModels,
+            configProposals = state.configProposals,
+            selfWriteProposals = state.selfWriteProposals,
+            sharedReceiptsCount = state.sharedReceipts.size,
+            conscienceCount = state.conscienceRecords.size,
+            harnessReport = state.harnessReport
+        )
+    }
+
+    fun inspectArchitectureTransparencyNow() {
+        val report = buildArchitectureSnapshot()
+        uiState.update { it.copy(selfAnalyzeReport = report) }
     }
 
     private fun com.example.aria.HistoryReceipt.toEntity() = FormalReceiptEntity(

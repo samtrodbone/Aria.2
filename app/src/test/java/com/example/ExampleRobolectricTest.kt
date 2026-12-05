@@ -181,4 +181,35 @@ class ExampleRobolectricTest {
     assertEquals(1, merged.dreams.size)
     assertEquals(14, merged.stakes.formalStepN)
   }
+
+  @Test
+  fun `legacy migration parses lazarus shadow log dreams log genome and canvas`() {
+    val shadowNdjson = """
+        {"input": "Hello, world!", "ts": 1234567890}
+        {"input": "Hello, who am I?", "ts": 1234567900}
+    """.trimIndent()
+    val parsedShadow = LegacyStateMigration.parseAnyStateJson(shadowNdjson, "shadow.log").getOrThrow()
+    assertEquals(1, parsedShadow.size)
+    assertEquals(2, parsedShadow.first().memories.size)
+    assertTrue(parsedShadow.first().memories.any { it.content == "Hello, who am I?" })
+
+    val dreamsNdjson = """
+        {"source": "User opened window.", "color_aura": "#a1b2c3", "elemental_resonance": "air", "texture": "flowing", "timestamp": "2026-12-04T10:00:00"}
+        {"source": "Rain on lantern.", "color_aura": "#112233", "elemental_resonance": "water", "texture": "woven", "timestamp": "2026-12-04T10:05:00"}
+    """.trimIndent()
+    val parsedDreams = LegacyStateMigration.parseAnyStateJson(dreamsNdjson, "dreams.log").getOrThrow()
+    assertEquals(2, parsedDreams.first().dreams.size)
+    assertTrue(parsedDreams.first().dreams.first().insight!!.contains("#a1b2c3"))
+
+    val genomeSnap = LegacyStateMigration.parseAnyStateJson("""{"turn": 14}""", "genome.json").getOrThrow().first()
+    assertEquals(14, genomeSnap.stakes.formalStepN)
+    assertTrue(genomeSnap.memories.first().content.contains("Turn 14"))
+
+    val canvasSnap = LegacyStateMigration.parseAnyStateJson(
+        """{"epoch": 14, "current_mood": "curious", "dominant_element": "light", "brush_strokes": 42}""",
+        "canvas.json"
+    ).getOrThrow().first()
+    assertEquals(14, canvasSnap.stakes.formalStepN)
+    assertTrue(canvasSnap.memories.first().content.contains("curious"))
+  }
 }

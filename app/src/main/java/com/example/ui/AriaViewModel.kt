@@ -38,6 +38,7 @@ import com.example.aria.FacultyState
 import com.example.aria.FormalKernel
 import com.example.aria.GoalStore
 import com.example.aria.HistoryReceipt
+import com.example.aria.LazarusCorpusCallosum
 import com.example.aria.LivePatchEngine
 import com.example.aria.ModelDesignBlueprint
 import com.example.aria.PublicExpression
@@ -612,6 +613,21 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
             extended.evaluateMigrationReadiness()
             refreshFormalMetrics()
             recomputeAffectiveState()
+
+            val latestMemories = dao.getMemoriesOnce()
+            val seedQuery = latestMemories.firstOrNull()?.content ?: "ARIA awakening"
+            val initialTurn = maxOf(
+                alphaFaculty.encounterCount,
+                betaFaculty.encounterCount,
+                formalKernel.stepN
+            )
+            val initialCallosum = LazarusCorpusCallosum.processThought(
+                inputText = seedQuery,
+                memories = latestMemories,
+                epochTurn = (initialTurn - 1).coerceAtLeast(0),
+                affectiveState = _uiState.value.affectiveState
+            )
+            _uiState.update { it.copy(lazarusSynthesis = initialCallosum) }
         }
     }
 
@@ -1698,7 +1714,21 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                 val alphaSnapshot = alphaFaculty.toSnapshot()
                 val betaSnapshot = betaFaculty.toSnapshot()
                 val betaLens = BetaAestheticEmpathyEngine.attune(clean, affSnapshot, betaSnapshot)
-                _uiState.update { it.copy(betaEmpathyLens = betaLens) }
+                val lazarusSynth = LazarusCorpusCallosum.processThought(
+                    inputText = clean,
+                    memories = state.memories,
+                    epochTurn = maxOf(
+                        state.lazarusSynthesis.epochTurn,
+                        alphaSnapshot.encounterCount
+                    ),
+                    affectiveState = affSnapshot
+                )
+                _uiState.update {
+                    it.copy(
+                        betaEmpathyLens = betaLens,
+                        lazarusSynthesis = lazarusSynth
+                    )
+                }
                 val sharedRecords = state.sharedThread.take(6).reversed().map { SharedThreadRecord.fromEntity(it) }
                 val recentReplies = state.conversation.take(6)
                     .map { it.arbiterReply }
@@ -1715,10 +1745,16 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                     _uiState.update { it.copy(lastFoundryConsultationNote = foundryConsultNote) }
                 }
                 val baseAwareness = buildAwarenessContext()
-                val fullAwareness = if (foundryConsultNote.isNotBlank()) {
-                    "$baseAwareness\nSELF-MODEL CONSULTATION: $foundryConsultNote"
-                } else {
-                    baseAwareness
+                val fullAwareness = buildString {
+                    append(baseAwareness)
+                    if (lazarusSynth.recalledThreads.isNotEmpty()) {
+                        append("\nLAZARUS RECALL: ")
+                        append(lazarusSynth.recalledThreads.joinToString(" | ") { AriaTextUtils.bounded(it.content, 68) })
+                    }
+                    if (foundryConsultNote.isNotBlank()) {
+                        append("\nSELF-MODEL CONSULTATION: ")
+                        append(foundryConsultNote)
+                    }
                 }
 
                 val result = withForegroundPriority {
@@ -1862,19 +1898,12 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                     } else {
                         null
                     }
-                    if (replyIsClean && listOf("remember", "believe", "know", "always", "truth").any { it in clean.lowercase() }) {
-                        dao.upsertBelief(
-                            BeliefEntity(
-                                id = AriaTextUtils.uid(),
-                                content = AriaTextUtils.bounded(clean, 140),
-                                confidence = 0.55f,
-                                provenance = "user-dialogue",
-                                revision = 0,
-                                tagsCsv = "dialogue,claimed",
-                                status = "open",
-                                createdAt = nowMs,
-                                lastRevisedAt = nowMs
-                            )
+                    if (replyIsClean && listOf("remember", "believe", "know", "always", "truth", "actually", "instead", "not ", "never ").any { it in clean.lowercase() }) {
+                        extended.upsertBeliefWithEvidence(
+                            content = AriaTextUtils.bounded(clean, 140),
+                            confidence = 0.58f,
+                            provenance = "user-dialogue",
+                            tags = listOf("dialogue", "claimed")
                         )
                     }
                     val loopSummary = result.loopBack?.cognitionDeltaNotes.orEmpty()
