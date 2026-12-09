@@ -816,7 +816,7 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                         )
                         val consultNote = consultFoundryIfDeployed(material, dreamBaton.batonId)
                         val enrichedMaterial = if (consultNote.isNotBlank()) "$material\nSELF-MODEL CONSULTATION: $consultNote" else material
-                        val dream = withTimeoutOrNull(35_000L) {
+                        val dream = withTimeoutOrNull(OllamaClient.ARIA_TIMEOUT_MS) {
                             aiService.generateDream(
                                 incubationMaterial = enrichedMaterial,
                                 qwenConfig = currentQwenConfig(),
@@ -1401,7 +1401,7 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 val result = if (isManualSnap) {
                     withForegroundPriority {
-                        withTimeout(45_000L) {
+                        withTimeout(OllamaClient.ARIA_TIMEOUT_MS) {
                             aiService.analyzeVisionFrame(
                                 bitmap = frame,
                                 mode = state.visionMode,
@@ -1416,7 +1416,7 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
                 } else {
-                    withTimeout(22_000L) {
+                    withTimeout(OllamaClient.ARIA_TIMEOUT_MS) {
                         aiService.analyzeVisionFrame(
                             bitmap = frame,
                             mode = state.visionMode,
@@ -1689,7 +1689,7 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                         baseAwareness
                     }
                     val result = withForegroundPriority {
-                        withTimeout(30_000L) {
+                        withTimeout(OllamaClient.ARIA_TIMEOUT_MS) {
                             aiService.processSpokenInput(
                                 transcript = cleanTranscript,
                                 mode = state.visionMode,
@@ -1976,7 +1976,7 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                 }
 
                 val result = withForegroundPriority {
-                    withTimeout(65_000L) {
+                    withTimeout(OllamaClient.ARIA_TIMEOUT_MS) {
                         aiService.runBicameralEncounter(
                             userText = clean,
                             deepMode = state.deepBicameralMode,
@@ -2322,7 +2322,7 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
             } catch (e: TimeoutCancellationException) {
                 Log.e(TAG, "Encounter timed out", e)
                 batonRegistry.handoff(encounterBaton.batonId, BatonGateId.LANGUAGE_ORGAN, BatonHopStatus.FAILED, deltaNote = "Bicameral encounter timed out")
-                _uiState.update { it.copy(inferenceState = InferenceState.Error("Bicameral encounter timed out after 65s.")) }
+                _uiState.update { it.copy(inferenceState = InferenceState.Error("Bicameral encounter timed out after 300s.")) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -2542,7 +2542,7 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                 val foundryNote = consultFoundryIfDeployed(baseMaterial, dreamBaton.batonId)
                 val material = if (foundryNote.isNotBlank()) "$baseMaterial\nSELF-MODEL CONSULTATION: $foundryNote" else baseMaterial
                 val dream = withForegroundPriority {
-                    withTimeout(45_000L) {
+                    withTimeout(OllamaClient.ARIA_TIMEOUT_MS) {
                         aiService.generateDream(
                             incubationMaterial = material,
                             qwenConfig = currentQwenConfig(),
@@ -2665,7 +2665,7 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { it.copy(inferenceState = InferenceState.Running("Composing $form…")) }
             try {
                 val res = withForegroundPriority {
-                    withTimeout(45_000L) {
+                    withTimeout(OllamaClient.ARIA_TIMEOUT_MS) {
                         aiService.aestheticCompose(
                             seed = cleanSeed,
                             form = form,

@@ -227,7 +227,7 @@ class AriaExtendedController(
             )
             try {
                 val priorNotes = bookNotesAccumulator.takeLast(2).joinToString("\n\n")
-                val res = withTimeout(45_000L) {
+                val res = withTimeout(OllamaClient.ARIA_TIMEOUT_MS) {
                     extendedAi.readBookSegment(
                         title = active.title,
                         segmentIndex = idx + 1,
@@ -371,7 +371,7 @@ class AriaExtendedController(
         scope.launch {
             uiState.update { it.copy(inferenceState = InferenceState.Running("Generating running summary…")) }
             try {
-                val summary = withTimeout(45_000L) {
+                val summary = withTimeout(OllamaClient.ARIA_TIMEOUT_MS) {
                     extendedAi.summarizeBookProgress(
                         title = active.title,
                         notes = bookNotesAccumulator.takeLast(6).joinToString("\n\n"),
@@ -405,7 +405,7 @@ class AriaExtendedController(
                 triggerSummary = "Finalize book ${active.title} (${if (earlyStop) "early_stop" else "completed"})"
             )
             try {
-                val synth = withTimeout(45_000L) {
+                val synth = withTimeout(OllamaClient.ARIA_TIMEOUT_MS) {
                     extendedAi.synthesizeWholeBook(
                         title = active.title,
                         totalChars = active.totalChars,
@@ -561,7 +561,7 @@ class AriaExtendedController(
         scope.launch {
             uiState.update { it.copy(inferenceState = InferenceState.Running("Analyzing literary form…")) }
             try {
-                val rawOut = withTimeout(45_000L) {
+                val rawOut = withTimeout(OllamaClient.ARIA_TIMEOUT_MS) {
                     extendedAi.analyzeLiterary(text, currentQwenConfig(), currentLanguage())
                 }
                 val pub = ExpressionOrgan.express(
@@ -607,7 +607,7 @@ class AriaExtendedController(
         scope.launch {
             uiState.update { it.copy(inferenceState = InferenceState.Running("Reflecting on musical structure…")) }
             try {
-                val rawOut = withTimeout(45_000L) {
+                val rawOut = withTimeout(OllamaClient.ARIA_TIMEOUT_MS) {
                     extendedAi.analyzeMusic(description, currentQwenConfig(), currentLanguage())
                 }
                 val pub = ExpressionOrgan.express(
@@ -653,7 +653,7 @@ class AriaExtendedController(
         scope.launch {
             uiState.update { it.copy(inferenceState = InferenceState.Running("Bridging Code & Art…")) }
             try {
-                val rawOut = withTimeout(45_000L) {
+                val rawOut = withTimeout(OllamaClient.ARIA_TIMEOUT_MS) {
                     extendedAi.codeAndArtParallel(code, art, currentQwenConfig(), currentLanguage())
                 }
                 val pub = ExpressionOrgan.express(
@@ -712,7 +712,7 @@ class AriaExtendedController(
                     appendLine(snap.betaFacultyState.toInnerCue())
                     appendLine("Mood: ${snap.affectiveState.dominantMood}")
                 }
-                val res = withTimeout(45_000L) {
+                val res = withTimeout(OllamaClient.ARIA_TIMEOUT_MS) {
                     if (sender == "autonomous") {
                         extendedAi.initiateFacultyExchange(ctx, currentQwenConfig(), currentLanguage())
                     } else {
@@ -800,7 +800,7 @@ class AriaExtendedController(
             uiState.update { it.copy(inferenceState = InferenceState.Running("Evaluating Safe Emergency Escalation…")) }
             try {
                 val cleanSit = situation.trim().ifBlank { "Manual emergency triage check requested by human." }
-                val check = withTimeout(30_000L) {
+                val check = withTimeout(OllamaClient.ARIA_TIMEOUT_MS) {
                     extendedAi.evaluateConscienceStandalone(
                         action = "Emergency escalation triage: $cleanSit",
                         context = "Generate safe triage packet without bypassing human gates.",
@@ -884,7 +884,7 @@ class AriaExtendedController(
                     deltaNote = "Constitutional & static integrity baseline checked"
                 )
                 val rounds = uiState.value.runtimeConfig.healerInterrogationRounds
-                val aiRes = withTimeout(45_000L) {
+                val aiRes = withTimeout(OllamaClient.ARIA_TIMEOUT_MS) {
                     extendedAi.runRogueHealerAnalysis(
                         targetName.ifBlank { "TargetAgent" },
                         source,
@@ -1097,7 +1097,7 @@ class AriaExtendedController(
                     outputSummary = "swarm evaluation authorized",
                     deltaNote = "Constitutional baseline checked"
                 )
-                val res = withTimeout(45_000L) {
+                val res = withTimeout(OllamaClient.ARIA_TIMEOUT_MS) {
                     extendedAi.runStochasticSwarm(source, density, observer.asContext(), currentQwenConfig(), currentLanguage())
                 }
                 batonRegistry?.handoff(
@@ -1551,7 +1551,7 @@ class AriaExtendedController(
             uiState.update { it.copy(inferenceState = InferenceState.Running("ARIA self-interrogation (Alpha/Beta/Arbiter)…")) }
             try {
                 val snapshot = buildArchitectureSnapshot()
-                val report = withTimeout(45_000L) {
+                val report = withTimeout(OllamaClient.ARIA_TIMEOUT_MS) {
                     extendedAi.runSelfAnalyze(snapshot, currentQwenConfig(), currentLanguage())
                 }
                 withContext(Dispatchers.IO) {
@@ -1579,7 +1579,7 @@ class AriaExtendedController(
             uiState.update { it.copy(inferenceState = InferenceState.Running("Drafting self-improvement proposal…")) }
             try {
                 val snapshot = buildArchitectureSnapshot()
-                val propText = withTimeout(45_000L) {
+                val propText = withTimeout(OllamaClient.ARIA_TIMEOUT_MS) {
                     extendedAi.generateSelfProposal(description, snapshot, currentQwenConfig(), currentLanguage())
                 }
                 val touchesCore = AriaConstitution.touchesCore(description) || AriaConstitution.touchesCore(propText)
@@ -1678,7 +1678,7 @@ class AriaExtendedController(
         scope.launch {
             uiState.update { it.copy(inferenceState = InferenceState.Running("Generating empirically-verified surgical patch…")) }
             try {
-                val patch = withTimeout(45_000L) {
+                val patch = withTimeout(OllamaClient.ARIA_TIMEOUT_MS) {
                     extendedAi.generateSelfPatch(proposal.proposalText, buildArchitectureSnapshot(), currentQwenConfig(), currentLanguage())
                 }
                 val postHarness = AriaTestHarness.run(formalKernel, goalStore, observer, stakes)
@@ -2543,7 +2543,7 @@ class AriaExtendedController(
             uiState.update { it.copy(inferenceState = InferenceState.Running("Invoking capability [$skillId]…")) }
             try {
                 val residuesText = withContext(Dispatchers.IO) { dao.getResiduesOnce().take(5).joinToString(" | ") { it.text } }
-                val rawResult = withTimeout(45_000L) {
+                val rawResult = withTimeout(OllamaClient.ARIA_TIMEOUT_MS) {
                     extendedAi.runCapabilityTextSkill(skillId, material, residuesText, currentQwenConfig(), currentLanguage())
                 }
                 val pub = ExpressionOrgan.express(
@@ -2937,7 +2937,7 @@ class AriaExtendedController(
                 triggerSummary = "Conscience check: ${AriaTextUtils.bounded(action, 72)}"
             )
             try {
-                val res = withTimeout(30_000L) {
+                val res = withTimeout(OllamaClient.ARIA_TIMEOUT_MS) {
                     extendedAi.evaluateConscienceStandalone(action, observer.asContext(), formalKernel.pressure(), currentQwenConfig(), currentLanguage())
                 }
                 val isVeto = res.verdict.equals("veto", ignoreCase = true)

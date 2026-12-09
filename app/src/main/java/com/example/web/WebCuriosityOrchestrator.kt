@@ -580,7 +580,7 @@ class WebCuriosityOrchestrator(
         }
 
         val raw = runCatching {
-            withTimeoutOrNull(20_000L) {
+            withTimeoutOrNull(OllamaClient.ARIA_TIMEOUT_MS) {
                 if (shouldYieldToForeground()) return@withTimeoutOrNull null
                 val (resolved, _) = OllamaClient.resolveEngine(qwenConfig)
                 when (resolved) {

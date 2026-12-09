@@ -97,6 +97,8 @@ data class OllamaStatus(
 object OllamaClient {
     const val DEFAULT_HOST = "http://127.0.0.1:11434"
     const val DEFAULT_MODEL = "qwen2.5"
+    const val ARIA_TIMEOUT_MS = 300_000L
+    const val ARIA_TIMEOUT_INT_MS = 300_000
 
     fun isEmulatorLoopbackHost(rawHost: String): Boolean {
         val h = rawHost.trim().lowercase()
@@ -425,7 +427,7 @@ object OllamaClient {
         protocol: QwenProtocol = QwenProtocol.OLLAMA,
         numCtx: Int = 2048,
         temperature: Float = 0.4f,
-        timeoutMs: Int = 45_000
+        timeoutMs: Int = ARIA_TIMEOUT_INT_MS
     ): String {
         val raw = chatInternal(
             rawHost = rawHost,
@@ -449,7 +451,7 @@ object OllamaClient {
         protocol: QwenProtocol = QwenProtocol.OLLAMA,
         numCtx: Int = 2048,
         temperature: Float = 0.6f,
-        timeoutMs: Int = 45_000
+        timeoutMs: Int = ARIA_TIMEOUT_INT_MS
     ): String = chatInternal(
         rawHost = rawHost,
         model = model,
@@ -470,7 +472,7 @@ object OllamaClient {
         userPrompt: String,
         protocol: QwenProtocol = QwenProtocol.OLLAMA,
         temperature: Float = 0.35f,
-        timeoutMs: Int = 45_000
+        timeoutMs: Int = ARIA_TIMEOUT_INT_MS
     ): String = withContext(Dispatchers.IO) {
         val baos = ByteArrayOutputStream()
         bitmap.compress(Bitmap.CompressFormat.JPEG, 80, baos)
@@ -576,7 +578,7 @@ object OllamaClient {
             conn = (endpointUrl.openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 doOutput = true
-                connectTimeout = 5_000
+                connectTimeout = 30_000
                 readTimeout = timeoutMs
                 setRequestProperty("Content-Type", "application/json")
                 setRequestProperty("Accept", "application/json")

@@ -515,8 +515,8 @@ class OnboardLlmEngine(context: Context) {
         try {
             conn = (URL(preset.downloadUrl).openConnection() as HttpURLConnection).apply {
                 instanceFollowRedirects = true
-                connectTimeout = 15_000
-                readTimeout = 60_000
+                connectTimeout = 30_000
+                readTimeout = OllamaClient.ARIA_TIMEOUT_INT_MS
                 setRequestProperty("Accept", "application/octet-stream")
             }
             val code = conn.responseCode
