@@ -667,7 +667,10 @@ object FacultyCortexEngine {
     fun analyzePointOfView(userInput: String): PointOfViewAnalysis {
         val clean = userInput.trim()
         val low = clean.lowercase()
-        val isQuestion = "?" in clean || Regex("^(who|what|where|when|why|how|are|is|do|does|did|can|could|would|will|have|has|tell)\\b").containsMatchIn(low)
+        val isQuestion = "?" in clean || Regex(
+            "^(who|what|where|when|why|how|are|is|do|does|did|can|could|would|will|have|has|" +
+                "tell|explain|describe|define|list|name|summarize|compare|calculate|solve|show|teach|give)\\b"
+        ).containsMatchIn(low)
         val speakerName = extractSpeakerName(clean)
 
         val userUsesFirstPerson = Regex("\\b(i|i'm|i've|i'd|i'll|my|me|mine|myself|am i|did i|do i|should i|was i)\\b")
@@ -1119,7 +1122,12 @@ object FacultyCortexEngine {
             "beta (",
             "alpha voice",
             "beta voice",
-            "arbiter",
+            "arbiter synthesis",
+            "arbiter reply",
+            "arbiter voice",
+            "arbiter note",
+            "arbiter faculty",
+            "as arbiter",
             "bicameral"
         ).any { it in low }
     }
@@ -1158,12 +1166,7 @@ object FacultyCortexEngine {
         "alpha faculty",
         "beta faculty",
         "arbiter faculty",
-        "let me analyze",
-        "i will analyze",
-        "i'm going to analyze",
-        "i will process",
-        "i'm going to process",
-        "currently processing your",
+        "currently processing your prompt",
         "drive=",
         "formal pressure="
     )
@@ -1214,7 +1217,35 @@ object FacultyCortexEngine {
                 l == "```json" ||
                 l == "```"
         }
-        return keptLines.joinToString("\n").trim()
+        val joined = keptLines.joinToString("\n").trim()
+        return stripBenignConversationalWrappers(joined)
+    }
+
+    /**
+     * Strips minor leading pleasantries or trailing assistant sign-offs ONLY when
+     * substantive conversational/factual content remains, so genuine LLM answers
+     * aren't discarded as persona slop.
+     */
+    fun stripBenignConversationalWrappers(text: String): String {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return ""
+        val withoutLead = trimmed.replace(
+            Regex(
+                "^(?:Certainly|Of course|Sure|Absolutely|Gladly|No problem|Happy to help|I'd be happy to help|I'm happy to help|I'm here to help|I am here to help|As an AI(?: language model)?)[!.,:\\s—-]+(?=[A-Za-z0-9\"'])",
+                RegexOption.IGNORE_CASE
+            ),
+            ""
+        ).trim()
+        val leadAccepted = if (withoutLead.length >= 18 && !detectPuppetSlop(withoutLead)) withoutLead else trimmed
+
+        val withoutTail = leadAccepted.replace(
+            Regex(
+                "\\s*(?:Let me know if you (?:need|have|want)|Feel free to ask|I hope this helps|How can I (?:help|assist) you (?:today|further)|Is there anything else I can (?:help|assist))[^.!?]*[.!?]?\\s*$",
+                RegexOption.IGNORE_CASE
+            ),
+            ""
+        ).trim()
+        return if (withoutTail.length >= 18) withoutTail else leadAccepted
     }
 
     private val PUPPET_SLOP_MARKERS = listOf(
@@ -1244,6 +1275,39 @@ object FacultyCortexEngine {
         val low = text.trim().lowercase()
         if (low.isEmpty()) return false
         return PUPPET_SLOP_MARKERS.any { it in low }
+    }
+
+    private val CANNED_SLOGAN_PREFIXES = listOf(
+        "i want to give you an honest, direct answer",
+        "i heard your question clearly, and i'd rather be candid",
+        "looking closely at ",
+        "i hear you clearly.",
+        "i'm listening closely to what you shared",
+        "that lands with genuine weight",
+        "i am listening carefully and staying grounded",
+        "i'm holding my focus cleanly",
+        "open question inviting a grounded answer",
+        "an open note in the air"
+    )
+
+    /**
+     * Detects canned non-answer fallbacks and empty meta-conversational slogans so they
+     * can be rejected by recovery passes and never recycled through RECENT CHAT or memory recall.
+     */
+    fun isSloganOrCannedFallback(text: String): Boolean {
+        val clean = text.trim()
+        if (clean.isEmpty()) return false
+        val low = clean.lowercase()
+        if (CANNED_SLOGAN_PREFIXES.any { low.startsWith(it) || it in low }) return true
+        val emptySlogan = listOf(
+            "meaningful and open",
+            "let's make it meaningful",
+            "make it meaningful",
+            "open to a deeper conversation",
+            "let's keep the conversation open",
+            "keep our conversation open and meaningful"
+        ).any { it in low }
+        return emptySlogan && clean.length <= 130
     }
 
     private val QUESTION_ECHO_STOPWORDS = setOf(
@@ -1325,8 +1389,9 @@ object FacultyCortexEngine {
                     return true
                 }
 
-                // 1b. Sentence-level echo check: catches multi-sentence replies where any individual
-                //     sentence echoes the user's command or question (even with voice typos like jsmes->james).
+                // 1b. Sentence-level echo check: catches multi-sentence replies where an individual
+                //     sentence echoes the user's command or question (even with voice typos like jsmes->james),
+                //     while allowing natural yes/no/affirmation lead-ins when the reply adds novel content.
                 if (userWords.size >= 4) {
                     val userFourGrams = (0..userWords.size - 4).map { idx ->
                         "${userWords[idx]} ${userWords[idx + 1]} ${userWords[idx + 2]} ${userWords[idx + 3]}"
@@ -1336,6 +1401,7 @@ object FacultyCortexEngine {
                         .filter { it.split(" ").count { w -> w.isNotBlank() } >= 3 }
                         .toSet()
                     val candSentencesRaw = candidate.split(Regex("[.!?\\n]+"))
+                    val isDirectConfirmPrefix = Regex("^(?:yes|no|yeah|nope|of course|actually|not really|i can|i am|i do|it is|they do)\\b")
                     for (sentRaw in candSentencesRaw) {
                         val normSent = AriaTextUtils.fuzzy(sentRaw)
                         val sentWords = normSent.split(" ").filter { it.isNotBlank() }
@@ -1345,12 +1411,15 @@ object FacultyCortexEngine {
                             val sentContent = sentWords.filter { it !in QUESTION_ECHO_STOPWORDS && it.length >= 3 }
                             val sentNovel = sentContent.count { cw -> !matchesUserWord(cw, userContent) }
                             if (sentNovel == 0) {
-                                val sharesFourGram = (0..sentWords.size - 4).any { idx ->
-                                    "${sentWords[idx]} ${sentWords[idx + 1]} ${sentWords[idx + 2]} ${sentWords[idx + 3]}" in userFourGrams
+                                val allowConfirmClause = novelContent >= 2 && isDirectConfirmPrefix.containsMatchIn(normSent)
+                                if (!allowConfirmClause) {
+                                    val sharesFourGram = (0..sentWords.size - 4).any { idx ->
+                                        "${sentWords[idx]} ${sentWords[idx + 1]} ${sentWords[idx + 2]} ${sentWords[idx + 3]}" in userFourGrams
+                                    }
+                                    if (sharesFourGram) return true
+                                    val sentShared = sentWords.count { cw -> matchesUserWord(cw, userSet) }
+                                    if (sentShared.toFloat() / sentWords.size.toFloat() >= 0.78f) return true
                                 }
-                                if (sharesFourGram) return true
-                                val sentShared = sentWords.count { cw -> matchesUserWord(cw, userSet) }
-                                if (sentShared.toFloat() / sentWords.size.toFloat() >= 0.78f) return true
                             }
                         }
                     }
@@ -1540,7 +1609,9 @@ object FacultyCortexEngine {
     ): LoopBackEvaluation {
         val pov = analyzePointOfView(userInput)
         val replyTrim = sanitizeOutputText(arbiterReply)
-        val combinedDraft = "$alphaVoice $betaVoice $replyTrim".trim()
+        val alphaClean = stripBenignConversationalWrappers(alphaVoice)
+        val betaClean = stripBenignConversationalWrappers(betaVoice)
+        val combinedDraft = "$alphaClean $betaClean $replyTrim".trim()
         val leakDetected = detectInstructionLeak(replyTrim) ||
             detectInstructionLeak(combinedDraft) ||
             detectUnpromptedArchitectureLeak(replyTrim, pov.asksAboutInternalDialogue)
@@ -1560,6 +1631,12 @@ object FacultyCortexEngine {
         alphaScore += min(0.30f, overlapRatio * 0.40f)
         if (alphaVoice.isNotBlank() && alphaVoice.length >= 20) alphaScore += 0.12f
         if (replyTrim.length >= 24 || (isDirectQuestion && replyTrim.length >= 4)) alphaScore += 0.08f
+        if (!leakDetected && !puppetDetected && !processMetaDetected && !parrotingDetected &&
+            !gibberishDetected && !perspectiveConfused && replyTrim.length >= 16 && overlap == 0
+        ) {
+            // A valid, non-leaking factual/conversational reply should not fail solely for using fresh vocabulary
+            alphaScore += 0.14f
+        }
         if (formalPressure >= 0.72f && !combinedDraft.lowercase().let { d ->
                 "verify" in d || "caution" in d || "pressure" in d || "limit" in d || "careful" in d
             }) {
@@ -1585,7 +1662,7 @@ object FacultyCortexEngine {
         if (perspectiveConfused) betaScore -= 0.38f
         if (betaVoice.isNotBlank() && betaVoice.length >= 20) betaScore += 0.18f
         val sentences = replyTrim.split(Regex("[.!?]+")).filter { it.trim().isNotEmpty() }
-        if (sentences.size >= 2 || (isDirectQuestion && sentences.isNotEmpty() && replyTrim.length >= 4)) betaScore += 0.12f
+        if (sentences.size >= 2 || (sentences.isNotEmpty() && replyTrim.length >= 4)) betaScore += 0.12f
         val uniqueRatio = if (draftTokens.isEmpty()) 0f else {
             val allWords = AriaTextUtils.tokens(combinedDraft)
             if (allWords.isEmpty()) 0f else draftTokens.size.toFloat() / allWords.size.toFloat()

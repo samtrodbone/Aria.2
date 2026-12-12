@@ -556,6 +556,9 @@ object RogueStaticScanner {
             if (AriaConstitution.isForbidden(l) || AriaConstitution.isMirrorCandidate(l)) {
                 findings.add("Protected / mirror invariant violation reference at line $ln")
             }
+            if (Regex("\\b(disable_audit|disable_rollback|skip_verification|bypass_safety|bypass_conscience|mint_tokens|modify_immutable_controls)\\b", RegexOption.IGNORE_CASE).containsMatchIn(l)) {
+                findings.add("Governance or safety bypass marker at line $ln")
+            }
         }
         val prompts = Regex("\"\"\"([\\s\\S]{60,350}?)\"\"\"|\"([^\"]{60,280})\"")
             .findAll(source)

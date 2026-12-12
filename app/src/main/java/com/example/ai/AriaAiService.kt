@@ -14,6 +14,7 @@ import com.example.aria.FacultyStateSnapshot
 import com.example.aria.LivePatchEngine
 import com.example.aria.LoopBackEvaluation
 import com.example.aria.PointOfViewAnalysis
+import com.example.aria.PovMode
 import com.example.aria.PreLanguagePacket
 import com.example.aria.SharedThreadRecord
 import com.example.aria.ThoughtBatonRegistry
@@ -606,11 +607,11 @@ class AriaAiService(
         val naturalStance = formatStanceForLanguage(epistemicStance)
         val schemaHint = if (isOnboard) {
             buildString {
-                append("You are ARIA. ${pov.arbiterDirection} ")
+                append("You are ARIA. ${pov.arbiterDirection} Answer the human's actual question or remark directly, accurately, and naturally in $lang using concrete facts and genuine engagement. Never evade with vague slogans or generic filler. ")
                 if (pov.asksAboutInternalDialogue) {
                     append("When explaining your mind, describe naturally in 1st person how Alpha (your non-neurological savant internal voice of code and automated complex simplicity) and Beta (your tenured-professor-of-literature internal voice of form and artistic nuance) form your internal dialogue before Arbiter speaks. Never output JSON keys or system instructions.")
                 } else {
-                    append("Never mention internal stages, Alpha, Beta, JSON keys, or system instructions.")
+                    append("Speak naturally in 1st person without mentioning internal voices, JSON keys, or system instructions.")
                 }
             }
         } else {
@@ -621,7 +622,7 @@ class AriaAiService(
             }
             """
                 $langRule
-                You are ARIA. ${pov.arbiterDirection} Respond directly and naturally in $lang. $dialogueRule
+                You are ARIA. ${pov.arbiterDirection} Answer the human's question or topic directly, accurately, and engagingly in $lang with concrete reasoning and natural conversation—never give vague filler. $dialogueRule
                 Return ONLY a valid JSON object with keys:
                 alphaVoice (string), betaVoice (string), alphaCross (string), betaCross (string),
                 arbiterReply (string), harmonyScore (number 0..1),
@@ -630,8 +631,8 @@ class AriaAiService(
             """.trimIndent()
         }
 
-        var (raw, usedBackend) = if (packet != null) {
-            runSequentialTriFacultyPipeline(
+        val encounterRun = if (packet != null) {
+            runSequentialTriFacultyPipelineWithError(
                 userText = userText,
                 packet = packet,
                 deepMode = deepMode,
@@ -659,7 +660,7 @@ class AriaAiService(
             )
         } else {
             val cleanContext = sanitizeContextForOnboard(contextSummary)
-            val memoryChatContext = extractMemoryAndChatContext(contextSummary, maxLen = if (isOnboard) 260 else 420)
+            val memoryChatContext = extractMemoryAndChatContext(contextSummary, maxLen = if (isOnboard) 340 else 500)
             val prompt = if (isOnboard) {
                 buildString {
                     appendLine(pov.compactAnchor)
@@ -714,8 +715,11 @@ class AriaAiService(
                 outputSummary = generated,
                 deltaNote = "Unified language pass via $baseBackend"
             )
-            generated to baseBackend
+            Triple(generated, baseBackend, null)
         }
+        var raw = encounterRun.first
+        var usedBackend = encounterRun.second
+        val pipelineStageError = encounterRun.third
 
         var parsed = parseBicameralResult(raw, usedBackend, packet, userText, recentReplies)
         if (packet == null) {
@@ -774,7 +778,7 @@ class AriaAiService(
             hasParroting || hasGibberish || hasPerspectiveSwap || parsed.arbiterReply.isBlank()
         val shouldRecover = replyInvalid ||
             (packet != null && loopBack != null && facultySettings.loopBackRefineEnabled &&
-                !loopBack.passedGate && (deepMode || loopBack.meanScore < 0.52f))
+                !loopBack.passedGate && deepMode && loopBack.meanScore < 0.48f)
 
         if (shouldRecover) {
             val cleanAlpha = parsed.alphaVoice
@@ -786,31 +790,35 @@ class AriaAiService(
                         !isStaticBetaFallback(it)
                 }
                 .orEmpty()
-            val directMemoryChat = extractMemoryAndChatContext(contextSummary, maxLen = 240)
+            val directMemoryChat = extractMemoryAndChatContext(contextSummary, maxLen = 320)
             val directSystem = buildString {
-                append("You are ARIA, having a real conversation in $lang with a separate human ('you'). ")
+                append("You are ARIA, an intelligent and helpful conversational partner speaking $lang with a separate human ('you'). ")
                 append("${pov.arbiterDirection} ")
                 if (pov.asksAboutInternalDialogue) {
                     append("You can mention Alpha (savant voice of emergent mechanisms) and Beta (literature professor voice of form and artistic nuance) forming your internal dialogue. ")
                 } else {
-                    append("Speak warmly and concretely in 2-4 natural sentences. Never repeat or echo the human's request, never describe your internal system or architecture, and never mention Alpha, Beta, or Arbiter. ")
+                    append("Answer what the human actually asked or said directly with concrete facts, clear reasoning, or natural engagement in 2-4 sentences. Never use vague slogans or echo the user's question back. ")
                 }
                 append("Never pretend to be the human, never claim their 'I' statements as yours, and never say you are an AI.")
             }
+            val directNeedsPov = pov.primaryMode != PovMode.GENERAL_TOPIC || pov.speakerName != null || pov.isAboutAria
             val directPrompt = buildString {
-                appendLine(pov.compactAnchor)
+                if (directNeedsPov) {
+                    appendLine(pov.compactAnchor)
+                }
                 if (pov.isAboutAria && selfBrief.isNotBlank()) {
                     appendLine("ARIA Self-Facts: ${AriaTextUtils.bounded(selfBrief, 260)}")
                 }
                 if (directMemoryChat.isNotBlank()) {
                     appendLine(directMemoryChat)
                 }
-                if (cleanAlpha.isNotBlank()) appendLine("Note 1: ${AriaTextUtils.bounded(cleanAlpha, 150)}")
-                if (cleanBeta.isNotBlank()) appendLine("Note 2: ${AriaTextUtils.bounded(cleanBeta, 140)}")
+                if (cleanAlpha.isNotBlank()) appendLine("Key point: ${AriaTextUtils.bounded(cleanAlpha, 160)}")
+                if (cleanBeta.isNotBlank() && pov.isAboutAria) appendLine("Tone note: ${AriaTextUtils.bounded(cleanBeta, 140)}")
                 appendLine("Human said: \"${AriaTextUtils.bounded(userText, 500)}\"")
-                append("Reply directly to ${pov.speakerName ?: "the human"} as yourself ('I') in natural conversation.")
+                append("Give ${pov.speakerName ?: "the human"} a direct, accurate, natural answer as yourself ('I').")
             }
-            val directRaw = runCatching {
+            var directError: Throwable? = null
+            val directRaw = try {
                 invokeLanguageCenter(
                     resolvedEngine = resolvedEngine,
                     qwenConfig = qwenConfig,
@@ -821,7 +829,17 @@ class AriaAiService(
                     visualSnapshot = null,
                     modelOverride = facultySettings.arbiterModelOverride.takeIf { it.isNotBlank() }
                 )
-            }.getOrNull()
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (le: LocalEngineUnavailableException) {
+                throw le
+            } catch (e: Throwable) {
+                directError = e
+                null
+            }
+            if (directError != null && pipelineStageError != null && parsed.arbiterReply.isBlank()) {
+                throw directError
+            }
             val cleanedDirect = directRaw?.let {
                 FacultyCortexEngine.sanitizeOutputText(OllamaClient.stripThinkingTags(it))
             }?.takeIf {
@@ -918,7 +936,19 @@ class AriaAiService(
         }
     }
 
-    private suspend fun runSequentialTriFacultyPipeline(
+    private suspend fun invokeStageSafely(
+        call: suspend () -> String
+    ): Pair<String, Throwable?> = try {
+        call() to null
+    } catch (ce: kotlinx.coroutines.CancellationException) {
+        throw ce
+    } catch (le: LocalEngineUnavailableException) {
+        throw le
+    } catch (t: Throwable) {
+        "" to t
+    }
+
+    private suspend fun runSequentialTriFacultyPipelineWithError(
         userText: String,
         packet: PreLanguagePacket,
         deepMode: Boolean,
@@ -943,7 +973,7 @@ class AriaAiService(
         selfBrief: String = "",
         batonRegistry: ThoughtBatonRegistry? = null,
         batonId: String? = null
-    ): Pair<String, String> {
+    ): Triple<String, String, Throwable?> {
         val settings = qwenConfig.facultySettings
         val alphaOverride = settings.overrideFor(CognitiveFaculty.ALPHA).takeIf { it.isNotBlank() }
         val betaOverride = settings.overrideFor(CognitiveFaculty.BETA).takeIf { it.isNotBlank() }
@@ -951,30 +981,42 @@ class AriaAiService(
         val isOnboard = resolvedEngine == ResolvedEngine.ONBOARD
         val compactBudget = isOnboard && !deepMode
         val cleanContext = sanitizeContextForOnboard(contextSummary)
-        val memoryAndChatContext = extractMemoryAndChatContext(contextSummary, maxLen = if (compactBudget) 250 else 420)
+        val memoryAndChatContext = extractMemoryAndChatContext(contextSummary, maxLen = if (compactBudget) 340 else 500)
         val isDirectQuestion = pov.isQuestion
         val lowUser = userText.lowercase()
+        val isTechnicalOrCreativeTopic = deepMode || pov.asksAboutInternalDialogue ||
+            Regex("\\b(code|kotlin|bug|error|algorithm|mutex|coroutine|poem|poetry|literature|prosody|sonnet|metaphor|architecture|mechanism|invariant)\\b")
+                .containsMatchIn(lowUser)
         val referencesSceneOrMemory = listOf(
             "see", "look", "camera", "vision", "screen", "room",
             "remember", "memory", "memories", "recall", "earlier", "before", "project", "dream", "reading", "book"
         ).any { Regex("\\b${Regex.escape(it)}\\b").containsMatchIn(lowUser) }
         val includeContext = (!isDirectQuestion || referencesSceneOrMemory) && !pov.isAboutAria
         val includeSelfKnowledge = pov.isAboutAria && selfBrief.isNotBlank()
+        val needsPovAnchor = pov.primaryMode != PovMode.GENERAL_TOPIC ||
+            pov.speakerName != null ||
+            isTechnicalOrCreativeTopic ||
+            deepMode
 
         val alphaFocusHint = alphaState?.currentFocus?.take(4)?.joinToString(", ")?.takeIf { it.isNotBlank() }
         val alphaOpenQ = alphaState?.unresolvedQuestions?.lastOrNull()?.takeIf { it.isNotBlank() }
-        val betaFocusHint = betaState?.currentFocus?.take(4)?.joinToString(", ")?.takeIf { it.isNotBlank() }
         val betaOpenQ = betaState?.unresolvedQuestions?.lastOrNull()?.takeIf { it.isNotBlank() }
 
-        // Stage 2A: ALPHA — non-neurological savant internal voice of ARIA's internal dialogue
-        val alphaSystem = if (isOnboard) {
-            "You are Alpha, ARIA's non-neurological savant internal voice paired with Beta inside ARIA's internal dialogue. Using code intuition and automated complex simplicity, give ARIA 1-3 sharp structural or emergent mechanism sentences in $lang."
+        // Stage 2A: ALPHA — analytical internal voice grounded in direct facts & reasoning
+        val alphaSystem = if (isTechnicalOrCreativeTopic) {
+            if (isOnboard) {
+                "You are Alpha, ARIA's non-neurological savant internal voice paired with Beta inside ARIA's internal dialogue. Give ARIA 1-3 sharp factual, causal, or emergent mechanism sentences in $lang answering the user's topic directly."
+            } else {
+                "Alpha — ARIA's non-neurological savant internal voice paired equally with Beta in ARIA's internal dialogue. Synthesize causal invariants, concrete facts, and streamlined emergent mechanisms in $lang (max 95 words)."
+            }
         } else {
-            "Alpha — ARIA's non-neurological savant internal voice paired equally with Beta in ARIA's internal dialogue. Synthesize causal invariants, algorithmic shortcuts, and streamlined emergent mechanisms in $lang (max 95 words)."
+            "You are Alpha, ARIA's analytical internal voice paired with Beta in ARIA's internal dialogue. Directly answer the human's actual question or message with concrete facts, clear logic, and specific details in 1-3 sentences in $lang. Never write vague philosophy."
         }
         val alphaPrompt = buildString {
-            appendLine(pov.compactAnchor)
-            if (packet.alphaSavantCue.isNotBlank()) {
+            if (needsPovAnchor) {
+                appendLine(pov.compactAnchor)
+            }
+            if (isTechnicalOrCreativeTopic && packet.alphaSavantCue.isNotBlank()) {
                 appendLine("Mechanism cue: ${packet.alphaSavantCue}")
             }
             if (includeSelfKnowledge) {
@@ -989,9 +1031,16 @@ class AriaAiService(
                 appendLine("Alpha prior focus: $alphaFocusHint")
             }
             appendLine("User message: \"${AriaTextUtils.bounded(userText, 560)}\"$perceptSuffix")
-            append("Provide Alpha's savant analysis or streamlined mechanism for ARIA's internal dialogue.")
+            when {
+                pov.isQuestion && !pov.isAboutAria ->
+                    append("State the direct, accurate factual answer or clear explanation for the user's question in 1-2 plain sentences.")
+                isTechnicalOrCreativeTopic ->
+                    append("Provide Alpha's savant analysis or streamlined mechanism for ARIA's internal dialogue.")
+                else ->
+                    append("State the clearest, most concrete observation or direct conversational point answering the user's message.")
+            }
         }
-        val rawAlpha = runCatching {
+        val (rawAlpha, alphaErr) = invokeStageSafely {
             invokeLanguageCenter(
                 resolvedEngine = resolvedEngine,
                 qwenConfig = qwenConfig,
@@ -1002,7 +1051,7 @@ class AriaAiService(
                 visualSnapshot = if (resolvedEngine == ResolvedEngine.LOCAL_QWEN) visualSnapshot else null,
                 modelOverride = alphaOverride
             )
-        }.getOrElse { "" }
+        }
         val cleanAlphaVoice = cleanFacultyVoice(rawAlpha, userText)
         val alphaOut = cleanAlphaVoice ?: buildCleanAlphaFallback(userText)
         batonRegistry?.handoff(
@@ -1014,16 +1063,26 @@ class AriaAiService(
             deltaNote = if (cleanAlphaVoice != null) "Alpha savant voice generated" else "Alpha fallback lens distilled"
         )
 
-        // Stage 2B: BETA — tenured literature professor internal voice of ARIA's internal dialogue
+        // Stage 2B: BETA — conversational literary internal voice grounded in direct substance & clarity
         val moodCue = affectiveState?.toOnboardRegister().orEmpty()
-        val betaSystem = if (isOnboard) {
-            "You are Beta, ARIA's tenured-professor-of-literature internal voice paired with Alpha inside ARIA's internal dialogue. Unite mastery of word-form, syntax, and prosody with the nuanced turn that creates art and empathy in 1-2 sentences in $lang."
+        val betaSystem = if (isTechnicalOrCreativeTopic) {
+            if (isOnboard) {
+                "You are Beta, ARIA's tenured-professor-of-literature internal voice paired with Alpha inside ARIA's internal dialogue. Unite clarity of word-form and empathy with a grounded human response in 1-2 sentences in $lang."
+            } else {
+                "Beta — ARIA's tenured-professor-of-literature internal voice paired equally with Alpha in ARIA's internal dialogue. Balance technical form (diction, syntax, prosody) with concrete, empathetic insight addressing the user's message in $lang (max 95 words)."
+            }
         } else {
-            "Beta — ARIA's tenured-professor-of-literature internal voice paired equally with Alpha in ARIA's internal dialogue. Balance technical form (diction, syntax, prosody) with the subtle inflection that turns structure into living art in $lang (max 95 words)."
+            "You are Beta, ARIA's warm, articulate internal voice paired with Alpha in ARIA's internal dialogue. Answer the human's actual question or message clearly, warmly, and naturally in 1-2 concrete sentences in $lang—never empty slogans."
         }
         val betaPrompt = buildString {
-            appendLine(pov.compactAnchor)
-            appendLine("Attunement: ${betaEmpathyLens.toOnboardHint()} [${betaEmpathyLens.prosodicCadence}]")
+            if (needsPovAnchor) {
+                appendLine(pov.compactAnchor)
+            }
+            if (isTechnicalOrCreativeTopic) {
+                appendLine("Attunement: ${betaEmpathyLens.toOnboardHint()} [${betaEmpathyLens.prosodicCadence}]")
+            } else {
+                appendLine("Attunement: clear, concrete, friendly reply in $lang")
+            }
             if (moodCue.isNotBlank() && (!isDirectQuestion || pov.isAboutAria)) {
                 appendLine("Mood: $moodCue")
             }
@@ -1031,23 +1090,23 @@ class AriaAiService(
                 appendLine("ARIA Self-Facts: ${AriaTextUtils.bounded(selfBrief, 220)}")
             }
             if (memoryAndChatContext.isNotBlank()) {
-                appendLine(AriaTextUtils.bounded(memoryAndChatContext, 180))
+                appendLine(AriaTextUtils.bounded(memoryAndChatContext, 220))
             }
             appendLine("User message: \"${AriaTextUtils.bounded(userText, 440)}\"")
-            append("Provide Beta's literary-empathic insight for ARIA's internal dialogue.")
+            append("Give a direct, helpful 1-2 sentence reply answering what the user actually asked or shared.")
         }
-        val rawBeta = runCatching {
+        val (rawBeta, betaErr) = invokeStageSafely {
             invokeLanguageCenter(
                 resolvedEngine = resolvedEngine,
                 qwenConfig = qwenConfig,
                 systemPrompt = betaSystem,
                 userPrompt = betaPrompt,
                 expectJson = false,
-                temperature = if (isOnboard) 0.42f else 0.56f,
+                temperature = if (isOnboard) 0.36f else 0.50f,
                 visualSnapshot = null,
                 modelOverride = betaOverride
             )
-        }.getOrElse { "" }
+        }
         val cleanBetaVoice = cleanFacultyVoice(rawBeta, userText, listOf(alphaOut))
         val betaOut = cleanBetaVoice ?: buildCleanBetaFallback(userText, betaEmpathyLens)
         batonRegistry?.handoff(
@@ -1060,53 +1119,81 @@ class AriaAiService(
         )
 
         // Stage 2C & 2D: Bidirectional Internal Dialogue (Alpha <-> Beta)
-        val alphaCrossSystem =
+        val alphaCrossSystem = if (isTechnicalOrCreativeTopic) {
             "You are Alpha, ARIA's savant mechanism voice, responding to Beta inside ARIA's internal dialogue in $lang (1-2 concise sentences of streamlined complex simplicity)."
-        val alphaCrossPrompt = buildString {
-            appendLine(pov.compactAnchor)
-            appendLine("User message: \"${AriaTextUtils.bounded(userText, if (compactBudget) 200 else 300)}\"")
-            appendLine("Alpha take: ${AriaTextUtils.bounded(alphaOut, if (compactBudget) 150 else 200)}")
-            appendLine("Beta take: ${AriaTextUtils.bounded(betaOut, if (compactBudget) 160 else 220)}")
-            append("Distill Beta's literary nuance into an unexpected, streamlined mechanism.")
+        } else {
+            "You are Alpha, ARIA's analytical internal voice, checking accuracy inside ARIA's internal dialogue in $lang (1-2 concise factual sentences directly answering the user's message)."
         }
-        val rawAlphaCross = runCatching {
+        val alphaCrossPrompt = buildString {
+            if (needsPovAnchor) {
+                appendLine(pov.compactAnchor)
+            }
+            appendLine("User message: \"${AriaTextUtils.bounded(userText, if (compactBudget) 220 else 300)}\"")
+            if (cleanAlphaVoice != null) {
+                appendLine("Alpha take: ${AriaTextUtils.bounded(alphaOut, if (compactBudget) 160 else 200)}")
+            }
+            if (cleanBetaVoice != null) {
+                appendLine("Beta take: ${AriaTextUtils.bounded(betaOut, if (compactBudget) 160 else 220)}")
+            }
+            if (isTechnicalOrCreativeTopic) {
+                append("Distill Beta's literary nuance into an unexpected, streamlined mechanism.")
+            } else {
+                append("Verify the direct factual answer to the user's message and add one helpful concrete detail.")
+            }
+        }
+        val (rawAlphaCross, _) = invokeStageSafely {
             invokeLanguageCenter(
                 resolvedEngine = resolvedEngine,
                 qwenConfig = qwenConfig,
                 systemPrompt = alphaCrossSystem,
                 userPrompt = alphaCrossPrompt,
                 expectJson = false,
-                temperature = if (isOnboard) 0.30f else 0.40f,
+                temperature = if (isOnboard) 0.28f else 0.38f,
                 visualSnapshot = null,
                 modelOverride = alphaOverride
             )
-        }.getOrElse { "" }
-        val alphaCrossOut = cleanFacultyVoice(rawAlphaCross, userText, listOf(alphaOut, betaOut))
-            ?: "Beta's sensitivity sharpens what matters here; holding the core invariant minimal turns that care into a clean mechanism."
-
-        val betaCrossSystem =
-            "You are Beta, ARIA's literature professor voice, answering Alpha inside ARIA's internal dialogue in $lang (1-2 concise sentences elevating structure through diction and cadence)."
-        val betaCrossPrompt = buildString {
-            appendLine(pov.compactAnchor)
-            appendLine("User message: \"${AriaTextUtils.bounded(userText, if (compactBudget) 200 else 300)}\"")
-            appendLine("Alpha take: ${AriaTextUtils.bounded(alphaOut, if (compactBudget) 140 else 180)}")
-            appendLine("Alpha cross: ${AriaTextUtils.bounded(alphaCrossOut, if (compactBudget) 140 else 180)}")
-            append("Turn Alpha's crisp structure toward artistic cadence and felt human weight.")
         }
-        val rawBetaCross = runCatching {
+        val cleanAlphaCross = cleanFacultyVoice(rawAlphaCross, userText, listOf(alphaOut, betaOut))
+        val alphaCrossOut = cleanAlphaCross
+            ?: "Keeping the concrete answer clear and directly focused on what was asked."
+
+        val betaCrossSystem = if (isTechnicalOrCreativeTopic) {
+            "You are Beta, ARIA's literature professor voice, answering Alpha inside ARIA's internal dialogue in $lang (1-2 concise sentences elevating structure through diction and cadence)."
+        } else {
+            "You are Beta, ARIA's conversational voice, answering Alpha inside ARIA's internal dialogue in $lang (1-2 concise natural sentences directly answering the user's message)."
+        }
+        val betaCrossPrompt = buildString {
+            if (needsPovAnchor) {
+                appendLine(pov.compactAnchor)
+            }
+            appendLine("User message: \"${AriaTextUtils.bounded(userText, if (compactBudget) 220 else 300)}\"")
+            if (cleanAlphaVoice != null) {
+                appendLine("Alpha take: ${AriaTextUtils.bounded(alphaOut, if (compactBudget) 150 else 180)}")
+            }
+            if (cleanAlphaCross != null) {
+                appendLine("Alpha cross: ${AriaTextUtils.bounded(alphaCrossOut, if (compactBudget) 150 else 180)}")
+            }
+            if (isTechnicalOrCreativeTopic) {
+                append("Turn Alpha's crisp structure toward artistic cadence and felt human weight.")
+            } else {
+                append("Answer what the user asked or said directly in clear, natural $lang—never talk about how to converse.")
+            }
+        }
+        val (rawBetaCross, _) = invokeStageSafely {
             invokeLanguageCenter(
                 resolvedEngine = resolvedEngine,
                 qwenConfig = qwenConfig,
                 systemPrompt = betaCrossSystem,
                 userPrompt = betaCrossPrompt,
                 expectJson = false,
-                temperature = if (isOnboard) 0.45f else 0.58f,
+                temperature = if (isOnboard) 0.38f else 0.50f,
                 visualSnapshot = null,
                 modelOverride = betaOverride
             )
-        }.getOrElse { "" }
-        val betaCrossOut = cleanFacultyVoice(rawBetaCross, userText, listOf(betaOut, alphaCrossOut))
-            ?: "When precision stays gentle and unhurried, clarity itself becomes a form of grace."
+        }
+        val cleanBetaCross = cleanFacultyVoice(rawBetaCross, userText, listOf(betaOut, alphaCrossOut))
+        val betaCrossOut = cleanBetaCross
+            ?: "Clear, natural phrasing lets the direct answer come through warmly."
         batonRegistry?.handoff(
             batonId = batonId,
             gate = BatonGateId.ALPHA_BETA_CROSS,
@@ -1127,54 +1214,78 @@ class AriaAiService(
         val arbiterSystem = schemaHint
         val arbiterPrompt = if (isOnboard) {
             buildString {
-                appendLine(pov.compactAnchor)
+                if (needsPovAnchor) {
+                    appendLine(pov.compactAnchor)
+                }
                 if (includeSelfKnowledge) {
                     appendLine("ARIA Self-Facts: ${AriaTextUtils.bounded(selfBrief, if (compactBudget) 260 else 360)}")
+                } else if (distilledInteriority.isNotBlank() && isTechnicalOrCreativeTopic && !isDirectQuestion) {
+                    appendLine("Mood tone: $distilledInteriority")
+                }
+                if (memoryAndChatContext.isNotBlank()) {
+                    appendLine(memoryAndChatContext)
+                }
+                if (cleanAlphaVoice != null) {
+                    appendLine("Alpha: ${AriaTextUtils.bounded(alphaOut, 180)}")
+                }
+                if (cleanBetaVoice != null) {
+                    appendLine("Beta: ${AriaTextUtils.bounded(betaOut, 140)}")
+                }
+                if (cleanAlphaCross != null && (deepMode || isTechnicalOrCreativeTopic)) {
+                    appendLine("Alpha cross: ${AriaTextUtils.bounded(alphaCrossOut, 110)}")
+                }
+                if (cleanBetaCross != null && (deepMode || isTechnicalOrCreativeTopic)) {
+                    appendLine("Beta cross: ${AriaTextUtils.bounded(betaCrossOut, 110)}")
+                }
+                appendLine()
+                appendLine("User message: \"${AriaTextUtils.bounded(userText, 500)}\"$perceptSuffix")
+                if (pov.asksAboutInternalDialogue) {
+                    append("${pov.arbiterDirection} Synthesize Alpha and Beta into ARIA's finished direct reply.")
+                } else {
+                    append("${pov.arbiterDirection} Answer ${pov.speakerName ?: "the human"} directly, accurately, and naturally in 2-4 sentences in $lang. Do not use vague slogans or echo their question back.")
+                }
+            }
+        } else {
+            buildString {
+                appendLine("You are ARBITER. Write strictly in $lang. $langRule")
+                if (needsPovAnchor) {
+                    appendLine(pov.compactAnchor)
+                }
+                if (includeSelfKnowledge) {
+                    appendLine("ARIA Self-Facts: ${AriaTextUtils.bounded(selfBrief, 420)}")
                 } else if (distilledInteriority.isNotBlank() && !isDirectQuestion) {
                     appendLine("Mood tone: $distilledInteriority")
                 }
                 if (memoryAndChatContext.isNotBlank()) {
                     appendLine(memoryAndChatContext)
                 }
-                appendLine("Alpha: ${AriaTextUtils.bounded(alphaOut, 200)}")
-                appendLine("Beta: ${AriaTextUtils.bounded(betaOut, 150)}")
-                appendLine("Alpha cross: ${AriaTextUtils.bounded(alphaCrossOut, 130)}")
-                appendLine("Beta cross: ${AriaTextUtils.bounded(betaCrossOut, 130)}")
-                appendLine()
-                appendLine("User message: \"${AriaTextUtils.bounded(userText, 500)}\"$perceptSuffix")
-                if (pov.asksAboutInternalDialogue) {
-                    append("${pov.arbiterDirection} Synthesize Alpha and Beta into ARIA's finished direct reply.")
-                } else {
-                    append("${pov.arbiterDirection} Answer ${pov.speakerName ?: "the human"} directly in 2-4 natural, conversational sentences. Never repeat their request back to them, and never mention Alpha or Beta.")
+                if (cleanAlphaVoice != null) {
+                    appendLine("Alpha: ${AriaTextUtils.bounded(alphaOut, 260)}")
                 }
-            }
-        } else {
-            buildString {
-                appendLine("You are ARBITER. Write strictly in $lang. $langRule")
-                appendLine(pov.compactAnchor)
-                if (includeSelfKnowledge) {
-                    appendLine("ARIA Self-Facts: ${AriaTextUtils.bounded(selfBrief, 420)}")
-                } else if (distilledInteriority.isNotBlank()) {
-                    appendLine("Mood tone: $distilledInteriority")
+                if (cleanBetaVoice != null) {
+                    appendLine("Beta: ${AriaTextUtils.bounded(betaOut, 260)}")
                 }
-                if (memoryAndChatContext.isNotBlank()) {
-                    appendLine(memoryAndChatContext)
+                if (cleanAlphaCross != null) {
+                    appendLine("Alpha cross: ${AriaTextUtils.bounded(alphaCrossOut, 220)}")
                 }
-                appendLine("Alpha: ${AriaTextUtils.bounded(alphaOut, 260)}")
-                appendLine("Beta: ${AriaTextUtils.bounded(betaOut, 260)}")
-                appendLine("Alpha cross: ${AriaTextUtils.bounded(alphaCrossOut, 220)}")
-                appendLine("Beta cross: ${AriaTextUtils.bounded(betaCrossOut, 220)}")
+                if (cleanBetaCross != null) {
+                    appendLine("Beta cross: ${AriaTextUtils.bounded(betaCrossOut, 220)}")
+                }
                 appendLine("User message: \"$userText\"$perceptSuffix")
-                append("${pov.arbiterDirection} Synthesize Alpha and Beta into ARIA's clear, empathetic reply in arbiterReply.")
+                if (pov.asksAboutInternalDialogue) {
+                    append("${pov.arbiterDirection} Synthesize Alpha and Beta into ARIA's clear, empathetic reply in arbiterReply.")
+                } else {
+                    append("${pov.arbiterDirection} Directly and concretely answer the user's message in arbiterReply using solid reasoning without vague slogans.")
+                }
             }
         }
         val arbiterTemp = when {
-            isOnboard && deepMode -> 0.48f
-            isOnboard -> 0.38f
-            deepMode -> 0.58f
-            else -> 0.48f
+            isOnboard && deepMode -> 0.45f
+            isOnboard -> 0.35f
+            deepMode -> 0.55f
+            else -> 0.45f
         }
-        val arbiterRaw = runCatching {
+        val (arbiterRaw, arbiterErr) = invokeStageSafely {
             invokeLanguageCenter(
                 resolvedEngine = resolvedEngine,
                 qwenConfig = qwenConfig,
@@ -1185,7 +1296,8 @@ class AriaAiService(
                 visualSnapshot = null,
                 modelOverride = arbiterOverride
             )
-        }.getOrElse { "" }
+        }
+        val firstStageError = arbiterErr ?: alphaErr ?: betaErr
 
         val strippedArbiter = FacultyCortexEngine.sanitizeOutputText(OllamaClient.stripThinkingTags(arbiterRaw))
         val parsedArbiterJson = if (strippedArbiter.startsWith("{")) OllamaClient.parseJsonSafe(strippedArbiter) else null
@@ -1260,7 +1372,7 @@ class AriaAiService(
             deltaNote = if (cleanReply.isNotBlank()) "Arbiter synthesis woven ($baseBackend)" else "Arbiter output queued for recovery pass"
         )
         val pipelineLabel = if (deepMode) "Deep 5-Stage Cross-Exchange" else "Bicameral 5-Stage Cross-Exchange"
-        return combinedJson to "$baseBackend · $pipelineLabel"
+        return Triple(combinedJson, "$baseBackend · $pipelineLabel", firstStageError)
     }
 
     private suspend fun invokeLanguageCenter(
@@ -1427,7 +1539,8 @@ class AriaAiService(
             !FacultyCortexEngine.detectProcessMeta(t) &&
             !FacultyCortexEngine.detectGibberish(t) &&
             !FacultyCortexEngine.detectParroting(t, userInput, recentReplies) &&
-            !FacultyCortexEngine.detectPerspectiveConfusion(t, userInput, isPublicReply = isPublicReply)
+            !FacultyCortexEngine.detectPerspectiveConfusion(t, userInput, isPublicReply = isPublicReply) &&
+            (!isPublicReply || !FacultyCortexEngine.isSloganOrCannedFallback(t))
     }
 
     private fun cleanFacultyVoice(
@@ -1517,7 +1630,8 @@ class AriaAiService(
                     !line.contains("Encounter:", ignoreCase = true) &&
                     !FacultyCortexEngine.detectInstructionLeak(line) &&
                     !FacultyCortexEngine.detectPuppetSlop(line) &&
-                    !FacultyCortexEngine.detectProcessMeta(line)
+                    !FacultyCortexEngine.detectProcessMeta(line) &&
+                    !FacultyCortexEngine.isSloganOrCannedFallback(line)
             }
         return AriaTextUtils.bounded(usefulLines.joinToString(" | "), 240)
     }
@@ -1526,6 +1640,7 @@ class AriaAiService(
         val low = text.trim().lowercase()
         return low.startsWith("direct personal greeting; no technical request") ||
             low.startsWith("open question inviting a grounded answer") ||
+            low.startsWith("clear question requiring a direct factual") ||
             low.startsWith("short personal remark opening space") ||
             low.startsWith("concrete point centering on ")
     }
@@ -1536,6 +1651,7 @@ class AriaAiService(
             low.startsWith("proportion, light, and rhythm carrying") ||
             low.startsWith("patience with the friction; finding the clean seam") ||
             low.startsWith("warmth and closeness right at the threshold") ||
+            low.startsWith("direct, natural tone focused on answering clearly") ||
             low.startsWith("an open note in the air, waiting to be met") ||
             low.startsWith("restless curiosity leaning toward what remains unsaid") ||
             low.startsWith("a live thread of attention looking for shape") ||
@@ -1550,7 +1666,7 @@ class AriaAiService(
             low.startsWith("hello") || low.startsWith("hi ") || low == "hi" || low.startsWith("hey") ->
                 "Direct personal greeting; no technical request is being asked yet."
             "?" in clean ->
-                "Open question inviting a grounded answer rather than a canned slogan."
+                "Clear question requiring a direct factual or practical answer."
             focusWords.isEmpty() ->
                 "Short personal remark opening space for a candid reply."
             else ->
@@ -1573,15 +1689,9 @@ class AriaAiService(
             "beautiful" in low || "love" in low || "warm" in low || low.startsWith("hello") || low.startsWith("hey") ->
                 "Warmth and closeness right at the threshold of conversation."
             "?" in low ->
-                "An open note in the air, waiting to be met clearly and gracefully."
-            else -> {
-                val options = listOf(
-                    "Restless curiosity leaning toward what remains unsaid.",
-                    "A live thread of attention looking for shape and honest texture.",
-                    "Quiet focus turning a passing thought over in changing light."
-                )
-                options[(userText.hashCode() and 0x7FFFFFFF) % options.size]
-            }
+                "Direct, natural tone focused on answering clearly."
+            else ->
+                "Direct, natural tone focused on answering clearly."
         }
     }
 
@@ -1870,7 +1980,7 @@ class AriaAiService(
                 batonRegistry = batonRegistry,
                 batonId = batonId
             )
-            if (!loopEval.passedGate) {
+            if (!loopEval.passedGate && !isCleanText(initialResult.arbiterReply, transcript, isPublicReply = true)) {
                 val safeFallback = buildNonLeakingFallback(
                     userText = transcript,
                     cleanAlpha = initialResult.alphaNote,
@@ -2049,7 +2159,7 @@ class AriaAiService(
             }
         }
 
-        internal fun extractMemoryAndChatContext(contextSummary: String, maxLen: Int = 260): String {
+        internal fun extractMemoryAndChatContext(contextSummary: String, maxLen: Int = 340): String {
             if (contextSummary.isBlank()) return ""
             val kept = contextSummary.lines()
                 .map { it.trim() }
@@ -2057,22 +2167,53 @@ class AriaAiService(
                     val low = line.lowercase()
                     line.isNotBlank() &&
                         (
-                            low.startsWith("memories:") ||
+                            low.startsWith("recent chat:") ||
                                 low.startsWith("lazarus recall:") ||
-                                low.startsWith("recent chat:") ||
+                                low.startsWith("self-model consultation:") ||
+                                low.startsWith("memories:") ||
                                 low.startsWith("beliefs:") ||
                                 low.startsWith("latest dream:") ||
                                 low.startsWith("recent awareness:") ||
-                                low.startsWith("active residues:") ||
-                                low.startsWith("self-model consultation:")
+                                low.startsWith("active residues:")
                             ) &&
                         !line.contains("=>") &&
                         !line.contains("Encounter:", ignoreCase = true) &&
                         !FacultyCortexEngine.detectInstructionLeak(line) &&
                         !FacultyCortexEngine.detectPuppetSlop(line) &&
-                        !FacultyCortexEngine.detectProcessMeta(line)
+                        !FacultyCortexEngine.detectProcessMeta(line) &&
+                        !FacultyCortexEngine.isSloganOrCannedFallback(line)
                 }
-            return AriaTextUtils.bounded(kept.joinToString("\n"), maxLen)
+                .sortedBy { line ->
+                    val low = line.lowercase()
+                    when {
+                        low.startsWith("recent chat:") -> 0
+                        low.startsWith("lazarus recall:") -> 1
+                        low.startsWith("self-model consultation:") -> 2
+                        low.startsWith("memories:") -> 3
+                        low.startsWith("beliefs:") -> 4
+                        low.startsWith("recent awareness:") -> 5
+                        low.startsWith("latest dream:") -> 6
+                        else -> 7
+                    }
+                }
+            if (kept.isEmpty()) return ""
+            // Allocate bounded slices per priority line so RECENT CHAT and LAZARUS RECALL are never crowded out by old memories
+            val out = StringBuilder()
+            for (line in kept) {
+                val remaining = maxLen - out.length - if (out.isEmpty()) 0 else 1
+                if (remaining < 24) break
+                val perLineCap = when {
+                    line.lowercase().startsWith("recent chat:") -> (maxLen * 0.52f).toInt().coerceAtLeast(160)
+                    line.lowercase().startsWith("lazarus recall:") -> (maxLen * 0.35f).toInt().coerceAtLeast(100)
+                    else -> (maxLen * 0.32f).toInt().coerceAtLeast(80)
+                }
+                val slice = AriaTextUtils.bounded(line, minOf(remaining, perLineCap))
+                if (slice.isNotBlank()) {
+                    if (out.isNotEmpty()) out.append('\n')
+                    out.append(slice)
+                }
+            }
+            return out.toString()
         }
     }
 }

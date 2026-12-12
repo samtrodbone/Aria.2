@@ -9,6 +9,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -66,6 +67,8 @@ enum class ResolvedEngine {
     ONBOARD,
     LOCAL_QWEN
 }
+
+class LocalEngineUnavailableException(message: String) : IllegalStateException(message)
 
 data class QwenEndpointConfig(
     val backendMode: AiBackendMode = AiBackendMode.AUTO,
@@ -238,24 +241,76 @@ object OllamaClient {
         }
     }
 
+    fun isExpectedUnavailableError(error: Throwable): Boolean {
+        if (error is LocalEngineUnavailableException) return true
+        val msg = formatThrowableDetail(error).lowercase()
+        return "no onboard model is loaded" in msg ||
+            "lan qwen server unreachable" in msg ||
+            "download in progress" in msg ||
+            "no .litertlm model is loaded" in msg
+    }
+
+    private suspend fun ensureOnboardReady(
+        onboard: OnboardLlmEngine?,
+        preferGpu: Boolean
+    ): Boolean {
+        if (onboard == null) return false
+        if (onboard.isReady()) return true
+        val initial = onboard.state.value
+        if (initial.downloading) return false
+        if (initial.loading) {
+            repeat(32) {
+                delay(250L)
+                if (onboard.isReady()) return true
+                if (!onboard.state.value.loading) return@repeat
+            }
+            if (onboard.isReady()) return true
+        }
+        val latest = onboard.state.value
+        if (latest.installedModels.isEmpty() && latest.errorMessage == null) {
+            withContext(Dispatchers.IO) { onboard.refreshInstalledModels() }
+        }
+        val afterRefresh = onboard.state.value
+        if (!afterRefresh.ready &&
+            !afterRefresh.loading &&
+            !afterRefresh.downloading &&
+            afterRefresh.errorMessage == null &&
+            !afterRefresh.canRecoverCpuSafe &&
+            afterRefresh.installedModels.isNotEmpty()
+        ) {
+            val path = afterRefresh.lastAttemptedModelPath
+                .takeIf { it.isNotBlank() && afterRefresh.installedModels.any { m -> m.path == it } }
+                ?: afterRefresh.installedModels.first().path
+            onboard.loadModel(path, preferGpu = preferGpu)
+        }
+        return onboard.isReady()
+    }
+
     suspend fun resolveEngine(config: QwenEndpointConfig): Pair<ResolvedEngine, String> =
         when (config.backendMode) {
             AiBackendMode.ONBOARD_LITERT -> {
                 val onboard = config.onboardEngine
-                if (onboard == null || !onboard.isReady()) {
-                    throw IllegalStateException(
+                if (!ensureOnboardReady(onboard, config.preferGpu)) {
+                    val dl = onboard?.state?.value
+                    if (dl != null && dl.downloading) {
+                        throw LocalEngineUnavailableException(
+                            "Onboard model download in progress (${(dl.downloadProgress * 100).toInt()}%). Open AI Config (Studio → Self & Config) to track progress."
+                        )
+                    }
+                    throw LocalEngineUnavailableException(
                         "Onboard LLM is selected, but no .litertlm model is loaded. Download or import one in Studio -> Self & Config."
                     )
                 }
-                ResolvedEngine.ONBOARD to "Onboard (${onboard.activeModelLabel()})"
+                val active = checkNotNull(onboard)
+                ResolvedEngine.ONBOARD to "Onboard (${active.activeModelLabel()})"
             }
             AiBackendMode.OLLAMA_QWEN -> {
                 val onboard = config.onboardEngine
                 if (isPhysicalAndroidDevice() && isEmulatorLoopbackHost(config.host)) {
-                    if (onboard != null && onboard.isReady()) {
-                        ResolvedEngine.ONBOARD to "Onboard (${onboard.activeModelLabel()})"
+                    if (ensureOnboardReady(onboard, config.preferGpu)) {
+                        ResolvedEngine.ONBOARD to "Onboard (${checkNotNull(onboard).activeModelLabel()})"
                     } else {
-                        throw IllegalStateException(
+                        throw LocalEngineUnavailableException(
                             "10.0.2.2 only works on an Android Emulator, not on a physical phone. " +
                                 noLocalEngineMessage()
                         )
@@ -266,10 +321,15 @@ object OllamaClient {
             }
             AiBackendMode.AUTO -> {
                 val onboard = config.onboardEngine
-                if (onboard != null && onboard.isReady()) {
-                    ResolvedEngine.ONBOARD to "Onboard (${onboard.activeModelLabel()})"
+                if (ensureOnboardReady(onboard, config.preferGpu)) {
+                    ResolvedEngine.ONBOARD to "Onboard (${checkNotNull(onboard).activeModelLabel()})"
+                } else if (onboard?.state?.value?.downloading == true) {
+                    val pct = (onboard.state.value.downloadProgress * 100).toInt()
+                    throw LocalEngineUnavailableException(
+                        "Onboard Qwen download in progress ($pct%). Open AI Config (Studio → Self & Config) to track progress."
+                    )
                 } else if (isPhysicalAndroidDevice() && isEmulatorLoopbackHost(config.host)) {
-                    throw IllegalStateException(noLocalEngineMessage())
+                    throw LocalEngineUnavailableException(noLocalEngineMessage())
                 } else {
                     val status = checkStatus(
                         rawHost = config.host,
@@ -280,7 +340,7 @@ object OllamaClient {
                     if (status.reachable && status.qwenAvailable) {
                         ResolvedEngine.LOCAL_QWEN to config.localQwenDisplayName()
                     } else {
-                        throw IllegalStateException(noLocalEngineMessage())
+                        throw LocalEngineUnavailableException(noLocalEngineMessage())
                     }
                 }
             }

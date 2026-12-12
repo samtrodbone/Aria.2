@@ -310,10 +310,13 @@ class AriaCoreUnitTest {
                     onboardEngine = null
                 )
             )
-        } catch (e: IllegalStateException) {
+        } catch (e: com.example.ai.LocalEngineUnavailableException) {
             threwOnAuto = e.message?.contains("Studio") == true
+            assertTrue(OllamaClient.isExpectedUnavailableError(e))
         }
-        assertTrue("AUTO with no loaded model or LAN Qwen should throw actionable guidance", threwOnAuto)
+        assertTrue("AUTO with no loaded model or LAN Qwen should throw LocalEngineUnavailableException", threwOnAuto)
+        assertTrue(OllamaClient.isExpectedUnavailableError(java.net.ConnectException("failed to connect to /127.0.0.1:11434")))
+        assertFalse(OllamaClient.isExpectedUnavailableError(NullPointerException("unexpected bug")))
     }
 
     @Test
@@ -2301,7 +2304,179 @@ class AriaCoreUnitTest {
         assertTrue("Final reply must recall real memory", res.arbiterReply.contains("midnight rain"))
         assertFalse("Final reply must never leak architecture or echo command", res.arbiterReply.contains("on-device mind") || res.arbiterReply.contains("Tell James about"))
     }
+
+    @Test
+    fun directQuestionsAndConversationalRepliesPassIntactWithoutOverSuppression() = runBlocking {
+        val scenarios = listOf(
+            "Explain why ice floats" to "Certainly! Ice floats because hydrogen bonds lock water molecules into an open crystalline lattice that is less dense than liquid water. Feel free to ask anything else!",
+            "Who acts as the neutral judge in contract disputes?" to "An impartial arbiter reviews the evidence from both sides and issues a binding decision.",
+            "Can you hold a normal conversation with me?" to "Yes, I can hold a normal conversation. Ask me about science, your day, or whatever is on your mind.",
+            "How should we debug this crash?" to "Let me analyze the stack trace line by line: the null pointer happens before state initialization finishes."
+        )
+
+        for ((question, llmAnswer) in scenarios) {
+            var stageIndex = 0
+            val transport = com.example.ai.LanguageTransport { _, _, _, _, _, _, _, _ ->
+                stageIndex++
+                when (stageIndex) {
+                    1 -> "Direct causal mechanism behind the topic."
+                    2 -> "Clear, warm, attentive conversational presence."
+                    3 -> "Ground the explanation in concrete facts."
+                    4 -> "Keep the pacing natural and direct."
+                    else -> llmAnswer
+                }
+            }
+            val ai = AriaAiService(
+                engineResolver = { ResolvedEngine.ONBOARD to "Mock Onboard" },
+                customTransport = transport
+            )
+            val result = ai.runBicameralEncounter(
+                userText = question,
+                deepMode = false,
+                targetLanguage = "English",
+                contextSummary = "RECENT CHAT: Human: \"Hey\" ; ARIA: \"Hello!\"",
+                formalPressure = 0.25f
+            )
+            assertFalse(
+                "Reply for '$question' should not be replaced with canned fallback: ${result.arbiterReply}",
+                result.backendUsed.contains("[Sanitized]")
+            )
+            val expressed = com.example.aria.ExpressionOrgan.express(
+                candidate = com.example.aria.ExpressionCandidate(
+                    channel = com.example.aria.ExpressionChannel.ENCOUNTER_TEXT,
+                    userInput = question,
+                    cognitiveDraft = result.arbiterReply,
+                    alphaVoice = result.alphaVoice,
+                    betaVoice = result.betaVoice
+                ),
+                context = com.example.aria.AriaExpressionContext(formalPressure = 0.25f)
+            )
+            assertFalse(
+                "ExpressionOrgan must not replace valid answer for '$question' with ORGAN_SYNTHESIS (got ${expressed.decision.verdict}: ${expressed.publicText})",
+                expressed.decision.verdict == com.example.aria.ExpressionGateVerdict.ORGAN_SYNTHESIS
+            )
+            assertFalse(
+                "Public text should not collapse to slogan for '$question'",
+                expressed.publicText.contains("meaningful and open", ignoreCase = true)
+            )
+        }
+    }
+
+    @Test
+    fun extractMemoryAndChatContextPrioritizesRecentChatAndLazarusOverLongMemories() {
+        val longMemories = "MEMORIES: " + List(12) { "old memory detail number $it about studio lights" }.joinToString(" | ")
+        val summary = buildString {
+            appendLine("ACTIVE PROJECTS: Shader (40% -> build)")
+            appendLine(longMemories)
+            appendLine("LAZARUS RECALL: User asked about photosynthesis two minutes ago")
+            appendLine("RECENT CHAT: Human: \"What is chlorophyll?\" ; ARIA: \"It is the green pigment plants use to absorb sunlight.\"")
+        }
+        val compact = AriaAiService.extractMemoryAndChatContext(summary, maxLen = 340)
+        assertTrue("RECENT CHAT must not be truncated away by long MEMORIES", compact.contains("RECENT CHAT:") && compact.contains("chlorophyll"))
+        assertTrue("LAZARUS RECALL must be prioritized ahead of old MEMORIES", compact.contains("LAZARUS RECALL:") && compact.contains("photosynthesis"))
+        val chatIdx = compact.indexOf("RECENT CHAT:")
+        val lazarusIdx = compact.indexOf("LAZARUS RECALL:")
+        val memIdx = compact.indexOf("MEMORIES:")
+        assertTrue("RECENT CHAT must appear before LAZARUS RECALL", chatIdx in 0 until lazarusIdx)
+        if (memIdx >= 0) {
+            assertTrue("LAZARUS RECALL must appear before MEMORIES", lazarusIdx < memIdx)
+        }
+    }
+
+    @Test
+    fun runBicameralEncounterPropagatesRealTransportExceptionsInsteadOfMaskingWithFallback() = runBlocking {
+        val failingTransport = com.example.ai.LanguageTransport { _, _, _, _, _, _, _, _ ->
+            throw IllegalStateException("Local model inference timed out")
+        }
+        val ai = AriaAiService(
+            engineResolver = { ResolvedEngine.ONBOARD to "Mock Onboard" },
+            customTransport = failingTransport
+        )
+        var thrown: Throwable? = null
+        try {
+            ai.runBicameralEncounter(
+                userText = "Why is the sky blue?",
+                deepMode = false,
+                targetLanguage = "English",
+                contextSummary = "",
+                formalPressure = 0.25f
+            )
+        } catch (t: Throwable) {
+            thrown = t
+        }
+        assertNotNull("Real transport exceptions must propagate instead of emitting fake fallback", thrown)
+        assertTrue(
+            "Expected original timeout error message, got ${thrown?.message}",
+            thrown?.message?.contains("timed out") == true
+        )
+    }
+
+    @Test
+    fun sloganEvasionTriggersRecoveryAndPoisonedSlogansArePurgedFromContext() = runBlocking {
+        val capturedPrompts = mutableListOf<String>()
+        var stage = 0
+        val transport = com.example.ai.LanguageTransport { _, _, systemPrompt, userPrompt, _, _, _, _ ->
+            stage++
+            capturedPrompts.add("$systemPrompt\n$userPrompt")
+            when (stage) {
+                1 -> "Rayleigh scattering scatters shorter blue wavelengths of sunlight more strongly than red wavelengths."
+                2 -> "" // simulate failed Beta so no Beta fallback slogan leaks into Arbiter prompt
+                3 -> ""
+                4 -> ""
+                5 -> "Let's make it meaningful and open." // simulate slogan drift in stage 5
+                else -> "The sky looks blue because gases in Earth's atmosphere scatter shorter blue wavelengths of sunlight in every direction more than longer red wavelengths."
+            }
+        }
+        val ai = AriaAiService(
+            engineResolver = { ResolvedEngine.ONBOARD to "Mock Onboard" },
+            customTransport = transport
+        )
+        val res = ai.runBicameralEncounter(
+            userText = "Why is the sky blue?",
+            deepMode = false,
+            targetLanguage = "English",
+            contextSummary = buildString {
+                appendLine("RECENT CHAT: Human: \"Hi\" ; ARIA: \"Let's make it meaningful and open.\"")
+                appendLine("LAZARUS RECALL: Human said: \"Explain gravity\" | I replied: \"I want to give you an honest, direct answer rather than guess.\"")
+                appendLine("MEMORIES: We talked about planetary atmospheres yesterday.")
+            },
+            formalPressure = 0.2f
+        )
+
+        assertTrue(
+            "Expected recovery to deliver the concrete atmospheric scattering answer, got: ${res.arbiterReply}",
+            res.arbiterReply.contains("Rayleigh") || res.arbiterReply.contains("scatter")
+        )
+        assertFalse(
+            "Empty slogan 'meaningful and open' must be rejected",
+            res.arbiterReply.contains("meaningful and open", ignoreCase = true)
+        )
+        assertFalse(
+            "Poisoned RECENT CHAT slogan must be filtered out of prompts",
+            capturedPrompts[0].contains("meaningful and open", ignoreCase = true)
+        )
+        assertFalse(
+            "Poisoned LAZARUS RECALL fallback must be filtered out of prompts",
+            capturedPrompts[0].contains("rather than guess", ignoreCase = true)
+        )
+        assertFalse(
+            "Arbiter prompt must not inject static Beta fallback slogan when Beta stage produced nothing",
+            capturedPrompts[4].contains("An open note in the air", ignoreCase = true)
+        )
+        assertFalse(
+            "General factual onboard Arbiter prompt must not negative-prime 'Alpha' or 'Beta'",
+            capturedPrompts[4].contains("never mention Alpha", ignoreCase = true)
+        )
+        assertFalse(
+            "Lazarus must reject poisoned slogan memories",
+            com.example.aria.LazarusCorpusCallosum.isUsefulMemoryContent(
+                "Human said: \"Hi\" | I replied: \"Let's make it meaningful and open.\""
+            )
+        )
+    }
 }
+
+
 
 
 

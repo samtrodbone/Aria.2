@@ -434,12 +434,17 @@ class FormalKernel {
 
     fun requireHistoryIntegrity(): Pair<Boolean, String> {
         if (history.isEmpty()) return true to "History clean (genesis)."
-        val monotonic = history.zipWithNext().all { (a, b) -> b.n > a.n }
-        return if (monotonic) {
-            true to "History verified: ${history.size} append-only receipts, monotonic n=$stepN."
-        } else {
-            false to "History sequence monotonicity violation detected."
+        val badSeq = history.first().n < 1 || history.zipWithNext().any { (a, b) -> b.n <= a.n }
+        if (badSeq) {
+            return false to "History sequence monotonicity violation detected."
         }
+        val badDigest = history.firstOrNull {
+            it.priorKernelHash.isBlank() || it.successorStateHash.isBlank() || it.certificate.isBlank()
+        }
+        if (badDigest != null) {
+            return false to "History receipt #${badDigest.n} has blank digest or certificate."
+        }
+        return true to "History verified: ${history.size} append-only receipts, monotonic n=$stepN."
     }
 
     fun formalObserve(material: String): String {

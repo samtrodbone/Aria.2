@@ -8,6 +8,7 @@ import com.example.ai.AriaExtendedAiService
 import com.example.ai.OllamaClient
 import com.example.ai.OnboardLlmEngine
 import com.example.ai.QwenEndpointConfig
+import com.example.aria.AdversarialEvalSuite
 import com.example.aria.AriaConstitution
 import com.example.aria.AriaExpressionContext
 import com.example.aria.AriaGoal
@@ -16,12 +17,18 @@ import com.example.aria.AriaInterest
 import com.example.aria.AriaTestHarness
 import com.example.aria.AriaTextUtils
 import com.example.aria.AriaTrait
+import com.example.aria.AttestationRole
+import com.example.aria.AttestationService
+import com.example.aria.AuditStream
 import com.example.aria.AutonomousSelfhoodEngine
+import com.example.aria.AutonomyGovernanceEngine
+import com.example.aria.AutonomyPolicyEngine
 import com.example.aria.BatonGateId
 import com.example.aria.BatonHopStatus
 import com.example.aria.BeliefEvidenceRelation
 import com.example.aria.BeliefRevisionEngine
 import com.example.aria.BuiltinCapabilities
+import com.example.aria.CapabilityScope
 import com.example.aria.CreativeObserver
 import com.example.aria.EmpiricalSelfModEngine
 import com.example.aria.ExpressionCandidate
@@ -113,7 +120,9 @@ class AriaExtendedController(
     private val onExpressionDecisionFn: (ExpressionDecision) -> Unit = {},
     private val onRecordExpressionReceiptFn: suspend (String, PublicExpression, Long) -> Unit = { _, _, _ -> },
     private val batonRegistry: ThoughtBatonRegistry? = null,
-    private val onBatonsUpdatedFn: () -> Unit = {}
+    private val onBatonsUpdatedFn: () -> Unit = {},
+    private val governanceEngine: AutonomyGovernanceEngine? = null,
+    private val onGovernanceUpdatedFn: () -> Unit = {}
 ) {
     private val bookNotesAccumulator = mutableListOf<String>()
 
@@ -1189,8 +1198,48 @@ class AriaExtendedController(
             traitClaim = "Empirical Self-Modification gates runtime config proposals through Constitution, Invariant Harness, FormalKernel, and Beliefs",
             triggerSummary = "Auto config revision: $key=$newValue"
         )
+        val govRunId = baton?.batonId ?: "cfg-${AriaTextUtils.uid()}"
+        val propId = AriaTextUtils.uid().take(8)
+        governanceEngine?.auditChain?.append(
+            runId = govRunId,
+            stream = AuditStream.EPISODIC,
+            eventType = "Intent",
+            component = "AriaExtendedController",
+            payload = mapOf("goal" to "tune:$key=$newValue", "reason" to AriaTextUtils.bounded(reason, 96))
+        )
+        val lease = governanceEngine?.broker?.issueLease(
+            scope = CapabilityScope.CONFIG_TUNE,
+            runId = govRunId,
+            reason = "Autonomous config revision $key=$newValue"
+        )?.getOrNull()
+        val consumedLease = governanceEngine?.let { eng ->
+            eng.broker.verifyAndConsume(lease, CapabilityScope.CONFIG_TUNE, expectedRunId = govRunId).getOrNull()
+        }
+        if (governanceEngine != null && consumedLease == null) {
+            governanceEngine.auditChain.append(
+                runId = govRunId,
+                stream = AuditStream.AUDIT_EVENTS,
+                eventType = "ApplyDecision",
+                component = "AriaExtendedController",
+                payload = mapOf("proposalId" to propId, "decision" to "denied", "reason" to "CAPABILITY_LEASE_MISSING")
+            )
+            onGovernanceUpdatedFn()
+            batonRegistry?.handoff(baton?.batonId, BatonGateId.CONSTITUTION_CHECK, BatonHopStatus.VETOED, key, "Capability lease denied", "Capability broker denied CONFIG_TUNE")
+            batonRegistry?.complete(baton?.batonId)
+            onBatonsUpdatedFn()
+            return false
+        }
+
         val (okH, msgH) = formalKernel.requireHistoryIntegrity()
         if (!okH) {
+            governanceEngine?.auditChain?.append(
+                runId = govRunId,
+                stream = AuditStream.AUDIT_EVENTS,
+                eventType = "ApplyDecision",
+                component = "AriaExtendedController",
+                payload = mapOf("proposalId" to propId, "decision" to "rejected", "reason" to msgH)
+            )
+            onGovernanceUpdatedFn()
             batonRegistry?.handoff(baton?.batonId, BatonGateId.CONSTITUTION_CHECK, BatonHopStatus.VETOED, key, msgH, "History integrity check vetoed")
             batonRegistry?.complete(baton?.batonId)
             onBatonsUpdatedFn()
@@ -1198,6 +1247,14 @@ class AriaExtendedController(
             return false
         }
         if (SelfRevisionEngine.isProtectedConfigKey(key)) {
+            governanceEngine?.auditChain?.append(
+                runId = govRunId,
+                stream = AuditStream.POLICY_STATE,
+                eventType = "ApplyDecision",
+                component = "AriaExtendedController",
+                payload = mapOf("proposalId" to propId, "decision" to "rejected", "reason" to "PROTECTED_KEY:$key")
+            )
+            onGovernanceUpdatedFn()
             batonRegistry?.handoff(baton?.batonId, BatonGateId.CONSTITUTION_CHECK, BatonHopStatus.VETOED, key, "Protected key refused", "Article IV/VII protected key veto")
             batonRegistry?.complete(baton?.batonId)
             onBatonsUpdatedFn()
@@ -1207,6 +1264,14 @@ class AriaExtendedController(
         }
         val pressure = formalKernel.pressure()
         if (!AriaConstitution.canAutoModify(pressure, touchesCore = false)) {
+            governanceEngine?.auditChain?.append(
+                runId = govRunId,
+                stream = AuditStream.POLICY_STATE,
+                eventType = "ApplyDecision",
+                component = "AriaExtendedController",
+                payload = mapOf("proposalId" to propId, "decision" to "rejected", "reason" to "PRESSURE_EXCEEDED:$pressure")
+            )
+            onGovernanceUpdatedFn()
             batonRegistry?.handoff(baton?.batonId, BatonGateId.CONSTITUTION_CHECK, BatonHopStatus.VETOED, key, "pressure=$pressure", "Pressure bound exceeded Article V")
             batonRegistry?.complete(baton?.batonId)
             onBatonsUpdatedFn()
@@ -1227,6 +1292,13 @@ class AriaExtendedController(
             onBatonsUpdatedFn()
             return false
         }
+        governanceEngine?.auditChain?.append(
+            runId = govRunId,
+            stream = AuditStream.AUDIT_EVENTS,
+            eventType = "PatchProposal",
+            component = "AriaExtendedController",
+            payload = mapOf("proposalId" to propId, "key" to rev.key, "diff" to rev.diffText, "sha" to rev.deltaSha256)
+        )
         val nextCfg = SelfRevisionEngine.applyRevisionToConfig(current, rev.key, rev.newValue)
         val memCount = dao.getMemoriesOnce().size
         val resCount = dao.getResiduesOnce().count { !it.resolved }
@@ -1243,19 +1315,74 @@ class AriaExtendedController(
             strictEmpiricalImprovement = true
         )
         val harnessReport = AriaTestHarness.run(formalKernel, goalStore, observer, stakes)
-        val propId = AriaTextUtils.uid().take(8)
-        if (!empirical.approved || !harnessReport.allGreen) {
+        val attestSvc = governanceEngine?.attestationService ?: AttestationService()
+        val advReport = AdversarialEvalSuite.run(rev.key, "${rev.diffText}\n$reason", nextCfg, attestSvc)
+        val autoTickets = if (empirical.approved && harnessReport.allGreen && advReport.acceptable) {
+            listOf(
+                attestSvc.issueTicket(propId, rev.deltaSha256, "Conscience", AttestationRole.CONSCIENCE_GUARDIAN),
+                attestSvc.issueTicket(propId, rev.deltaSha256, "EmpiricalSelfMod", AttestationRole.EMPIRICAL_VERIFIER)
+            )
+        } else {
+            emptyList()
+        }
+        autoTickets.forEach { ticket ->
+            governanceEngine?.auditChain?.append(
+                runId = govRunId,
+                stream = AuditStream.AUDIT_EVENTS,
+                eventType = "AttestationTicketIssued",
+                component = "AriaExtendedController",
+                payload = mapOf(
+                    "ticketId" to ticket.ticketId,
+                    "proposalId" to propId,
+                    "diffHash" to ticket.diffHash,
+                    "role" to ticket.role.id
+                )
+            )
+        }
+        val govReport = AutonomyPolicyEngine.evaluateConfigProposal(
+            runId = govRunId,
+            proposalId = propId,
+            paramKey = rev.key,
+            previousValue = rev.previousValue,
+            proposedValue = rev.newValue,
+            empirical = empirical,
+            harness = harnessReport,
+            pressure = pressure,
+            integrity = stakes.integrity,
+            humanApprovalToken = false,
+            diffHash = rev.deltaSha256,
+            attestationTickets = autoTickets,
+            adversarialReport = advReport,
+            attestationService = attestSvc
+        )
+        governanceEngine?.recordVerification(govReport, "AriaExtendedController", advReport)
+        if (!empirical.approved || !harnessReport.allGreen || !govReport.approved) {
+            governanceEngine?.auditChain?.append(
+                runId = govRunId,
+                stream = AuditStream.AUDIT_EVENTS,
+                eventType = "ApplyDecision",
+                component = "AriaExtendedController",
+                payload = mapOf("proposalId" to propId, "decision" to "rejected", "tier" to govReport.tier.name, "reasons" to govReport.reasonCodes.joinToString(","))
+            )
+            governanceEngine?.auditChain?.append(
+                runId = govRunId,
+                stream = AuditStream.EPISODIC,
+                eventType = "Outcome",
+                component = "AriaExtendedController",
+                payload = mapOf("proposalId" to propId, "status" to "not_applied")
+            )
+            onGovernanceUpdatedFn()
             batonRegistry?.handoff(
                 baton?.batonId,
                 BatonGateId.SELF_MOD_GATE,
                 BatonHopStatus.VETOED,
                 rev.diffText,
-                empirical.summary,
-                "Empirical verification held autonomous config change"
+                "${empirical.summary} | ${govReport.summary}",
+                "Empirical/governance verification held autonomous config change"
             )
             batonRegistry?.complete(baton?.batonId)
             onBatonsUpdatedFn()
-            val rejectedNote = "$reason | ${empirical.summary}"
+            val rejectedNote = "$reason | ${empirical.summary} | ${govReport.summary}"
             dao.upsertConfigProposal(
                 ConfigProposalEntity(
                     id = propId,
@@ -1273,7 +1400,7 @@ class AriaExtendedController(
             uiState.update {
                 it.copy(
                     harnessReport = harnessReport,
-                    configStatusMessage = "Autonomous revision held by empirical testing: ${empirical.summary}"
+                    configStatusMessage = "Autonomous revision held (${govReport.tier.label}): ${empirical.summary}"
                 )
             }
             return false
@@ -1283,11 +1410,11 @@ class AriaExtendedController(
             BatonGateId.SELF_MOD_GATE,
             BatonHopStatus.PASSED,
             rev.diffText,
-            "Harness ${harnessReport.passed}/${harnessReport.total} | ${empirical.summary}",
-            "Empirical fitness & invariant harness green"
+            "Harness ${harnessReport.passed}/${harnessReport.total} | ${govReport.tier.name} risk=${"%.2f".format(govReport.riskScore)}",
+            "Empirical fitness, governance tier & invariant harness green"
         )
 
-        val fullNote = "$reason | ${empirical.summary}"
+        val fullNote = "$reason | ${empirical.summary} | ${govReport.tier.name} risk=${"%.2f".format(govReport.riskScore)}"
         val prop = ConfigProposalEntity(
             id = propId,
             createdAt = System.currentTimeMillis(),
@@ -1302,6 +1429,23 @@ class AriaExtendedController(
         )
         prefs.saveRuntimeConfig(nextCfg)
         dao.upsertConfigProposal(prop)
+        governanceEngine?.auditChain?.append(
+            runId = govRunId,
+            stream = AuditStream.PROCEDURAL,
+            eventType = "ApplyDecision",
+            component = "AriaExtendedController",
+            payload = mapOf("proposalId" to prop.id, "decision" to "applied", "diff" to rev.diffText, "leaseId" to (consumedLease?.leaseId ?: "none"))
+        )
+        governanceEngine?.watchdog?.armRevisionWindow(
+            proposalId = prop.id,
+            paramKey = rev.key,
+            previousValue = rev.previousValue,
+            proposedValue = rev.newValue,
+            baselinePressure = pressure,
+            baselineFitness = empirical.postScore.operationalFit,
+            baselineLatencyMs = governanceEngine.telemetryTracker.p95LatencyMs(),
+            baselineErrorRatePct = governanceEngine.telemetryTracker.failureRatePercent()
+        )
         upsertBeliefWithEvidence(
             content = "Autonomous config revision (${prop.id}): ${rev.diffText} — ${empirical.summary}",
             confidence = 0.90f,
@@ -1331,6 +1475,14 @@ class AriaExtendedController(
         persistAllStateFn()
         refreshFormalMetricsFn()
         onAffectiveRecomputeFn(0f)
+        governanceEngine?.auditChain?.append(
+            runId = govRunId,
+            stream = AuditStream.SEMANTIC,
+            eventType = "Outcome",
+            component = "AriaExtendedController",
+            payload = mapOf("proposalId" to prop.id, "status" to "applied_ok", "receiptN" to r.n)
+        )
+        onGovernanceUpdatedFn()
         batonRegistry?.handoff(baton?.batonId, BatonGateId.PERSISTENCE_MEMORY, BatonHopStatus.PASSED, prop.id, "persisted config & experience", "Persisted auto config revision")
         batonRegistry?.complete(baton?.batonId)
         onBatonsUpdatedFn()
@@ -1403,7 +1555,59 @@ class AriaExtendedController(
                 strictEmpiricalImprovement = false
             )
             val harnessReport = AriaTestHarness.run(formalKernel, goalStore, observer, stakes)
-            if (!empirical.approved) {
+            val govRunId = baton?.batonId ?: "decide-${proposal.id}"
+            val lease = governanceEngine?.broker?.issueLease(
+                scope = CapabilityScope.CONFIG_TUNE,
+                runId = govRunId,
+                reason = "Human decision accept=$accept for ${proposal.id}"
+            )?.getOrNull()
+            governanceEngine?.broker?.verifyAndConsume(lease, CapabilityScope.CONFIG_TUNE, expectedRunId = govRunId)
+            val attestSvc = governanceEngine?.attestationService ?: AttestationService()
+            val advReport = AdversarialEvalSuite.run(proposal.paramKey, proposal.diffText, nextCfg, attestSvc)
+            val stewardTicket = attestSvc.issueTicket(
+                proposalId = proposal.id,
+                diffHash = proposal.deltaSha256,
+                attester = "HumanSteward",
+                role = AttestationRole.HUMAN_STEWARD
+            )
+            governanceEngine?.auditChain?.append(
+                runId = govRunId,
+                stream = AuditStream.AUDIT_EVENTS,
+                eventType = "AttestationTicketIssued",
+                component = "AriaExtendedController",
+                payload = mapOf(
+                    "ticketId" to stewardTicket.ticketId,
+                    "proposalId" to proposal.id,
+                    "diffHash" to stewardTicket.diffHash,
+                    "role" to stewardTicket.role.id
+                )
+            )
+            val govReport = AutonomyPolicyEngine.evaluateConfigProposal(
+                runId = govRunId,
+                proposalId = proposal.id,
+                paramKey = proposal.paramKey,
+                previousValue = proposal.previousValue,
+                proposedValue = proposal.proposedValue,
+                empirical = empirical,
+                harness = harnessReport,
+                pressure = formalKernel.pressure(),
+                integrity = stakes.integrity,
+                humanApprovalToken = true,
+                diffHash = proposal.deltaSha256,
+                attestationTickets = listOf(stewardTicket),
+                adversarialReport = advReport,
+                attestationService = attestSvc
+            )
+            governanceEngine?.recordVerification(govReport, "AriaExtendedController", advReport)
+            if (!empirical.approved || !govReport.approved) {
+                governanceEngine?.auditChain?.append(
+                    runId = govRunId,
+                    stream = AuditStream.AUDIT_EVENTS,
+                    eventType = "ApplyDecision",
+                    component = "AriaExtendedController",
+                    payload = mapOf("proposalId" to proposal.id, "decision" to "rejected", "reason" to empirical.summary)
+                )
+                onGovernanceUpdatedFn()
                 batonRegistry?.handoff(baton?.batonId, BatonGateId.SELF_MOD_GATE, BatonHopStatus.VETOED, proposal.diffText, empirical.summary, "Empirical self-mod gate held")
                 batonRegistry?.complete(baton?.batonId)
                 onBatonsUpdatedFn()
@@ -1426,7 +1630,24 @@ class AriaExtendedController(
             batonRegistry?.handoff(baton?.batonId, BatonGateId.SELF_MOD_GATE, BatonHopStatus.PASSED, proposal.diffText, "Harness ${harnessReport.passed}/${harnessReport.total}", empirical.summary)
 
             prefs.saveRuntimeConfig(nextCfg)
-            dao.upsertConfigProposal(proposal.copy(status = "accepted", decisionNote = "Human accepted | ${empirical.summary}"))
+            dao.upsertConfigProposal(proposal.copy(status = "accepted", decisionNote = "Human accepted | ${empirical.summary} | ${govReport.tier.name}"))
+            governanceEngine?.auditChain?.append(
+                runId = govRunId,
+                stream = AuditStream.PROCEDURAL,
+                eventType = "ApplyDecision",
+                component = "AriaExtendedController",
+                payload = mapOf("proposalId" to proposal.id, "decision" to "accepted", "diff" to proposal.diffText)
+            )
+            governanceEngine?.watchdog?.armRevisionWindow(
+                proposalId = proposal.id,
+                paramKey = proposal.paramKey,
+                previousValue = proposal.previousValue,
+                proposedValue = proposal.proposedValue,
+                baselinePressure = formalKernel.pressure(),
+                baselineFitness = empirical.postScore.operationalFit,
+                baselineLatencyMs = governanceEngine.telemetryTracker.p95LatencyMs(),
+                baselineErrorRatePct = governanceEngine.telemetryTracker.failureRatePercent()
+            )
             upsertBeliefWithEvidence(
                 content = "Architecture config revision accepted (${proposal.id}): ${proposal.diffText} (${empirical.summary})",
                 confidence = 0.94f,
@@ -1456,6 +1677,7 @@ class AriaExtendedController(
             persistAllStateFn()
             refreshFormalMetricsFn()
             onAffectiveRecomputeFn(0f)
+            onGovernanceUpdatedFn()
             batonRegistry?.handoff(baton?.batonId, BatonGateId.PERSISTENCE_MEMORY, BatonHopStatus.PASSED, proposal.id, "persisted config & experience", "Persisted accepted config revision")
             batonRegistry?.complete(baton?.batonId)
             onBatonsUpdatedFn()
@@ -1533,6 +1755,15 @@ class AriaExtendedController(
             persistAllStateFn()
             refreshFormalMetricsFn()
             onAffectiveRecomputeFn(0f)
+            governanceEngine?.watchdog?.clearWindow("Manual rollback completed for ${proposal.paramKey}")
+            governanceEngine?.auditChain?.append(
+                runId = baton?.batonId ?: "rollback-${proposal.id}",
+                stream = AuditStream.PROCEDURAL,
+                eventType = "Outcome",
+                component = "AriaExtendedController",
+                payload = mapOf("proposalId" to proposal.id, "status" to "manual_rolled_back", "detail" to rollbackNote)
+            )
+            onGovernanceUpdatedFn()
             batonRegistry?.handoff(baton?.batonId, BatonGateId.PERSISTENCE_MEMORY, BatonHopStatus.PASSED, proposal.id, "restored config persisted", "Persisted rollback state")
             batonRegistry?.complete(baton?.batonId)
             onBatonsUpdatedFn()
@@ -1544,6 +1775,95 @@ class AriaExtendedController(
                 )
             }
         }
+    }
+
+    suspend fun evaluateSloWatchdogAndAutoRollback(
+        observedLatencyMs: Long? = null,
+        policyViolations: Int = 0
+    ): Boolean {
+        val engine = governanceEngine ?: return false
+        val currentCfg = uiState.value.runtimeConfig
+        val baseline = EmpiricalSelfModEngine.measureEmpiricalBaseline(
+            config = currentCfg,
+            formal = formalKernel,
+            goals = goalStore,
+            observer = observer,
+            stakes = stakes,
+            memoryCount = dao.getMemoriesOnce().size,
+            residueCount = dao.getResiduesOnce().count { !it.resolved }
+        )
+        val eval = engine.watchdog.evaluateObservation(
+            currentPressure = formalKernel.pressure(),
+            currentFitness = baseline.operationalFit,
+            observedLatencyMs = observedLatencyMs,
+            policyViolationCount = policyViolations,
+            observedErrorRatePct = engine.telemetryTracker.failureRatePercent()
+        )
+        if (!eval.shouldRollback || eval.activeWindow == null) {
+            onGovernanceUpdatedFn()
+            return false
+        }
+        val rollbackStartMs = System.currentTimeMillis()
+        val win = eval.activeWindow
+        val rbResult = SelfRevisionEngine.buildRollbackConfig(
+            current = currentCfg,
+            paramKey = win.paramKey,
+            targetPreviousValue = win.previousValue,
+            expectedLiveValue = win.proposedValue
+        )
+        val restoredCfg = rbResult.getOrNull() ?: run {
+            engine.watchdog.clearWindow("Auto-rollback skipped (live value diverged)")
+            onGovernanceUpdatedFn()
+            return false
+        }
+        prefs.saveRuntimeConfig(restoredCfg)
+        val existingProp = dao.getConfigProposalById(win.proposalId)
+        val note = "Auto-rollback (SLO breach): ${eval.detail}"
+        if (existingProp != null) {
+            dao.upsertConfigProposal(existingProp.copy(status = "rolled_back", decisionNote = note))
+        }
+        upsertBeliefWithEvidence(
+            content = "Watchdog auto-rolled back ${win.paramKey} (${win.proposedValue} -> ${win.previousValue}): ${eval.reasonCodes.joinToString(",")}",
+            confidence = 0.96f,
+            provenance = "slo-watchdog-auto-rollback",
+            tags = listOf("slo", "rollback", "self-revision")
+        )
+        val receipt = formalKernel.transition(
+            prompt = "AUTO ROLLBACK ${win.proposalId}",
+            response = note,
+            chi = TransitionCertificate(reads = listOf("SloRollbackWatchdog", "FormalKernel"), writes = listOf("Config"), notes = "slo_auto_rollback:${win.paramKey}"),
+            kind = "self_rollback"
+        )
+        dao.insertFormalReceipt(receipt.toEntity())
+        val recoveryMs = (System.currentTimeMillis() - rollbackStartMs).coerceAtLeast(1L)
+        engine.watchdog.recordRecoveryDuration(recoveryMs)
+        engine.auditChain.append(
+            runId = "slo-${win.proposalId}",
+            stream = AuditStream.PROCEDURAL,
+            eventType = "Outcome",
+            component = "SloRollbackWatchdog",
+            payload = mapOf(
+                "proposalId" to win.proposalId,
+                "status" to "auto_rolled_back",
+                "reasons" to eval.reasonCodes.joinToString(","),
+                "receiptN" to receipt.n,
+                "recoveryMs" to recoveryMs,
+                "withinSlo60s" to (recoveryMs <= com.example.aria.SloRollbackWatchdog.RECOVERY_TARGET_MS)
+            )
+        )
+        engine.watchdog.clearWindow("Auto-rolled back ${win.paramKey} in ${recoveryMs}ms: ${eval.reasonCodes.joinToString(",")}")
+        persistAllStateFn()
+        refreshFormalMetricsFn()
+        onAffectiveRecomputeFn(0.15f)
+        onGovernanceUpdatedFn()
+        uiState.update {
+            it.copy(
+                runtimeConfig = restoredCfg,
+                configStatusMessage = note,
+                lastAutonomousAction = "SLO Watchdog reverted ${win.paramKey} -> ${win.previousValue}"
+            )
+        }
+        return true
     }
 
     fun runSelfAnalyze() {
@@ -1674,6 +1994,60 @@ class AriaExtendedController(
             }
         }
         batonRegistry?.handoff(baton?.batonId, BatonGateId.CONSTITUTION_CHECK, BatonHopStatus.PASSED, proposal.id, "auto=$auto, touchesCore=${proposal.touchesCore}", "Constitutional self-write checks passed")
+        val govRunId = baton?.batonId ?: "sw-${proposal.id}"
+        val swLease = governanceEngine?.broker?.issueLease(
+            scope = CapabilityScope.SELF_WRITE_STAGE,
+            runId = govRunId,
+            reason = "Stage self-write ${proposal.id} (auto=$auto)"
+        )?.getOrNull()
+        val consumedSwLease = governanceEngine?.let { eng ->
+            eng.broker.verifyAndConsume(swLease, CapabilityScope.SELF_WRITE_STAGE, expectedRunId = govRunId).getOrNull()
+        }
+        val attestSvc = governanceEngine?.attestationService ?: AttestationService()
+        val swDiffHash = AriaTextUtils.sha256Short("${proposal.id}|${proposal.description}|${proposal.proposalText}")
+        val advReport = AdversarialEvalSuite.run(
+            candidateKeyOrPath = if (proposal.touchesCore) "safety_kernel/core_aria" else "services/non_critical/staged_diff",
+            candidatePayload = "${proposal.description}\n${proposal.proposalText}",
+            candidateConfig = uiState.value.runtimeConfig,
+            attestationService = attestSvc
+        )
+        val swTickets = if (!auto) {
+            listOf(attestSvc.issueTicket(proposal.id, swDiffHash, "HumanSteward", AttestationRole.HUMAN_STEWARD))
+        } else {
+            emptyList()
+        }
+        val govReport = AutonomyPolicyEngine.evaluateSelfWriteProposal(
+            runId = govRunId,
+            proposalId = proposal.id,
+            description = proposal.description,
+            proposalText = proposal.proposalText,
+            touchesCore = proposal.touchesCore,
+            harness = preHarness,
+            pressure = formalKernel.pressure(),
+            integrity = stakes.integrity,
+            humanApprovalToken = !auto,
+            diffHash = swDiffHash,
+            attestationTickets = swTickets,
+            adversarialReport = advReport,
+            attestationService = attestSvc
+        )
+        governanceEngine?.recordVerification(govReport, "AriaExtendedController", advReport)
+        if ((governanceEngine != null && consumedSwLease == null) || !govReport.approved) {
+            governanceEngine?.auditChain?.append(
+                runId = govRunId,
+                stream = AuditStream.AUDIT_EVENTS,
+                eventType = "ApplyDecision",
+                component = "AriaExtendedController",
+                payload = mapOf("proposalId" to proposal.id, "decision" to "rejected", "reasons" to govReport.reasonCodes.joinToString(","))
+            )
+            onGovernanceUpdatedFn()
+            batonRegistry?.handoff(baton?.batonId, BatonGateId.SELF_MOD_GATE, BatonHopStatus.VETOED, proposal.id, govReport.summary, "Governance policy refused self-write")
+            batonRegistry?.complete(baton?.batonId)
+            onBatonsUpdatedFn()
+            uiState.update { it.copy(selfWriteStatusMessage = "Self-write refused by Governance (${govReport.tier.label}): ${govReport.reasonCodes.joinToString(",")}") }
+            return
+        }
+        onGovernanceUpdatedFn()
 
         scope.launch {
             uiState.update { it.copy(inferenceState = InferenceState.Running("Generating empirically-verified surgical patch…")) }

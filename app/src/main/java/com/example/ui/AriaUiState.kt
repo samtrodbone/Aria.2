@@ -18,6 +18,7 @@ import com.example.aria.ExpressionDecision
 import com.example.aria.FacultyCortexSettings
 import com.example.aria.FacultyStateSnapshot
 import com.example.aria.GatePingReport
+import com.example.aria.GovernanceTelemetrySnapshot
 import com.example.aria.HarnessRunReport
 import com.example.aria.LazarusSynthesisSnapshot
 import com.example.aria.ThoughtBaton
@@ -277,5 +278,8 @@ data class AriaUiState(
     val selectedPingReport: GatePingReport? = null,
     val inspectedBaton: ThoughtBaton? = null,
     val isRunningLiveAudit: Boolean = false,
-    val liveAuditSummary: String? = null
+    val liveAuditSummary: String? = null,
+
+    // Tiered Autonomy Governance, Capability Broker, Hash Chain & SLO Watchdog
+    val governanceTelemetry: GovernanceTelemetrySnapshot = GovernanceTelemetrySnapshot()
 )

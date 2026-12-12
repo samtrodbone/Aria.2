@@ -122,7 +122,8 @@ object LazarusCorpusCallosum {
         if (FacultyCortexEngine.detectInstructionLeak(clean) ||
             FacultyCortexEngine.detectPuppetSlop(clean) ||
             FacultyCortexEngine.detectProcessMeta(clean) ||
-            FacultyCortexEngine.detectGibberish(clean)
+            FacultyCortexEngine.detectGibberish(clean) ||
+            FacultyCortexEngine.isSloganOrCannedFallback(clean)
         ) {
             return false
         }

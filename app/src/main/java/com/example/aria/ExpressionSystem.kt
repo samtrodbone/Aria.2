@@ -269,22 +269,11 @@ object ExpressionGate {
             needsBoundedRevision = true
         }
 
-        // Incorporate LoopBack score if available
+        // Incorporate LoopBack score if available (never overwrite a clean, non-leaking LLM reply with ORGAN_SYNTHESIS)
         candidate.loopBack?.let { lb ->
             score = (score * 0.65f + lb.meanScore * 0.35f).coerceIn(0.1f, 1f)
             if (!lb.passedGate && candidate.channel == ExpressionChannel.ENCOUNTER_TEXT) {
                 reasons.add("Loop-back signal ${lb.critiqueDelta.take(64)}")
-                if (lb.meanScore < 0.48f) {
-                    return ExpressionDecision(
-                        channel = candidate.channel,
-                        verdict = ExpressionGateVerdict.ORGAN_SYNTHESIS,
-                        reasons = reasons,
-                        alignmentScore = score,
-                        passedInvariants = true,
-                        povMode = pov.primaryMode,
-                        suppressedDirectLlm = true
-                    )
-                }
                 needsBoundedRevision = true
             }
         }

@@ -50,6 +50,7 @@ import com.example.aria.AriaConstitution
 import com.example.aria.BatonGateId
 import com.example.ui.AriaUiState
 import com.example.ui.components.BatonTracerDeck
+import com.example.ui.components.GovernanceTelemetryCard
 import com.example.ui.components.MetricBarRow
 import com.example.ui.theme.AlphaCyan
 import com.example.ui.theme.ArbiterEmerald
@@ -74,6 +75,8 @@ fun KernelScreen(
     onPingGate: (BatonGateId) -> Unit = {},
     onPingBaton: (String) -> Unit = {},
     onInspectBaton: (String?) -> Unit = {},
+    onVerifyGovernanceChain: () -> Unit = {},
+    onRevokeCapabilityLeases: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var symbolName by remember { mutableStateOf("") }
@@ -182,6 +185,15 @@ fun KernelScreen(
                         }
                     }
                 }
+            }
+
+            // Tiered Autonomy Governance, Capability Broker & SHA-256 Audit Chain
+            item {
+                GovernanceTelemetryCard(
+                    telemetry = uiState.governanceTelemetry,
+                    onVerifyChain = onVerifyGovernanceChain,
+                    onRevokeLeases = onRevokeCapabilityLeases
+                )
             }
 
             // ThoughtBaton End-to-End Pipeline Tracer

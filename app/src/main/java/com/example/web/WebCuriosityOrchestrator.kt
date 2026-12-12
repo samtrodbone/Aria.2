@@ -8,9 +8,12 @@ import com.example.aria.AriaExpressionContext
 import com.example.aria.AriaIdentityCore
 import com.example.aria.AriaModelFoundry
 import com.example.aria.AriaTextUtils
+import com.example.aria.AuditStream
+import com.example.aria.AutonomyGovernanceEngine
 import com.example.aria.BatonGateId
 import com.example.aria.BatonHopStatus
 import com.example.aria.BeliefRevisionEngine
+import com.example.aria.CapabilityScope
 import com.example.aria.CreativeObserver
 import com.example.aria.ExpressionCandidate
 import com.example.aria.ExpressionChannel
@@ -99,7 +102,8 @@ class WebCuriosityOrchestrator(
     private val observer: CreativeObserver? = null,
     private val goalStore: GoalStore? = null,
     private val batonRegistry: ThoughtBatonRegistry? = null,
-    private val onPersistSyncedState: (suspend () -> Unit)? = null
+    private val onPersistSyncedState: (suspend () -> Unit)? = null,
+    private val governanceEngine: AutonomyGovernanceEngine? = null
 ) {
 
     companion object {
@@ -249,6 +253,38 @@ class WebCuriosityOrchestrator(
             triggerSummary = "Web curiosity cycle: $currentQuery"
         )
         val batonId = baton?.batonId
+        val govRunId = batonId ?: sessionId
+        val issuedLease = governanceEngine?.broker?.issueLease(
+            scope = CapabilityScope.WEB_EXPLORE_PUBLIC,
+            runId = govRunId,
+            reason = "Web curiosity cycle: ${AriaTextUtils.bounded(currentQuery, 72)}"
+        )?.getOrNull()
+        val consumedLease = governanceEngine?.let { eng ->
+            eng.broker.verifyAndConsume(issuedLease, CapabilityScope.WEB_EXPLORE_PUBLIC, expectedRunId = govRunId).getOrNull()
+        }
+        if (governanceEngine != null && consumedLease == null) {
+            val deniedMsg = "Capability broker denied WEB_EXPLORE_PUBLIC lease for $govRunId."
+            governanceEngine.auditChain.append(
+                runId = govRunId,
+                stream = AuditStream.AUDIT_EVENTS,
+                eventType = "ApplyDecision",
+                component = "WebCuriosityOrchestrator",
+                payload = mapOf("decision" to "denied", "scope" to CapabilityScope.WEB_EXPLORE_PUBLIC.id, "query" to currentQuery)
+            )
+            batonRegistry?.complete(batonId)
+            return WebCuriosityCycleSummary(0, 0, 0, 0, null, deniedMsg)
+        }
+        governanceEngine?.auditChain?.append(
+            runId = govRunId,
+            stream = AuditStream.EPISODIC,
+            eventType = "Intent",
+            component = "WebCuriosityOrchestrator",
+            payload = mapOf(
+                "goal" to AriaTextUtils.bounded(currentQuery, 96),
+                "leaseId" to (consumedLease?.leaseId ?: "none"),
+                "maxHops" to allowedHops
+            )
+        )
 
         while (depth <= allowedHops) {
             if (shouldYieldToForeground()) {
@@ -444,6 +480,19 @@ class WebCuriosityOrchestrator(
                 depth = lastSaved?.depth ?: 1,
                 persistenceTier = lastSaved?.persistenceTier ?: TIER_EPHEMERAL,
                 revisitScheduled = lastSaved?.revisitReminderId != null
+            )
+        )
+        governanceEngine?.auditChain?.append(
+            runId = govRunId,
+            stream = if (highCount > 0) AuditStream.SEMANTIC else AuditStream.EPISODIC,
+            eventType = "Outcome",
+            component = "WebCuriosityOrchestrator",
+            payload = mapOf(
+                "visited" to visited,
+                "highResonance" to highCount,
+                "remindersCreated" to remindersCreated,
+                "yielded" to yieldedToForeground,
+                "status" to summaryNote
             )
         )
         batonRegistry?.complete(batonId)

@@ -23,6 +23,7 @@ import com.example.aria.AriaModelKind
 import com.example.aria.AriaTestHarness
 import com.example.aria.AriaTextUtils
 import com.example.aria.AutonomousSelfhoodEngine
+import com.example.aria.AutonomyGovernanceEngine
 import com.example.aria.BatonGateId
 import com.example.aria.BatonHopStatus
 import com.example.aria.BetaAestheticEmpathyEngine
@@ -113,6 +114,7 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
     private val facultyStore = FacultyCorpusStore(application.filesDir)
     private val modelsDir: File by lazy { File(application.filesDir, "aria_models").apply { mkdirs() } }
     private val batonRegistry = ThoughtBatonRegistry(File(application.filesDir, "aria_thought_batons.json"))
+    private val governanceEngine = AutonomyGovernanceEngine(File(application.filesDir, "aria_governance_chain.json"))
     private val formalKernel = FormalKernel()
     private val goalStore = GoalStore()
     private val observer = CreativeObserver()
@@ -130,7 +132,8 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
             persistFormalSymbols()
             refreshFormalMetrics()
             publishBatonTelemetry()
-        }
+        },
+        governanceEngine = governanceEngine
     )
     private var salonLoopJob: Job? = null
     @Volatile
@@ -231,7 +234,9 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
             recordExpressionReceipt(exId, pub, ts)
         },
         batonRegistry = batonRegistry,
-        onBatonsUpdatedFn = { publishBatonTelemetry() }
+        onBatonsUpdatedFn = { publishBatonTelemetry() },
+        governanceEngine = governanceEngine,
+        onGovernanceUpdatedFn = { publishGovernanceTelemetry() }
     )
 
     private val latestFrameRef = AtomicReference<Bitmap?>(null)
@@ -772,7 +777,10 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        // 2. Bounded Autonomous Config Self-Revision
+        // 2. Bounded Autonomous Config Self-Revision & Watchdog SLO Evaluation
+        withContext(Dispatchers.IO) {
+            extended.evaluateSloWatchdogAndAutoRollback()
+        }
         if (nowMs - lastAutoConfigAtMs >= 180_000L) {
             val residuesCount = withContext(Dispatchers.IO) { dao.getResiduesOnce().count { !it.resolved } }
             val memCount = withContext(Dispatchers.IO) { dao.getMemoriesOnce().size }
@@ -1390,6 +1398,7 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                     inferenceState = if (isManualSnap) InferenceState.Running("Analyzing visual field…") else it.inferenceState
                 )
             }
+            val visionStartMs = System.currentTimeMillis()
             try {
                 val stance = buildEpistemicStance()
                 val baseContextSummary = buildAwarenessContext()
@@ -1603,8 +1612,16 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
                 visionBackoffUntilMs = 0L
+                val visionElapsedMs = System.currentTimeMillis() - visionStartMs
+                if (!isStandby) {
+                    governanceEngine.telemetryTracker.recordSample(visionElapsedMs, succeeded = true)
+                    withContext(Dispatchers.IO) {
+                        extended.evaluateSloWatchdogAndAutoRollback(observedLatencyMs = visionElapsedMs)
+                    }
+                }
             } catch (e: TimeoutCancellationException) {
                 Log.e(TAG, "Vision inference timed out", e)
+                governanceEngine.telemetryTracker.recordSample(System.currentTimeMillis() - visionStartMs, succeeded = false)
                 visionBackoffUntilMs = System.currentTimeMillis() + 20_000L
                 batonRegistry.handoff(
                     batonId = visionBaton.batonId,
@@ -1623,13 +1640,19 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                 throw e
             } catch (e: Exception) {
                 val detail = OllamaClient.formatThrowableDetail(e)
-                Log.e(TAG, "Vision inference error: $detail", e)
+                val expectedStandby = OllamaClient.isExpectedUnavailableError(e)
+                if (expectedStandby) {
+                    Log.w(TAG, "Vision standby (no AI engine loaded): $detail")
+                } else {
+                    Log.e(TAG, "Vision inference error: $detail", e)
+                    governanceEngine.telemetryTracker.recordSample(System.currentTimeMillis() - visionStartMs, succeeded = false)
+                }
                 visionBackoffUntilMs = System.currentTimeMillis() + 20_000L
                 batonRegistry.handoff(
                     batonId = visionBaton.batonId,
                     gate = BatonGateId.LANGUAGE_ORGAN,
-                    status = BatonHopStatus.FAILED,
-                    deltaNote = "Vision error: $detail"
+                    status = if (expectedStandby) BatonHopStatus.BYPASSED else BatonHopStatus.FAILED,
+                    deltaNote = if (expectedStandby) "Awaiting local/LAN AI engine: $detail" else "Vision error: $detail"
                 )
                 _uiState.update {
                     if (isManualSnap) {
@@ -1845,8 +1868,18 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                     throw e
                 } catch (e: Exception) {
                     val detail = OllamaClient.formatThrowableDetail(e)
-                    Log.e(TAG, "Spoken processing error: $detail", e)
-                    batonRegistry.handoff(voiceBaton.batonId, BatonGateId.LANGUAGE_ORGAN, BatonHopStatus.FAILED, deltaNote = "Voice error: $detail")
+                    val expectedStandby = OllamaClient.isExpectedUnavailableError(e)
+                    if (expectedStandby) {
+                        Log.w(TAG, "Spoken processing standby (no AI engine loaded): $detail")
+                    } else {
+                        Log.e(TAG, "Spoken processing error: $detail", e)
+                    }
+                    batonRegistry.handoff(
+                        voiceBaton.batonId,
+                        BatonGateId.LANGUAGE_ORGAN,
+                        if (expectedStandby) BatonHopStatus.BYPASSED else BatonHopStatus.FAILED,
+                        deltaNote = if (expectedStandby) "Awaiting local/LAN AI engine" else "Voice error: $detail"
+                    )
                     _uiState.update { it.copy(inferenceState = InferenceState.Error(detail)) }
                 } finally {
                     batonRegistry.complete(voiceBaton.batonId)
@@ -1910,6 +1943,7 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                 latestFrameRef.get()?.takeIf { !it.isRecycled }?.copy(Bitmap.Config.ARGB_8888, false)
             } else null
 
+            val encounterStartMs = System.currentTimeMillis()
             try {
                 val stance = buildEpistemicStance()
                 val affSnapshot = _uiState.value.affectiveState
@@ -2086,8 +2120,12 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     )
                     val replyIsClean = pub.decision.verdict != ExpressionGateVerdict.VETO && pub.publicText.isNotBlank()
+                    val replyIsRealConversation = replyIsClean &&
+                        pub.decision.verdict != ExpressionGateVerdict.ORGAN_SYNTHESIS &&
+                        !result.backendUsed.contains("[Sanitized]") &&
+                        !FacultyCortexEngine.isSloganOrCannedFallback(pub.publicText)
                     val speakerIntro = FacultyCortexEngine.extractSpeakerName(clean)
-                    val memId = if (replyIsClean) {
+                    val memId = if (replyIsRealConversation) {
                         val isSalientExchange = speakerIntro != null ||
                             kotlin.math.abs(result.emotionalValence) >= 0.25f ||
                             clean.length >= 42
@@ -2319,16 +2357,33 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     }
                 }
+                val encounterElapsedMs = System.currentTimeMillis() - encounterStartMs
+                governanceEngine.telemetryTracker.recordSample(encounterElapsedMs, succeeded = true)
+                withContext(Dispatchers.IO) {
+                    extended.evaluateSloWatchdogAndAutoRollback(observedLatencyMs = encounterElapsedMs)
+                }
             } catch (e: TimeoutCancellationException) {
                 Log.e(TAG, "Encounter timed out", e)
+                governanceEngine.telemetryTracker.recordSample(System.currentTimeMillis() - encounterStartMs, succeeded = false)
                 batonRegistry.handoff(encounterBaton.batonId, BatonGateId.LANGUAGE_ORGAN, BatonHopStatus.FAILED, deltaNote = "Bicameral encounter timed out")
                 _uiState.update { it.copy(inferenceState = InferenceState.Error("Bicameral encounter timed out after 300s.")) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 val detail = OllamaClient.formatThrowableDetail(e)
-                Log.e(TAG, "Encounter failed: $detail", e)
-                batonRegistry.handoff(encounterBaton.batonId, BatonGateId.LANGUAGE_ORGAN, BatonHopStatus.FAILED, deltaNote = "Encounter error: $detail")
+                val expectedStandby = OllamaClient.isExpectedUnavailableError(e)
+                if (expectedStandby) {
+                    Log.w(TAG, "Encounter standby (no AI engine loaded): $detail")
+                } else {
+                    Log.e(TAG, "Encounter failed: $detail", e)
+                    governanceEngine.telemetryTracker.recordSample(System.currentTimeMillis() - encounterStartMs, succeeded = false)
+                }
+                batonRegistry.handoff(
+                    encounterBaton.batonId,
+                    BatonGateId.LANGUAGE_ORGAN,
+                    if (expectedStandby) BatonHopStatus.BYPASSED else BatonHopStatus.FAILED,
+                    deltaNote = if (expectedStandby) "Awaiting local/LAN AI engine" else "Encounter error: $detail"
+                )
                 _uiState.update { it.copy(inferenceState = InferenceState.Error(detail)) }
             } finally {
                 batonRegistry.complete(encounterBaton.batonId)
@@ -2644,8 +2699,18 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                 throw e
             } catch (e: Exception) {
                 val detail = OllamaClient.formatThrowableDetail(e)
-                Log.e(TAG, "Dream failed: $detail", e)
-                batonRegistry.handoff(dreamBaton.batonId, BatonGateId.LANGUAGE_ORGAN, BatonHopStatus.FAILED, deltaNote = "Dream error: $detail")
+                val expectedStandby = OllamaClient.isExpectedUnavailableError(e)
+                if (expectedStandby) {
+                    Log.w(TAG, "Dream standby (no AI engine loaded): $detail")
+                } else {
+                    Log.e(TAG, "Dream failed: $detail", e)
+                }
+                batonRegistry.handoff(
+                    dreamBaton.batonId,
+                    BatonGateId.LANGUAGE_ORGAN,
+                    if (expectedStandby) BatonHopStatus.BYPASSED else BatonHopStatus.FAILED,
+                    deltaNote = if (expectedStandby) "Awaiting local/LAN AI engine" else "Dream error: $detail"
+                )
                 _uiState.update { it.copy(inferenceState = InferenceState.Error(detail)) }
             } finally {
                 batonRegistry.complete(dreamBaton.batonId)
@@ -2724,8 +2789,18 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                 throw e
             } catch (e: Exception) {
                 val detail = OllamaClient.formatThrowableDetail(e)
-                Log.e(TAG, "Composition error: $detail", e)
-                batonRegistry.handoff(aestheticBaton.batonId, BatonGateId.BETA_LITERARY, BatonHopStatus.FAILED, deltaNote = "Composition error: $detail")
+                val expectedStandby = OllamaClient.isExpectedUnavailableError(e)
+                if (expectedStandby) {
+                    Log.w(TAG, "Composition standby (no AI engine loaded): $detail")
+                } else {
+                    Log.e(TAG, "Composition error: $detail", e)
+                }
+                batonRegistry.handoff(
+                    aestheticBaton.batonId,
+                    BatonGateId.BETA_LITERARY,
+                    if (expectedStandby) BatonHopStatus.BYPASSED else BatonHopStatus.FAILED,
+                    deltaNote = if (expectedStandby) "Awaiting local/LAN AI engine" else "Composition error: $detail"
+                )
                 _uiState.update { it.copy(inferenceState = InferenceState.Error(detail)) }
             } finally {
                 batonRegistry.complete(aestheticBaton.batonId)
@@ -3009,12 +3084,13 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
             .filter { msg ->
                 msg.userPrompt.isNotBlank() &&
                     msg.arbiterReply.isNotBlank() &&
+                    !FacultyCortexEngine.isSloganOrCannedFallback(msg.arbiterReply) &&
                     !FacultyCortexEngine.detectInstructionLeak(msg.arbiterReply) &&
                     !FacultyCortexEngine.detectPuppetSlop(msg.arbiterReply) &&
                     !FacultyCortexEngine.detectProcessMeta(msg.arbiterReply)
             }
             .joinToString(" | ") { msg ->
-                "Human: \"${AriaTextUtils.bounded(msg.userPrompt, 60)}\" -> ARIA: \"${AriaTextUtils.bounded(msg.arbiterReply, 90)}\""
+                "Human: \"${AriaTextUtils.bounded(msg.userPrompt, 75)}\" ; ARIA: \"${AriaTextUtils.bounded(msg.arbiterReply, 115)}\""
             }
         val activeBeliefs = dao.getBeliefsOnce()
             .filter { it.status != "retracted" && LazarusCorpusCallosum.isUsefulMemoryContent(it.content) }
@@ -3857,6 +3933,7 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
         val recent = batonRegistry.recentBatons(30)
         val pings = batonRegistry.allGatePings()
         val traits = batonRegistry.allClaimedTraitStatuses()
+        val govSnap = governanceEngine.telemetrySnapshot()
         _uiState.update { cur ->
             val currentPin = cur.selectedPingReport?.gate
             val refreshedPing = currentPin?.let { g -> pings.firstOrNull { it.gate == g } }
@@ -3868,8 +3945,40 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                 gatePings = pings,
                 claimedTraitStatuses = traits,
                 selectedPingReport = refreshedPing ?: cur.selectedPingReport,
-                inspectedBaton = refreshedInspected
+                inspectedBaton = refreshedInspected,
+                governanceTelemetry = govSnap
             )
+        }
+    }
+
+    private fun publishGovernanceTelemetry() {
+        val snap = governanceEngine.telemetrySnapshot()
+        _uiState.update { it.copy(governanceTelemetry = snap) }
+    }
+
+    fun verifyGovernanceChain() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val snap = governanceEngine.telemetrySnapshot()
+            _uiState.update {
+                it.copy(
+                    governanceTelemetry = snap,
+                    liveAuditSummary = snap.chainSummary
+                )
+            }
+        }
+    }
+
+    fun revokeCapabilityLeases() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val revoked = governanceEngine.broker.revokeAll()
+            governanceEngine.auditChain.append(
+                runId = "broker-revoke",
+                stream = com.example.aria.AuditStream.POLICY_STATE,
+                eventType = "Outcome",
+                component = "CapabilityBroker",
+                payload = mapOf("revokedCount" to revoked, "action" to "manual_revoke_all")
+            )
+            publishGovernanceTelemetry()
         }
     }
 
@@ -3894,11 +4003,11 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update {
                 it.copy(
                     isRunningLiveAudit = true,
-                    liveAuditSummary = "Running live end-to-end baton audit across all 8 branches…"
+                    liveAuditSummary = "Running live end-to-end baton audit across all branches…"
                 )
             }
             val summary = withContext(Dispatchers.IO) {
-                EndToEndAuditRunner.runAllBranchesAudit(getApplication(), batonRegistry)
+                EndToEndAuditRunner.runAllBranchesAudit(getApplication(), batonRegistry, governanceEngine)
             }
             publishBatonTelemetry()
             _uiState.update {

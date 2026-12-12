@@ -667,7 +667,9 @@ fun AriaRootApp(
                             onRunLiveAudit = { viewModel.runFullEndToEndBatonAudit() },
                             onPingGate = { gate -> viewModel.pingGate(gate) },
                             onPingBaton = { code -> viewModel.pingBaton(code) },
-                            onInspectBaton = { id -> viewModel.selectInspectedBaton(id) }
+                            onInspectBaton = { id -> viewModel.selectInspectedBaton(id) },
+                            onVerifyGovernanceChain = { viewModel.verifyGovernanceChain() },
+                            onRevokeCapabilityLeases = { viewModel.revokeCapabilityLeases() }
                         )
                     }
                 }

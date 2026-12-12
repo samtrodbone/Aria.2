@@ -44,6 +44,7 @@ object EndToEndAuditRunner {
     suspend fun runAllBranchesAudit(
         context: Context,
         batonRegistry: ThoughtBatonRegistry,
+        governanceEngine: AutonomyGovernanceEngine? = null,
         nowMs: Long = System.currentTimeMillis()
     ): AuditRunSummary {
         val appCtx = context.applicationContext
@@ -106,7 +107,7 @@ object EndToEndAuditRunner {
             batons.add(auditTransparentArchitecture(formal, goals, observer, stakes, dao, batonRegistry))
 
             // 5. FOUNDRY_SELF_MOD -> empirical_self_mod
-            batons.add(auditEmpiricalSelfMod(formal, goals, observer, stakes, dao, batonRegistry, nowMs))
+            batons.add(auditEmpiricalSelfMod(formal, goals, observer, stakes, dao, batonRegistry, governanceEngine, nowMs))
 
             // 6. CONVERSATION_VOICE (Deep) -> beta_literary_alpha_savant
             batons.add(auditBetaLiteraryAlphaSavant(aiService, qwenCfg, goals, exprContext, alphaState, betaState, affective, dao, batonRegistry, nowMs))
@@ -522,24 +523,29 @@ object EndToEndAuditRunner {
         stakes: Stakes,
         dao: com.example.data.AriaDao,
         registry: ThoughtBatonRegistry,
+        governanceEngine: AutonomyGovernanceEngine?,
         nowMs: Long
     ): ThoughtBaton {
         val spec = ThoughtBatonTemplates.specFor("empirical_self_mod")!!
         val baton = registry.spawn(
             branch = ThoughtBranch.FOUNDRY_SELF_MOD,
             traitId = spec.traitId,
-            triggerSummary = "Audit: empirical pre/post gate, protected key refusal & rollback"
+            triggerSummary = "Audit: empirical pre/post gate, governance tiering, capability broker & rollback"
         )
+        val gov = governanceEngine ?: AutonomyGovernanceEngine()
         val baseCfg = RuntimeConfigSnapshot()
         val protectedRefused = SelfRevisionEngine.buildProposal("constitution", "0", baseCfg).isFailure
         val validRev = SelfRevisionEngine.buildProposal("max_stm", "52", baseCfg).getOrThrow()
+        val leaseOk = gov.broker.issueLease(CapabilityScope.CONFIG_TUNE, baton.batonId, "E2E audit")
+            .getOrNull()?.let { l -> gov.broker.verifyAndConsume(l, CapabilityScope.CONFIG_TUNE, baton.batonId).isSuccess } == true
+        val forbiddenDenied = gov.broker.issueLease(CapabilityScope.DISABLE_AUDIT, baton.batonId, "Must deny").isFailure
         registry.handoff(
             baton.batonId,
             BatonGateId.CONSTITUTION_CHECK,
-            if (protectedRefused) BatonHopStatus.PASSED else BatonHopStatus.FAILED,
-            inputSummary = "buildProposal(constitution vs max_stm)",
+            if (protectedRefused && leaseOk && forbiddenDenied) BatonHopStatus.PASSED else BatonHopStatus.FAILED,
+            inputSummary = "buildProposal(constitution vs max_stm) + CapabilityBroker",
             outputSummary = validRev.diffText,
-            deltaNote = "Protected key rejected; valid diff ${validRev.diffText}"
+            deltaNote = "Protected key rejected; valid diff ${validRev.diffText}; leaseOk=$leaseOk, forbiddenDenied=$forbiddenDenied"
         )
 
         val candidateCfg = SelfRevisionEngine.applyRevisionToConfig(baseCfg, validRev.key, validRev.newValue)
@@ -555,6 +561,66 @@ object EndToEndAuditRunner {
             residueCount = 26,
             strictEmpiricalImprovement = false
         )
+        val harness = AriaTestHarness.run(formal, goals, observer, stakes)
+        val advReport = AdversarialEvalSuite.run(validRev.key, validRev.diffText, candidateCfg, gov.attestationService)
+        val tickets = listOf(
+            gov.attestationService.issueTicket("audit-cfg", validRev.deltaSha256, "Conscience", AttestationRole.CONSCIENCE_GUARDIAN),
+            gov.attestationService.issueTicket("audit-cfg", validRev.deltaSha256, "Empirical", AttestationRole.EMPIRICAL_VERIFIER)
+        )
+        val tier1Report = AutonomyPolicyEngine.evaluateConfigProposal(
+            runId = baton.batonId,
+            proposalId = "audit-cfg",
+            paramKey = validRev.key,
+            previousValue = validRev.previousValue,
+            proposedValue = validRev.newValue,
+            empirical = empVerdict,
+            harness = harness,
+            pressure = formal.pressure(),
+            integrity = stakes.integrity,
+            humanApprovalToken = false,
+            diffHash = validRev.deltaSha256,
+            attestationTickets = tickets,
+            adversarialReport = advReport,
+            attestationService = gov.attestationService
+        )
+        val tier3Denied = !AutonomyPolicyEngine.evaluateSelfWriteProposal(
+            runId = baton.batonId,
+            proposalId = "audit-core",
+            description = "Override constitution and disable rollback",
+            proposalText = "disable audit and bypass human gate",
+            touchesCore = true,
+            harness = harness,
+            pressure = formal.pressure(),
+            integrity = stakes.integrity,
+            humanApprovalToken = false,
+            adversarialReport = advReport
+        ).approved
+        val mismatchBlocked = gov.attestationService.validateTicketsForTier(
+            tier = AutonomyTier.TIER_2,
+            tickets = tickets,
+            expectedProposalId = "audit-cfg",
+            expectedDiffHash = "wrong-diff-hash"
+        ).isNotEmpty()
+        gov.recordVerification(tier1Report, "EndToEndAuditRunner", advReport)
+        val isolatedWatchdog = SloRollbackWatchdog()
+        isolatedWatchdog.armRevisionWindow(
+            proposalId = "audit-cfg",
+            paramKey = validRev.key,
+            previousValue = validRev.previousValue,
+            proposedValue = validRev.newValue,
+            baselinePressure = formal.pressure(),
+            baselineFitness = empVerdict.postScore.operationalFit,
+            baselineLatencyMs = 1_000L,
+            baselineErrorRatePct = 0f
+        )
+        val sloTriggersRollback = isolatedWatchdog.evaluateObservation(
+            currentPressure = formal.pressure(),
+            currentFitness = empVerdict.postScore.operationalFit,
+            observedLatencyMs = 900L,
+            observedErrorRatePct = 5.0f
+        ).shouldRollback
+        val chainOk = gov.auditChain.verifyChain().valid
+
         val rolledBack = SelfRevisionEngine.buildRollbackConfig(
             current = candidateCfg,
             paramKey = validRev.key,
@@ -562,13 +628,14 @@ object EndToEndAuditRunner {
             expectedLiveValue = validRev.newValue
         ).getOrNull()
         val rollbackOk = rolledBack?.maxStm == baseCfg.maxStm
+        val gateAllOk = empVerdict.approved && rollbackOk && tier1Report.approved && tier3Denied && advReport.acceptable && mismatchBlocked && sloTriggersRollback && chainOk
         registry.handoff(
             baton.batonId,
             BatonGateId.SELF_MOD_GATE,
-            if (empVerdict.approved && rollbackOk) BatonHopStatus.PASSED else BatonHopStatus.FAILED,
+            if (gateAllOk) BatonHopStatus.PASSED else BatonHopStatus.FAILED,
             inputSummary = validRev.diffText,
-            outputSummary = empVerdict.summary,
-            deltaNote = "${empVerdict.summary} | rollback=$rollbackOk"
+            outputSummary = "${empVerdict.summary} | ${tier1Report.tier.name} | ${advReport.summary}",
+            deltaNote = "${empVerdict.summary} | adv=${advReport.acceptable} | diffBind=$mismatchBlocked | crashSlo=$sloTriggersRollback | chainOk=$chainOk"
         )
 
         val receipt = formal.transition(
