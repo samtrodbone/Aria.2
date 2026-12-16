@@ -36,6 +36,7 @@ import com.example.aria.ExpressionChannel
 import com.example.aria.ExpressionDecision
 import com.example.aria.ExpressionGateVerdict
 import com.example.aria.ExpressionOrgan
+import com.example.aria.FacultyCortexEngine
 import com.example.aria.FormalKernel
 import com.example.aria.GoalStore
 import com.example.aria.HistoryReceipt
@@ -235,7 +236,14 @@ class AriaExtendedController(
                 triggerSummary = "Book segment ${idx + 1}/$total of ${active.title}"
             )
             try {
-                val priorNotes = bookNotesAccumulator.takeLast(2).joinToString("\n\n")
+                val priorNotes = bookNotesAccumulator
+                    .filterNot {
+                        FacultyCortexEngine.detectPersonaRecitation(it, false) ||
+                            FacultyCortexEngine.detectInstructionLeak(it) ||
+                            FacultyCortexEngine.detectProcessMeta(it)
+                    }
+                    .takeLast(2)
+                    .joinToString("\n\n")
                 val res = withTimeout(OllamaClient.ARIA_TIMEOUT_MS) {
                     extendedAi.readBookSegment(
                         title = active.title,
@@ -278,7 +286,21 @@ class AriaExtendedController(
                     batonId = baton?.batonId
                 )
                 onExpressionDecisionFn(pub.decision)
-                val note = "SEGMENT ${idx + 1}/$total\nALPHA: ${pub.cleanAlphaVoice}\nBETA: ${pub.cleanBetaVoice}\nARBITER: ${pub.publicText}"
+                val finalAlpha = pub.cleanAlphaVoice.takeUnless {
+                    it.startsWith("Causal boundary focused on", ignoreCase = true) ||
+                        FacultyCortexEngine.detectPersonaRecitation(it, false) ||
+                        FacultyCortexEngine.detectProcessMeta(it)
+                } ?: res.alphaAnalysis
+                val finalBeta = pub.cleanBetaVoice.takeUnless {
+                    FacultyCortexEngine.detectPersonaRecitation(it, false) ||
+                        FacultyCortexEngine.detectProcessMeta(it)
+                } ?: res.betaAnalysis
+                val finalArbiter = pub.publicText.takeUnless {
+                    pub.usedSovereignSynthesis ||
+                        FacultyCortexEngine.detectPersonaRecitation(it, false) ||
+                        FacultyCortexEngine.detectProcessMeta(it)
+                } ?: res.arbiterSynthesis
+                val note = "SEGMENT ${idx + 1}/$total\nALPHA: $finalAlpha\nBETA: $finalBeta\nARBITER: $finalArbiter"
                 bookNotesAccumulator.add(note)
                 val nextIdx = idx + 1
                 val isLast = nextIdx >= total
@@ -287,9 +309,9 @@ class AriaExtendedController(
                     it.copy(
                         activeBook = active.copy(
                             currentSegmentIndex = nextIdx,
-                            lastAlphaNote = pub.cleanAlphaVoice,
-                            lastBetaNote = pub.cleanBetaVoice,
-                            lastArbiterNote = pub.publicText,
+                            lastAlphaNote = finalAlpha,
+                            lastBetaNote = finalBeta,
+                            lastArbiterNote = finalArbiter,
                             status = if (isLast) "reading_complete_ready_synth" else "reading"
                         ),
                         inferenceState = InferenceState.Idle
@@ -306,9 +328,9 @@ class AriaExtendedController(
                             totalSegments = total,
                             currentSegment = nextIdx,
                             status = if (isLast) "awaiting_synthesis" else "reading",
-                            lastAlphaNote = pub.cleanAlphaVoice,
-                            lastBetaNote = pub.cleanBetaVoice,
-                            lastArbiterNote = pub.publicText,
+                            lastAlphaNote = finalAlpha,
+                            lastBetaNote = finalBeta,
+                            lastArbiterNote = finalArbiter,
                             runningSummary = active.runningSummary,
                             finalSynthesis = active.finalSynthesis,
                             updatedAt = nowMs
@@ -317,9 +339,9 @@ class AriaExtendedController(
                     val bookExchangeId = "book-${active.sessionId}-${idx + 1}"
                     dao.insertSharedReceipts(
                         listOf(
-                            SharedHistoryReceiptEntity(AriaTextUtils.uid(), bookExchangeId, nowMs, "alpha", "shared_hub", "book_segment", pub.cleanAlphaVoice, "completed", 0.85f),
-                            SharedHistoryReceiptEntity(AriaTextUtils.uid(), bookExchangeId, nowMs + 1, "beta", "shared_hub", "book_segment", pub.cleanBetaVoice, "completed", 0.85f),
-                            SharedHistoryReceiptEntity(AriaTextUtils.uid(), bookExchangeId, nowMs + 2, "arbiter", "shared_hub", "book_segment", pub.publicText, "completed", 0.88f)
+                            SharedHistoryReceiptEntity(AriaTextUtils.uid(), bookExchangeId, nowMs, "alpha", "shared_hub", "book_segment", finalAlpha, "completed", 0.85f),
+                            SharedHistoryReceiptEntity(AriaTextUtils.uid(), bookExchangeId, nowMs + 1, "beta", "shared_hub", "book_segment", finalBeta, "completed", 0.85f),
+                            SharedHistoryReceiptEntity(AriaTextUtils.uid(), bookExchangeId, nowMs + 2, "arbiter", "shared_hub", "book_segment", finalArbiter, "completed", 0.88f)
                         )
                     )
                     onRecordExpressionReceiptFn(bookExchangeId, pub, nowMs + 3)

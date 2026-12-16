@@ -152,6 +152,7 @@ object ExpressionGate {
             FacultyCortexEngine.detectInstructionLeak(candidate.spokenDraft) ||
             hasUnpromptedArchLeak
         val hasProcessMeta = FacultyCortexEngine.detectProcessMeta(draft)
+        val hasPersonaRecitation = FacultyCortexEngine.detectPersonaRecitation(draft, pov.asksAboutInternalDialogue)
         val hasPuppetSlop = FacultyCortexEngine.detectPuppetSlop(draft)
         val hasGibberish = FacultyCortexEngine.detectGibberish(draft)
 
@@ -187,6 +188,11 @@ object ExpressionGate {
         if (hasProcessMeta) {
             reasons.add("Unfiltered cognitive process narration rejected")
             score -= 0.45f
+            hardReject = true
+        }
+        if (hasPersonaRecitation) {
+            reasons.add("Persona role-recitation rejected")
+            score -= 0.55f
             hardReject = true
         }
         if (hasGibberish) {
@@ -447,6 +453,7 @@ object ExpressionOrgan {
             FacultyCortexEngine.detectInstructionLeak(cleaned) ||
             FacultyCortexEngine.detectPuppetSlop(cleaned) ||
             FacultyCortexEngine.detectProcessMeta(cleaned) ||
+            FacultyCortexEngine.detectPersonaRecitation(cleaned, asksAboutInternalDialogue = false) ||
             FacultyCortexEngine.detectGibberish(cleaned) ||
             FacultyCortexEngine.detectPerspectiveConfusion(cleaned, userInput, isPublicReply = false)
         ) {
@@ -467,6 +474,7 @@ object ExpressionOrgan {
                     rawSec.equals("NONE", ignoreCase = true) ||
                     FacultyCortexEngine.detectInstructionLeak(rawSec) ||
                     FacultyCortexEngine.detectProcessMeta(rawSec) ||
+                    FacultyCortexEngine.detectPersonaRecitation(rawSec, asksAboutInternalDialogue = false) ||
                     FacultyCortexEngine.detectPuppetSlop(rawSec) ||
                     FacultyCortexEngine.detectGibberish(rawSec)
                 ) {
@@ -484,6 +492,7 @@ object ExpressionOrgan {
             ExpressionChannel.SPOKEN_TRANSLATION -> {
                 if (rawSec.isBlank() ||
                     FacultyCortexEngine.detectInstructionLeak(rawSec) ||
+                    FacultyCortexEngine.detectPersonaRecitation(rawSec, asksAboutInternalDialogue = false) ||
                     FacultyCortexEngine.detectGibberish(rawSec)
                 ) {
                     candidate.userInput.trim()
@@ -598,15 +607,42 @@ object ExpressionOrgan {
             }
 
             ExpressionChannel.AESTHETIC_STUDIO, ExpressionChannel.CREATIVE_SKILL -> {
-                val seedTokens = AriaTextUtils.tokens(userClean).take(4).joinToString(" ").ifBlank { "quiet form" }
-                "In the tension between structure and cadence around $seedTokens, clean restraint lets meaning carry farther than ornament; " +
-                    "${cleanBeta.takeIf { it.isNotBlank() } ?: "notice where a single exact detail bears the weight of the whole."}"
+                val directVoices = listOf(cleanAlpha, cleanBeta)
+                    .map { it.trim() }
+                    .filter {
+                        it.isNotBlank() &&
+                            !it.startsWith("Causal boundary focused on", ignoreCase = true) &&
+                            !FacultyCortexEngine.detectPersonaRecitation(it, false) &&
+                            !FacultyCortexEngine.detectProcessMeta(it)
+                    }
+                if (directVoices.isNotEmpty()) {
+                    directVoices.joinToString(" ")
+                } else {
+                    val snippet = AriaTextUtils.bounded(userClean.replace(Regex("\\s+"), " "), 220)
+                    if (snippet.isNotBlank()) {
+                        "Grounded reading of supplied material: $snippet"
+                    } else {
+                        "Waiting for source text to examine directly."
+                    }
+                }
             }
 
             ExpressionChannel.SHARED_HUB -> {
-                val focus = context.alphaState?.currentFocus?.firstOrNull() ?: "structural coherence"
-                val nuance = context.betaState?.currentFocus?.firstOrNull() ?: "human resonance"
-                "Alpha weighed $focus alongside Beta's attunement to $nuance; both strands stay linked under ${mood.dominantMood}."
+                val directVoices = listOf(cleanAlpha, cleanBeta)
+                    .map { it.trim() }
+                    .filter {
+                        it.isNotBlank() &&
+                            !it.startsWith("Causal boundary focused on", ignoreCase = true) &&
+                            !FacultyCortexEngine.detectPersonaRecitation(it, false) &&
+                            !FacultyCortexEngine.detectProcessMeta(it)
+                    }
+                if (directVoices.isNotEmpty()) {
+                    directVoices.joinToString(" ")
+                } else {
+                    val focus = context.alphaState?.currentFocus?.firstOrNull() ?: "the immediate question"
+                    val nuance = context.betaState?.currentFocus?.firstOrNull() ?: "clear tone"
+                    "Holding focus on $focus alongside $nuance under ${mood.dominantMood}."
+                }
             }
 
             ExpressionChannel.ENCOUNTER_TEXT, ExpressionChannel.ENCOUNTER_VOICE -> {
@@ -823,6 +859,7 @@ object ExpressionOrgan {
             !FacultyCortexEngine.detectInstructionLeak(cleanSpoken) &&
             !FacultyCortexEngine.detectPuppetSlop(cleanSpoken) &&
             !FacultyCortexEngine.detectProcessMeta(cleanSpoken) &&
+            !FacultyCortexEngine.detectPersonaRecitation(cleanSpoken, false) &&
             !FacultyCortexEngine.detectGibberish(cleanSpoken) &&
             !FacultyCortexEngine.detectPerspectiveConfusion(cleanSpoken, userInput, isPublicReply = true) &&
             !AriaConstitution.isForbidden(cleanSpoken) &&

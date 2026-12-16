@@ -45,6 +45,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import com.example.aria.FacultyCortexEngine
 import com.example.ui.AriaUiState
 import com.example.ui.theme.AlphaCyan
 import com.example.ui.theme.ArbiterEmerald
@@ -274,9 +275,24 @@ fun BookReaderTab(
                             style = MaterialTheme.typography.labelLarge,
                             color = AlphaCyan
                         )
-                        val preview = session.finalSynthesis.ifBlank { session.lastArbiterNote }
+                        val rawPreview = session.finalSynthesis.ifBlank { session.lastArbiterNote }
+                        val preview = if (rawPreview.isBlank() ||
+                            FacultyCortexEngine.detectPersonaRecitation(rawPreview, false) ||
+                            FacultyCortexEngine.detectInstructionLeak(rawPreview) ||
+                            FacultyCortexEngine.detectProcessMeta(rawPreview)
+                        ) {
+                            ""
+                        } else {
+                            rawPreview
+                        }
                         if (preview.isNotBlank()) {
                             Text(preview, style = MaterialTheme.typography.bodySmall, maxLines = 4)
+                        } else if (rawPreview.isNotBlank()) {
+                            Text(
+                                text = "Stored from an earlier session — load the file again for a fresh reading.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
                 }

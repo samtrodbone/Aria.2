@@ -5,7 +5,6 @@ import com.example.ai.OllamaClient
 import com.example.ai.QwenEndpointConfig
 import com.example.ai.ResolvedEngine
 import com.example.aria.AriaExpressionContext
-import com.example.aria.AriaIdentityCore
 import com.example.aria.AriaModelFoundry
 import com.example.aria.AriaTextUtils
 import com.example.aria.AuditStream
@@ -18,6 +17,7 @@ import com.example.aria.CreativeObserver
 import com.example.aria.ExpressionCandidate
 import com.example.aria.ExpressionChannel
 import com.example.aria.ExpressionOrgan
+import com.example.aria.FacultyCortexEngine
 import com.example.aria.FormalKernel
 import com.example.aria.GoalStore
 import com.example.aria.ThoughtBatonRegistry
@@ -613,20 +613,18 @@ class WebCuriosityOrchestrator(
         }
 
         val prompt = buildString {
-            appendLine(AriaIdentityCore.ALPHA_SYSTEM)
-            appendLine(AriaIdentityCore.BETA_SYSTEM)
-            appendLine("You are reading a VERIFIED PUBLIC WEB PAGE while your human partner is away.")
-            appendLine("Strict truthfulness rule: cite ONLY facts present in the SOURCE EXCERPT below. Separate facts from reflection.")
-            if (foundryCue.isNotBlank()) appendLine("Deployed neural model intuition: $foundryCue")
             appendLine("QUERY: $query")
             appendLine("TITLE: ${page.title}")
             appendLine("URL: ${page.url}")
-            appendLine("SOURCE EXCERPT:\n${page.excerpt.take(1800)}")
+            if (foundryCue.isNotBlank()) appendLine("Deployed model clue: $foundryCue")
+            appendLine("SOURCE EXCERPT:\n${page.excerpt.take(1250)}")
             appendLine(
                 """Return ONLY valid JSON:
-                |{"alphaNote":"1-2 sentences structural/factual summary from excerpt","betaImpression":"1-2 sentences aesthetic/empathetic/whimsical reflection","relevanceScore":0.0,"whimsyScore":0.0,"structuralScore":0.0,"followUpQuery":"specific search query to explore deeper next","revisitReason":"why ARIA wants to look this up again later if resonant","dreamSeed":"optional poetic image if whimsical","beliefCandidate":"optional concise factual insight with source"}""".trimMargin()
+                |{"alphaNote":"1-2 sentences structural/factual summary from excerpt","betaImpression":"1-2 sentences human/thematic reflection on excerpt","relevanceScore":0.0,"whimsyScore":0.0,"structuralScore":0.0,"followUpQuery":"specific search query to explore deeper next","revisitReason":"why this excerpt resonates","dreamSeed":"optional poetic image","beliefCandidate":"optional concise factual insight with source"}""".trimMargin()
             )
         }
+
+        val webSystem = "Return valid JSON only. Summarize ONLY concrete facts and themes present in SOURCE EXCERPT. Never describe your own persona, role, code, or capabilities."
 
         val raw = runCatching {
             withTimeoutOrNull(OllamaClient.ARIA_TIMEOUT_MS) {
@@ -634,18 +632,18 @@ class WebCuriosityOrchestrator(
                 val (resolved, _) = OllamaClient.resolveEngine(qwenConfig)
                 when (resolved) {
                     ResolvedEngine.ONBOARD -> checkNotNull(qwenConfig.onboardEngine).generate(
-                        systemPrompt = "Return valid JSON only. Ground every claim strictly in the provided excerpt.",
+                        systemPrompt = webSystem,
                         userPrompt = prompt,
                         expectJson = true,
-                        temperature = 0.45f
+                        temperature = 0.38f
                     )
                     ResolvedEngine.LOCAL_QWEN -> OllamaClient.chatJson(
                         rawHost = qwenConfig.host,
                         model = qwenConfig.model,
-                        systemPrompt = "Return valid JSON only. Ground every claim strictly in the provided excerpt.",
+                        systemPrompt = webSystem,
                         userPrompt = prompt,
                         protocol = qwenConfig.protocol,
-                        temperature = 0.45f
+                        temperature = 0.38f
                     )
                 }
             }
@@ -672,22 +670,36 @@ class WebCuriosityOrchestrator(
         return finalEval
     }
 
+    private fun cleanWebField(raw: String, fallback: String): String {
+        val clean = FacultyCortexEngine.sanitizeOutputText(raw).trim()
+        if (clean.isBlank() ||
+            FacultyCortexEngine.detectPersonaRecitation(clean, asksAboutInternalDialogue = false) ||
+            FacultyCortexEngine.detectInstructionLeak(clean) ||
+            FacultyCortexEngine.detectProcessMeta(clean) ||
+            FacultyCortexEngine.detectPuppetSlop(clean) ||
+            FacultyCortexEngine.detectGibberish(clean)
+        ) {
+            return fallback
+        }
+        return clean
+    }
+
     private fun parseLlmEvaluation(
         json: JSONObject,
         page: PublicWebPage,
         fallback: ResonanceEvaluation
     ): ResonanceEvaluation {
-        val alpha = json.optString("alphaNote").trim().ifBlank { fallback.alphaNote }
-        val beta = json.optString("betaImpression").trim().ifBlank { fallback.betaImpression }
+        val alpha = cleanWebField(json.optString("alphaNote"), fallback.alphaNote)
+        val beta = cleanWebField(json.optString("betaImpression"), fallback.betaImpression)
         val rel = json.optDouble("relevanceScore", fallback.relevanceScore.toDouble()).toFloat().coerceIn(0f, 1f)
         val whimsy = json.optDouble("whimsyScore", fallback.whimsyScore.toDouble()).toFloat().coerceIn(0f, 1f)
         val struct = json.optDouble("structuralScore", fallback.structuralScore.toDouble()).toFloat().coerceIn(0f, 1f)
         val composite = ((rel * 0.40f + whimsy * 0.35f + struct * 0.25f) * 0.7f + fallback.compositeResonance * 0.3f)
             .coerceIn(0f, 1f)
-        val followUp = json.optString("followUpQuery").trim().ifBlank { fallback.followUpQuery }
-        val reason = json.optString("revisitReason").trim().ifBlank { fallback.revisitReason }
-        val dream = json.optString("dreamSeed").trim().ifBlank { fallback.dreamSeed }
-        val belief = json.optString("beliefCandidate").trim().ifBlank { fallback.beliefCandidate }
+        val followUp = cleanWebField(json.optString("followUpQuery"), fallback.followUpQuery)
+        val reason = cleanWebField(json.optString("revisitReason"), fallback.revisitReason)
+        val dream = cleanWebField(json.optString("dreamSeed"), fallback.dreamSeed)
+        val belief = cleanWebField(json.optString("beliefCandidate"), fallback.beliefCandidate)
         return ResonanceEvaluation(
             alphaNote = AriaTextUtils.bounded(alpha, 340),
             betaImpression = AriaTextUtils.bounded(beta, 340),

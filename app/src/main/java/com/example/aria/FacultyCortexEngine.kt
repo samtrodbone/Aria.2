@@ -1177,6 +1177,72 @@ object FacultyCortexEngine {
         return PROCESS_META_MARKERS.any { it in low }
     }
 
+    private val ALWAYS_PERSONA_RECITATION_MARKERS = listOf(
+        "synthesize code",
+        "intuitively synthesize",
+        "integrate and refine the code",
+        "integrate code and form",
+        "capturing complexity with minimal effort",
+        "capturing the essence of complexity",
+        "complexity and simplicity with minimal effort",
+        "with minimal effort",
+        "using minimal components",
+        "minimal components for seamless",
+        "minimal moving parts",
+        "minimal working components",
+        "diction, syntax, and scansion",
+        "diction, syntax, scansion",
+        "dictating diction",
+        "technical anatomy of the word",
+        "automated mechanisms that align",
+        "creating mechanisms that are both",
+        "seamless and elegant",
+        "answering beta",
+        "answering alpha",
+        "structural reading from onboard",
+        "tonal resonance traced in segment",
+        "structural isomorphisms",
+        "invariant fault lines",
+        "spoken synthesis that holds",
+        "paired equally with alpha",
+        "paired equally with beta",
+        "tenured-professor-of-literature",
+        "high aesthetic elegance",
+        "minimalist engineering elegance",
+        "unified sovereign synthesis"
+    )
+
+    private val CONTEXTUAL_PERSONA_RECITATION_MARKERS = listOf(
+        "non-neurological savant",
+        "tenured professor of literature",
+        "streamlined emergent mechanisms",
+        "automated complex simplicity"
+    )
+
+    /**
+     * Detects when a small language model recites or paraphrases ARIA's internal faculty persona
+     * descriptions ("I synthesize code with minimal effort", "dictating diction, syntax, and scansion",
+     * "I create automated mechanisms...") instead of answering or analyzing the actual content.
+     */
+    fun detectPersonaRecitation(
+        text: String,
+        asksAboutInternalDialogue: Boolean = false
+    ): Boolean {
+        val low = text.trim().lowercase()
+        if (low.isEmpty()) return false
+        if (ALWAYS_PERSONA_RECITATION_MARKERS.any { it in low }) return true
+        if (Regex("\\bi (?:am|'m) (?:alpha|beta|arbiter)\\b").containsMatchIn(low)) return true
+        if (Regex("\\bi (?:integrate|synthesize|create) (?:and refine )?(?:the )?(?:code|automated mechanisms|mechanisms)\\b").containsMatchIn(low) &&
+            ("minimal" in low || "seamless" in low || "elegant" in low || "scansion" in low || "internal and external" in low)
+        ) {
+            return true
+        }
+        if (!asksAboutInternalDialogue && CONTEXTUAL_PERSONA_RECITATION_MARKERS.any { it in low }) {
+            return true
+        }
+        return false
+    }
+
     fun sanitizeOutputText(raw: String): String {
         val cleaned = raw
             .replace(Regex("(?is)<think>[\\s\\S]*?</think>"), "")
@@ -1617,6 +1683,9 @@ object FacultyCortexEngine {
             detectUnpromptedArchitectureLeak(replyTrim, pov.asksAboutInternalDialogue)
         val puppetDetected = detectPuppetSlop(replyTrim) || detectPuppetSlop(combinedDraft)
         val processMetaDetected = detectProcessMeta(replyTrim) || detectProcessMeta(alphaVoice) || detectProcessMeta(betaVoice)
+        val personaRecitationDetected = detectPersonaRecitation(replyTrim, pov.asksAboutInternalDialogue) ||
+            detectPersonaRecitation(alphaVoice, false) ||
+            detectPersonaRecitation(betaVoice, false)
         val parrotingDetected = detectParroting(replyTrim, userInput, recentReplies)
         val gibberishDetected = detectGibberish(replyTrim) || detectGibberish(alphaVoice)
         val perspectiveConfused = detectPerspectiveConfusion(replyTrim, userInput, isPublicReply = true)
@@ -1631,7 +1700,7 @@ object FacultyCortexEngine {
         alphaScore += min(0.30f, overlapRatio * 0.40f)
         if (alphaVoice.isNotBlank() && alphaVoice.length >= 20) alphaScore += 0.12f
         if (replyTrim.length >= 24 || (isDirectQuestion && replyTrim.length >= 4)) alphaScore += 0.08f
-        if (!leakDetected && !puppetDetected && !processMetaDetected && !parrotingDetected &&
+        if (!leakDetected && !puppetDetected && !processMetaDetected && !personaRecitationDetected && !parrotingDetected &&
             !gibberishDetected && !perspectiveConfused && replyTrim.length >= 16 && overlap == 0
         ) {
             // A valid, non-leaking factual/conversational reply should not fail solely for using fresh vocabulary
@@ -1645,6 +1714,7 @@ object FacultyCortexEngine {
         if (leakDetected) alphaScore -= 0.35f
         if (puppetDetected) alphaScore -= 0.30f
         if (processMetaDetected) alphaScore -= 0.38f
+        if (personaRecitationDetected) alphaScore -= 0.42f
         if (parrotingDetected) alphaScore -= 0.35f
         if (gibberishDetected) alphaScore -= 0.42f
         if (perspectiveConfused) alphaScore -= 0.42f
@@ -1657,6 +1727,7 @@ object FacultyCortexEngine {
         betaScore -= slopHits * 0.25f
         if (leakDetected) betaScore -= 0.30f
         if (processMetaDetected) betaScore -= 0.32f
+        if (personaRecitationDetected) betaScore -= 0.36f
         if (parrotingDetected) betaScore -= 0.32f
         if (gibberishDetected) betaScore -= 0.38f
         if (perspectiveConfused) betaScore -= 0.38f
@@ -1681,6 +1752,7 @@ object FacultyCortexEngine {
         if (leakDetected) arbiterScore -= 0.38f
         if (puppetDetected) arbiterScore -= 0.38f
         if (processMetaDetected) arbiterScore -= 0.42f
+        if (personaRecitationDetected) arbiterScore -= 0.45f
         if (parrotingDetected) arbiterScore -= 0.40f
         if (gibberishDetected) arbiterScore -= 0.45f
         if (perspectiveConfused) arbiterScore -= 0.45f
@@ -1692,6 +1764,7 @@ object FacultyCortexEngine {
         if (leakDetected) critiques.add("Prompt instruction echo detected; speak directly without system phrasing")
         if (puppetDetected) critiques.add("Servile assistant boilerplate rejected; speak in ARIA's own epistemic agency")
         if (processMetaDetected) critiques.add("Process self-description rejected; deliver only the finished response")
+        if (personaRecitationDetected) critiques.add("Persona role-recitation rejected; engage directly with the material")
         if (parrotingDetected) critiques.add("Echo/parroting detected; bring a fresh original thought")
         if (gibberishDetected) critiques.add("Incoherent token degeneration detected; regenerate clearly")
         if (perspectiveConfused) critiques.add("Role/perspective swap detected; speak strictly as ARIA addressing the human")
@@ -1700,7 +1773,7 @@ object FacultyCortexEngine {
         if (arbiterOratory < 0.56f) critiques.add("Arbiter: lead directly with the point and close actively")
 
         val minLen = if (isDirectQuestion) 3 else 16
-        val passed = !leakDetected && !puppetDetected && !processMetaDetected && !parrotingDetected &&
+        val passed = !leakDetected && !puppetDetected && !processMetaDetected && !personaRecitationDetected && !parrotingDetected &&
             !gibberishDetected && !perspectiveConfused &&
             mean >= 0.56f && replyTrim.length >= minLen && !replyTrim.startsWith("{")
         val critiqueSummary = if (critiques.isEmpty()) {

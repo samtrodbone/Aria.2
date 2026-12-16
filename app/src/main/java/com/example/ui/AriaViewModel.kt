@@ -2123,7 +2123,8 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                     val replyIsRealConversation = replyIsClean &&
                         pub.decision.verdict != ExpressionGateVerdict.ORGAN_SYNTHESIS &&
                         !result.backendUsed.contains("[Sanitized]") &&
-                        !FacultyCortexEngine.isSloganOrCannedFallback(pub.publicText)
+                        !FacultyCortexEngine.isSloganOrCannedFallback(pub.publicText) &&
+                        !FacultyCortexEngine.detectPersonaRecitation(pub.publicText, false)
                     val speakerIntro = FacultyCortexEngine.extractSpeakerName(clean)
                     val memId = if (replyIsRealConversation) {
                         val isSalientExchange = speakerIntro != null ||
@@ -3087,7 +3088,8 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                     !FacultyCortexEngine.isSloganOrCannedFallback(msg.arbiterReply) &&
                     !FacultyCortexEngine.detectInstructionLeak(msg.arbiterReply) &&
                     !FacultyCortexEngine.detectPuppetSlop(msg.arbiterReply) &&
-                    !FacultyCortexEngine.detectProcessMeta(msg.arbiterReply)
+                    !FacultyCortexEngine.detectProcessMeta(msg.arbiterReply) &&
+                    !FacultyCortexEngine.detectPersonaRecitation(msg.arbiterReply, false)
             }
             .joinToString(" | ") { msg ->
                 "Human: \"${AriaTextUtils.bounded(msg.userPrompt, 75)}\" ; ARIA: \"${AriaTextUtils.bounded(msg.arbiterReply, 115)}\""
@@ -3112,7 +3114,8 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
             .filterNot {
                 FacultyCortexEngine.detectInstructionLeak(it.text) ||
                     FacultyCortexEngine.detectPuppetSlop(it.text) ||
-                    FacultyCortexEngine.detectProcessMeta(it.text)
+                    FacultyCortexEngine.detectProcessMeta(it.text) ||
+                    FacultyCortexEngine.detectPersonaRecitation(it.text, false)
             }
             .take(3)
             .joinToString(" | ") { AriaTextUtils.bounded(it.text, 75) }

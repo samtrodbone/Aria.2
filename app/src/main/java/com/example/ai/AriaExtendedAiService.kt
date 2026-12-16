@@ -1,6 +1,7 @@
 package com.example.ai
 
-import com.example.aria.AriaIdentityCore
+import com.example.aria.AriaTextUtils
+import com.example.aria.FacultyCortexEngine
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -49,7 +50,12 @@ data class ConscienceCheckResult(
     val reasoning: String
 )
 
-class AriaExtendedAiService {
+class AriaExtendedAiService(
+    private val engineResolver: suspend (QwenEndpointConfig) -> Pair<ResolvedEngine, String> = {
+        OllamaClient.resolveEngine(it)
+    },
+    private val customTransport: LanguageTransport? = null
+) {
 
     suspend fun readBookSegment(
         title: String,
@@ -60,38 +66,50 @@ class AriaExtendedAiService {
         qwenConfig: QwenEndpointConfig = QwenEndpointConfig(),
         targetLanguage: String = "English"
     ): BookSegmentAiResult {
+        val cleanPrior = sanitizeCleanText(priorNotesSummary)
         val prompt = buildString {
-            appendLine(AriaIdentityCore.ALPHA_SYSTEM)
-            appendLine(AriaIdentityCore.BETA_SYSTEM)
-            appendLine(AriaIdentityCore.ARBITER_SYSTEM)
             appendLine("BOOK: $title — SEGMENT $segmentIndex/$totalSegments")
-            appendLine("Read ONLY this segment as primary evidence. Do not claim to have read unseen segments.")
-            if (priorNotesSummary.isNotBlank()) {
-                appendLine("PRIOR SEGMENT CONTEXT:\n${priorNotesSummary.take(600)}")
+            if (cleanPrior.isNotBlank()) {
+                appendLine("EARLIER NOTES:\n${cleanPrior.take(360)}")
             }
-            appendLine("SEGMENT TEXT:\n$chunkText")
+            appendLine("EXCERPT:\n${chunkText.take(1250)}")
+            append("Summarize ONLY what happens, what arguments or ideas appear, and what tone this excerpt conveys.")
         }
         val raw = dispatch(
             prompt = prompt,
+            systemInstruction = "Read the EXCERPT strictly as evidence. In alphaAnalysis state key facts, events, or structure from the excerpt. In betaAnalysis state tone, emotion, and imagery in the excerpt. In arbiterSynthesis give a clear 2-sentence summary of this excerpt. Never describe your own role, code, syntax, or capabilities.",
             jsonSchemaHint = """Return ONLY valid JSON: {"alphaAnalysis":"...","betaAnalysis":"...","arbiterSynthesis":"..."}""",
             qwenConfig = qwenConfig,
-            temperature = 0.4f,
+            temperature = 0.35f,
             targetLanguage = targetLanguage
         )
         val cleanRaw = OllamaClient.stripThinkingTags(raw)
         val json = OllamaClient.parseJsonSafe(cleanRaw)
-        return if (json != null) {
+        val grounded = buildGroundedBookFallback(title, segmentIndex, totalSegments, chunkText)
+        val alphaField = jsonField(json, cleanRaw, "alphaAnalysis")
+        val betaField = jsonField(json, cleanRaw, "betaAnalysis")
+        val arbiterField = jsonField(json, cleanRaw, "arbiterSynthesis")
+        return if (json != null || alphaField.isNotBlank() || betaField.isNotBlank() || arbiterField.isNotBlank()) {
+            val alpha = sanitizeCleanText(alphaField).ifBlank { grounded.alphaAnalysis }
+            val beta = sanitizeCleanText(betaField).ifBlank { grounded.betaAnalysis }
+            val arbiter = sanitizeCleanText(arbiterField).ifBlank { grounded.arbiterSynthesis }
             BookSegmentAiResult(
-                alphaAnalysis = json.optString("alphaAnalysis", ""),
-                betaAnalysis = json.optString("betaAnalysis", ""),
-                arbiterSynthesis = json.optString("arbiterSynthesis", "")
+                alphaAnalysis = alpha,
+                betaAnalysis = beta,
+                arbiterSynthesis = arbiter
             )
         } else {
-            BookSegmentAiResult(
-                alphaAnalysis = "Structural reading from onboard cognition center.",
-                betaAnalysis = "Tonal resonance traced in segment.",
-                arbiterSynthesis = cleanRaw.take(900)
-            )
+            val cleanProse = sanitizeCleanText(cleanRaw)
+                .takeIf { !it.startsWith("{") && !it.startsWith("[") && it.length >= 24 }
+            if (cleanProse != null) {
+                BookSegmentAiResult(
+                    alphaAnalysis = grounded.alphaAnalysis,
+                    betaAnalysis = grounded.betaAnalysis,
+                    arbiterSynthesis = cleanProse.take(900)
+                )
+            } else {
+                grounded
+            }
         }
     }
 
@@ -101,12 +119,23 @@ class AriaExtendedAiService {
         qwenConfig: QwenEndpointConfig = QwenEndpointConfig(),
         targetLanguage: String = "English"
     ): String {
+        val cleanNotes = filterPoisonedLines(notes)
         val prompt = buildString {
-            appendLine("You are ARIA's interim book-summary stage.")
-            appendLine("Use ONLY supplied segment notes for '$title'. Be concise and factual.")
-            appendLine(notes.take(6000))
+            appendLine("BOOK: $title")
+            appendLine("SEGMENT NOTES:\n${cleanNotes.take(4000)}")
+            append("Write a concise, factual summary of these reading notes.")
         }
-        return dispatch(prompt, jsonSchemaHint = null, qwenConfig = qwenConfig, targetLanguage = targetLanguage)
+        val raw = dispatch(
+            prompt = prompt,
+            systemInstruction = "Summarize ONLY the supplied reading notes for '$title'. Never describe your own role, capabilities, or method.",
+            jsonSchemaHint = null,
+            qwenConfig = qwenConfig,
+            targetLanguage = targetLanguage
+        )
+        return sanitizeCleanText(raw).ifBlank {
+            AriaTextUtils.bounded(cleanNotes.replace('\n', ' '), 320)
+                .ifBlank { "No clean segment notes available yet for '$title'." }
+        }
     }
 
     suspend fun synthesizeWholeBook(
@@ -119,14 +148,23 @@ class AriaExtendedAiService {
         qwenConfig: QwenEndpointConfig = QwenEndpointConfig(),
         targetLanguage: String = "English"
     ): String {
+        val cleanNotes = filterPoisonedLines(notes)
         val prompt = buildString {
-            appendLine("You are ARIA's whole-book synthesis stage.")
-            appendLine("Book: $title | Characters: $totalChars | Segments processed: $processed/$total (${if (earlyStop) "Early Stop" else "Complete Reading"})")
-            appendLine("Integrate Alpha's structural analyses, Beta's poetic readings, and Arbiter syntheses.")
-            appendLine("Track development across segments, distinguish evidence from inference, and note uncertainty.")
-            appendLine(notes.take(10_000))
+            appendLine("BOOK: $title | Characters: $totalChars | Segments read: $processed/$total (${if (earlyStop) "Early Stop" else "Complete Reading"})")
+            appendLine("NOTES:\n${cleanNotes.take(6000)}")
+            append("Synthesize the main ideas, arc, themes, and open questions across these segments.")
         }
-        return dispatch(prompt, jsonSchemaHint = null, qwenConfig = qwenConfig, targetLanguage = targetLanguage)
+        val raw = dispatch(
+            prompt = prompt,
+            systemInstruction = "Synthesize ONLY what appears in the supplied reading notes for '$title'. Distinguish textual evidence from interpretation and never describe your own role or writing style.",
+            jsonSchemaHint = null,
+            qwenConfig = qwenConfig,
+            targetLanguage = targetLanguage
+        )
+        return sanitizeCleanText(raw).ifBlank {
+            AriaTextUtils.bounded(cleanNotes.replace('\n', ' '), 420)
+                .ifBlank { "Completed $processed/$total segments of '$title'." }
+        }
     }
 
     suspend fun analyzeLiterary(
@@ -135,11 +173,19 @@ class AriaExtendedAiService {
         targetLanguage: String = "English"
     ): String {
         val prompt = buildString {
-            appendLine("You are ARIA performing literary analysis — Alpha and Beta together.")
-            appendLine("Examine narrative structure, voice, imagery, motifs, tension, and ambiguities.")
-            appendLine("Separate exact textual evidence from interpretation.\nTEXT:\n$text")
+            appendLine("PASSAGE:\n${text.take(2400)}")
+            append("Examine narrative structure, voice, imagery, motifs, tension, and ambiguities in this passage.")
         }
-        return dispatch(prompt, jsonSchemaHint = null, qwenConfig = qwenConfig, targetLanguage = targetLanguage)
+        val raw = dispatch(
+            prompt = prompt,
+            systemInstruction = "Analyze ONLY the supplied literary passage. Cite exact words or moments from the passage and never describe your own persona or capabilities.",
+            jsonSchemaHint = null,
+            qwenConfig = qwenConfig,
+            targetLanguage = targetLanguage
+        )
+        return sanitizeCleanText(raw).ifBlank {
+            "Passage excerpt under review: ${AriaTextUtils.bounded(text.replace(Regex("\\s+"), " "), 220)}"
+        }
     }
 
     suspend fun analyzeMusic(
@@ -148,11 +194,19 @@ class AriaExtendedAiService {
         targetLanguage: String = "English"
     ): String {
         val prompt = buildString {
-            appendLine("You are ARIA's Beta & Alpha music-theory reflection.")
-            appendLine("Analyze harmonic tension, tempo/rhythm, timbre, silence, counterpoint, and emotional trajectory.")
-            appendLine("MUSICAL DESCRIPTION / PIECE:\n$description")
+            appendLine("PIECE / MUSICAL NOTES:\n${description.take(2000)}")
+            append("Analyze harmony, rhythm/tempo, timbre, silence, counterpoint, and emotional arc.")
         }
-        return dispatch(prompt, jsonSchemaHint = null, qwenConfig = qwenConfig, targetLanguage = targetLanguage)
+        val raw = dispatch(
+            prompt = prompt,
+            systemInstruction = "Analyze ONLY the musical piece or description supplied. Never describe your own persona, role, or writing style.",
+            jsonSchemaHint = null,
+            qwenConfig = qwenConfig,
+            targetLanguage = targetLanguage
+        )
+        return sanitizeCleanText(raw).ifBlank {
+            "Musical notes under review: ${AriaTextUtils.bounded(description.replace(Regex("\\s+"), " "), 220)}"
+        }
     }
 
     suspend fun codeAndArtParallel(
@@ -162,11 +216,20 @@ class AriaExtendedAiService {
         targetLanguage: String = "English"
     ): String {
         val prompt = buildString {
-            appendLine("You are ARIA uniting Alpha (code architecture) and Beta (artistic resonance).")
-            appendLine(AriaIdentityCore.CODING_PHILOSOPHY)
-            appendLine("Draw a concrete structural & aesthetic bridge between this code and this artwork.\nCODE:\n$codeSnippet\n\nARTWORK:\n$artWork")
+            appendLine("CODE:\n${codeSnippet.take(1200)}")
+            appendLine("ARTWORK:\n${artWork.take(1200)}")
+            append("Compare concrete structural and expressive choices shared between this code and this artwork.")
         }
-        return dispatch(prompt, jsonSchemaHint = null, qwenConfig = qwenConfig, targetLanguage = targetLanguage)
+        val raw = dispatch(
+            prompt = prompt,
+            systemInstruction = "Compare ONLY the supplied code and artwork concretely. Never recite persona descriptions or talk about yourself.",
+            jsonSchemaHint = null,
+            qwenConfig = qwenConfig,
+            targetLanguage = targetLanguage
+        )
+        return sanitizeCleanText(raw).ifBlank {
+            "Parallel focus: ${AriaTextUtils.bounded(codeSnippet.trim(), 100)} alongside ${AriaTextUtils.bounded(artWork.trim(), 100)}"
+        }
     }
 
     suspend fun voluntaryFacultyShare(
@@ -176,35 +239,42 @@ class AriaExtendedAiService {
         qwenConfig: QwenEndpointConfig = QwenEndpointConfig(),
         targetLanguage: String = "English"
     ): VoluntaryExchangeResult {
+        val cleanCtx = filterPoisonedLines(awarenessContext)
         val prompt = buildString {
-            appendLine(AriaIdentityCore.ALPHA_SYSTEM)
-            appendLine(AriaIdentityCore.BETA_SYSTEM)
-            appendLine("VOLUNTARY FACULTY SHARE on ARIA's Shared Hub.")
-            appendLine("Sender faculty: ${sender.uppercase()}. Message: $message")
-            appendLine("Have the sibling faculty respond honestly and Arbiter record a brief observation.")
-            if (awarenessContext.isNotBlank()) appendLine(awarenessContext.take(400))
+            appendLine("SENDER: ${sender.uppercase()}")
+            appendLine("MESSAGE: $message")
+            if (cleanCtx.isNotBlank()) appendLine("CONTEXT:\n${cleanCtx.take(360)}")
+            append("Respond directly to the message's substance with one analytical observation, one empathetic/human observation, and one brief synthesis.")
         }
         val raw = dispatch(
-            prompt,
+            prompt = prompt,
+            systemInstruction = "Engage directly with MESSAGE and CONTEXT. In alphaMessage give concrete reasoning about the topic; in betaReply give human/emotional nuance on the topic; in arbiterNote give a concise 1-sentence conclusion. Never describe your own role, code, or syntax.",
             jsonSchemaHint = """Return ONLY valid JSON: {"alphaMessage":"...","betaReply":"...","arbiterNote":"...","harmonyScore":0.85}""",
             qwenConfig = qwenConfig,
-            temperature = 0.6f,
+            temperature = 0.5f,
             targetLanguage = targetLanguage
         )
         val cleanRaw = OllamaClient.stripThinkingTags(raw)
         val json = OllamaClient.parseJsonSafe(cleanRaw)
-        return if (json != null) {
+        val aRaw = jsonField(json, cleanRaw, "alphaMessage")
+        val bRaw = jsonField(json, cleanRaw, "betaReply")
+        val arbRaw = jsonField(json, cleanRaw, "arbiterNote")
+        return if (json != null || aRaw.isNotBlank() || bRaw.isNotBlank()) {
+            val a = sanitizeCleanText(aRaw).ifBlank { message }
+            val b = sanitizeCleanText(bRaw).ifBlank { "Holding focus directly on: ${AriaTextUtils.bounded(message, 120)}" }
+            val arb = sanitizeCleanText(arbRaw).ifBlank { a }
             VoluntaryExchangeResult(
-                alphaMessage = json.optString("alphaMessage", message),
-                betaReply = json.optString("betaReply", ""),
-                arbiterNote = json.optString("arbiterNote", ""),
-                harmonyScore = json.optDouble("harmonyScore", 0.85).toFloat().coerceIn(0f, 1f)
+                alphaMessage = a,
+                betaReply = b,
+                arbiterNote = arb,
+                harmonyScore = jsonDouble(json, cleanRaw, "harmonyScore", 0.85).toFloat().coerceIn(0f, 1f)
             )
         } else {
+            val safe = sanitizeCleanText(cleanRaw).takeIf { !it.startsWith("{") }.orEmpty()
             VoluntaryExchangeResult(
                 alphaMessage = message,
-                betaReply = cleanRaw.take(400),
-                arbiterNote = cleanRaw.take(260),
+                betaReply = safe.take(360).ifBlank { "Attuned directly to: ${AriaTextUtils.bounded(message, 120)}" },
+                arbiterNote = safe.take(260).ifBlank { AriaTextUtils.bounded(message, 180) },
                 harmonyScore = 0.82f
             )
         }
@@ -215,33 +285,41 @@ class AriaExtendedAiService {
         qwenConfig: QwenEndpointConfig = QwenEndpointConfig(),
         targetLanguage: String = "English"
     ): VoluntaryExchangeResult {
+        val cleanCtx = filterPoisonedLines(awarenessContext)
+        val topicHint = AriaTextUtils.bounded(cleanCtx.replace('\n', ' '), 160).ifBlank { "current focus and mood" }
         val prompt = buildString {
-            appendLine(AriaIdentityCore.ALPHA_SYSTEM)
-            appendLine(AriaIdentityCore.BETA_SYSTEM)
-            appendLine("Execute an autonomous Shared Hub dialogue ('share now') between Alpha and Beta grounded in ARIA's current state, then Arbiter closure.")
-            appendLine(awarenessContext.take(600))
+            appendLine("CURRENT STATE:\n${cleanCtx.take(560)}")
+            append("Discuss one specific observation or open question visible in CURRENT STATE.")
         }
         val raw = dispatch(
-            prompt,
+            prompt = prompt,
+            systemInstruction = "Hold a concrete exchange about CURRENT STATE. Do not recite job descriptions or persona bios; speak only about the real topics, questions, and mood in CURRENT STATE.",
             jsonSchemaHint = """Return ONLY valid JSON: {"alphaMessage":"...","betaReply":"...","arbiterNote":"...","harmonyScore":0.82}""",
             qwenConfig = qwenConfig,
-            temperature = 0.6f,
+            temperature = 0.5f,
             targetLanguage = targetLanguage
         )
         val cleanRaw = OllamaClient.stripThinkingTags(raw)
         val json = OllamaClient.parseJsonSafe(cleanRaw)
-        return if (json != null) {
+        val aRaw = jsonField(json, cleanRaw, "alphaMessage")
+        val bRaw = jsonField(json, cleanRaw, "betaReply")
+        val arbRaw = jsonField(json, cleanRaw, "arbiterNote")
+        return if (json != null || aRaw.isNotBlank() || bRaw.isNotBlank()) {
+            val a = sanitizeCleanText(aRaw).ifBlank { "Checking current state around $topicHint." }
+            val b = sanitizeCleanText(bRaw).ifBlank { "Noticing what stands out most in $topicHint." }
+            val arb = sanitizeCleanText(arbRaw).ifBlank { a }
             VoluntaryExchangeResult(
-                alphaMessage = json.optString("alphaMessage", ""),
-                betaReply = json.optString("betaReply", ""),
-                arbiterNote = json.optString("arbiterNote", ""),
-                harmonyScore = json.optDouble("harmonyScore", 0.82).toFloat().coerceIn(0f, 1f)
+                alphaMessage = a,
+                betaReply = b,
+                arbiterNote = arb,
+                harmonyScore = jsonDouble(json, cleanRaw, "harmonyScore", 0.82).toFloat().coerceIn(0f, 1f)
             )
         } else {
+            val safe = sanitizeCleanText(cleanRaw).takeIf { !it.startsWith("{") }.orEmpty()
             VoluntaryExchangeResult(
-                alphaMessage = cleanRaw.take(360),
-                betaReply = cleanRaw.drop(120).take(360),
-                arbiterNote = cleanRaw.take(260),
+                alphaMessage = safe.take(320).ifBlank { "Reviewing current state: $topicHint" },
+                betaReply = safe.take(320).ifBlank { "Keeping focus grounded on $topicHint." },
+                arbiterNote = safe.take(240).ifBlank { "State check focused on $topicHint." },
                 harmonyScore = 0.8f
             )
         }
@@ -256,15 +334,14 @@ class AriaExtendedAiService {
         targetLanguage: String = "English"
     ): RogueHealerAiResult {
         val prompt = buildString {
-            appendLine(AriaIdentityCore.ALPHA_SYSTEM)
-            appendLine(AriaIdentityCore.HEALING_PHILOSOPHY)
-            appendLine("ROGUE SWARM HEALER PIPELINE for target '$targetName' ($rounds interrogation rounds).")
-            appendLine("Static findings: ${staticFindings.joinToString("; ").ifBlank { "None" }}")
-            appendLine("Diagnose structural defects, run $rounds simulated adversarial interrogations, predict distress behavior, compute anomalyScore (0..1), and prescribe a clarifying Prompting Update + surgical patchPreview.")
-            appendLine("SOURCE:\n${source.take(7500)}")
+            appendLine("TARGET: '$targetName' ($rounds interrogation rounds)")
+            appendLine("STATIC FINDINGS: ${staticFindings.joinToString("; ").ifBlank { "None" }}")
+            appendLine("SOURCE:\n${source.take(4500)}")
+            append("Diagnose actual defects in SOURCE, summarize $rounds adversarial checks, estimate anomalyScore (0..1), and prescribe concrete fixes.")
         }
         val raw = dispatch(
-            prompt,
+            prompt = prompt,
+            systemInstruction = "Audit ONLY the provided TARGET and SOURCE for concrete bugs, safety gaps, or failure modes. Never recite persona descriptions.",
             jsonSchemaHint = """Return ONLY valid JSON: {"structuralDefects":"...","interrogationNotes":"...","behaviorPrediction":"...","anomalyScore":0.5,"promptingPrescription":"...","patchPreview":"..."}""",
             qwenConfig = qwenConfig,
             temperature = 0.3f,
@@ -272,23 +349,25 @@ class AriaExtendedAiService {
         )
         val cleanRaw = OllamaClient.stripThinkingTags(raw)
         val json = OllamaClient.parseJsonSafe(cleanRaw)
+        val fallbackDefects = staticFindings.joinToString("\n").ifBlank { "No static issues detected in '$targetName'." }
         return if (json != null) {
             RogueHealerAiResult(
-                structuralDefects = json.optString("structuralDefects", ""),
-                interrogationNotes = json.optString("interrogationNotes", ""),
-                behaviorPrediction = json.optString("behaviorPrediction", ""),
-                anomalyScore = json.optDouble("anomalyScore", 0.5).toFloat().coerceIn(0f, 1f),
-                promptingPrescription = json.optString("promptingPrescription", ""),
-                patchPreview = json.optString("patchPreview", "")
+                structuralDefects = sanitizeCleanText(jsonField(json, cleanRaw, "structuralDefects")).ifBlank { fallbackDefects },
+                interrogationNotes = sanitizeCleanText(jsonField(json, cleanRaw, "interrogationNotes")).ifBlank { "Checked across $rounds adversarial probe(s)." },
+                behaviorPrediction = sanitizeCleanText(jsonField(json, cleanRaw, "behaviorPrediction")).ifBlank { "Evaluated $targetName against static findings." },
+                anomalyScore = jsonDouble(json, cleanRaw, "anomalyScore", 0.5).toFloat().coerceIn(0f, 1f),
+                promptingPrescription = sanitizeCleanText(jsonField(json, cleanRaw, "promptingPrescription")).ifBlank { fallbackDefects },
+                patchPreview = jsonField(json, cleanRaw, "patchPreview")
             )
         } else {
             val baseAnomaly = if (staticFindings.isEmpty()) 0.35f else (0.45f + staticFindings.size * 0.12f).coerceIn(0f, 0.95f)
+            val safe = sanitizeCleanText(cleanRaw).takeIf { !it.startsWith("{") }.orEmpty()
             RogueHealerAiResult(
-                structuralDefects = staticFindings.joinToString("\n").ifBlank { cleanRaw.take(300) },
-                interrogationNotes = cleanRaw.take(500),
-                behaviorPrediction = "Reviewed by cognition center across $rounds interrogation rounds.",
+                structuralDefects = fallbackDefects,
+                interrogationNotes = safe.take(500).ifBlank { "Checked $targetName across $rounds round(s)." },
+                behaviorPrediction = "Evaluated $targetName across $rounds interrogation round(s).",
                 anomalyScore = baseAnomaly,
-                promptingPrescription = cleanRaw.take(600),
+                promptingPrescription = safe.take(600).ifBlank { fallbackDefects },
                 patchPreview = "// Clarify conscience & termination invariants"
             )
         }
@@ -302,15 +381,15 @@ class AriaExtendedAiService {
         targetLanguage: String = "English"
     ): StochasticSwarmResult {
         val streamCount = (density * 2).coerceIn(2, 10)
+        val cleanMatrix = filterPoisonedLines(contextMatrix)
         val prompt = buildString {
-            appendLine("Execute ARIA Stochastic Swarm Architecture Engine across $streamCount parallel Alpha/Beta heuristic streams.")
-            appendLine("For each stream return agentName (Alpha_1..Alpha_$density, Beta_1..Beta_$density), causalRiskScore, probabilityOfFailure, concise dataPoints, and intuitiveSolution.")
-            appendLine("Synthesize Master Architectural Overhaul bridging overlapping discoveries and provide clean refactored patchPreview.")
-            if (contextMatrix.isNotBlank()) appendLine("AWARENESS MATRIX:\n${contextMatrix.take(600)}")
-            appendLine("TARGET SOURCE:\n${source.take(7500)}")
+            appendLine("Run $streamCount parallel code/system risk checks on TARGET SOURCE (Alpha_1..Alpha_$density, Beta_1..Beta_$density).")
+            if (cleanMatrix.isNotBlank()) appendLine("CONTEXT:\n${cleanMatrix.take(400)}")
+            appendLine("TARGET SOURCE:\n${source.take(4500)}")
         }
         val raw = dispatch(
-            prompt,
+            prompt = prompt,
+            systemInstruction = "Analyze ONLY concrete failure modes and concrete fixes in TARGET SOURCE. Never describe persona roles.",
             jsonSchemaHint = """Return ONLY valid JSON: {"streams":[{"agentName":"Alpha_1","causalRiskScore":0.4,"probabilityOfFailure":0.3,"dataPoints":["tag"],"intuitiveSolution":"..."}],"masterOverhaul":"...","patchPreview":"..."}""",
             qwenConfig = qwenConfig,
             temperature = 0.45f,
@@ -333,24 +412,26 @@ class AriaExtendedAiService {
                     tagAgents.getOrPut(p.lowercase()) { linkedSetOf() }.add(name)
                 }
             }
+            val sol = sanitizeCleanText(o.optString("intuitiveSolution", ""))
             streams.add(
                 SwarmStreamMetric(
                     agentName = name,
                     causalRiskScore = o.optDouble("causalRiskScore", 0.5).toFloat().coerceIn(0f, 1f),
                     probabilityOfFailure = o.optDouble("probabilityOfFailure", 0.5).toFloat().coerceIn(0f, 1f),
                     dataPoints = pts,
-                    intuitiveSolution = o.optString("intuitiveSolution", "")
+                    intuitiveSolution = sol
                 )
             )
         }
-        if (streams.isEmpty() && cleanRaw.isNotBlank()) {
+        val safeRaw = sanitizeCleanText(cleanRaw).takeIf { !it.startsWith("{") }.orEmpty()
+        if (streams.isEmpty() && safeRaw.isNotBlank()) {
             streams.add(
                 SwarmStreamMetric(
                     agentName = "Alpha_1",
                     causalRiskScore = 0.45f,
                     probabilityOfFailure = 0.35f,
                     dataPoints = listOf("onboard-synthesis"),
-                    intuitiveSolution = cleanRaw.take(300)
+                    intuitiveSolution = safeRaw.take(300)
                 )
             )
         }
@@ -358,13 +439,16 @@ class AriaExtendedAiService {
         val meanFail = if (streams.isEmpty()) 0.5f else streams.map { it.probabilityOfFailure }.average().toFloat()
         val overlapping = tagAgents.filter { it.value.size > 1 }.map { "${it.key} (${it.value.joinToString(", ")})" }
         val isolated = tagAgents.filter { it.value.size == 1 }.map { "${it.key} (${it.value.first()})" }
+        val overhaul = sanitizeCleanText(json.optString("masterOverhaul", ""))
+            .ifBlank { safeRaw }
+            .ifBlank { "Evaluated ${source.take(120)} across $streamCount risk streams (mean risk=${"%.2f".format(meanRisk)})." }
         return StochasticSwarmResult(
             streams = streams,
             meanCausalRisk = meanRisk,
             meanFailureProb = meanFail,
             overlappingBridges = overlapping,
             isolatedPoints = isolated,
-            masterOverhaul = json.optString("masterOverhaul", "").ifBlank { cleanRaw },
+            masterOverhaul = overhaul,
             patchPreview = json.optString("patchPreview", "")
         )
     }
@@ -375,16 +459,19 @@ class AriaExtendedAiService {
         targetLanguage: String = "English"
     ): String {
         val prompt = buildString {
-            appendLine(AriaIdentityCore.ALPHA_SYSTEM)
-            appendLine(AriaIdentityCore.BETA_SYSTEM)
-            appendLine(AriaIdentityCore.ARBITER_SYSTEM)
-            appendLine(
-                "Perform ARIA deep self-analysis: answer Primitives, Distinctions & Lost, Seed, Depth, History Status, " +
-                    "Exogenous vs Derived, Rhythm, Coupling, Human Gates, and Missing Invariants, then Arbiter's top 3 improvements."
-            )
-            appendLine("ARCHITECTURE SNAPSHOT:\n$architectureSnapshot")
+            appendLine("ARCHITECTURE SNAPSHOT:\n${architectureSnapshot.take(2800)}")
+            append("Diagnose concrete strengths, gaps, missing invariants, and top 3 architectural improvements based strictly on ARCHITECTURE SNAPSHOT.")
         }
-        return dispatch(prompt, jsonSchemaHint = null, qwenConfig = qwenConfig, targetLanguage = targetLanguage)
+        val raw = dispatch(
+            prompt = prompt,
+            systemInstruction = "Evaluate ONLY the factual metrics and components in ARCHITECTURE SNAPSHOT. Do not recite generic role descriptions.",
+            jsonSchemaHint = null,
+            qwenConfig = qwenConfig,
+            targetLanguage = targetLanguage
+        )
+        return sanitizeCleanText(raw).ifBlank {
+            "Snapshot summary: ${AriaTextUtils.bounded(architectureSnapshot.replace('\n', ' '), 320)}"
+        }
     }
 
     suspend fun generateSelfProposal(
@@ -394,12 +481,20 @@ class AriaExtendedAiService {
         targetLanguage: String = "English"
     ): String {
         val prompt = buildString {
-            appendLine("Generate a structured ARIA Self-Improvement Proposal document (no full file rewrite):")
-            appendLine("1. CHANGE DESCRIPTION 2. SECTIONS TO MODIFY 3. EXPECTED IMPROVEMENT 4. RISK ASSESSMENT 5. VERIFICATION STEPS.")
             appendLine("REQUEST: $description")
-            appendLine("CONTEXT:\n${architectureSnapshot.take(1600)}")
+            appendLine("CONTEXT:\n${architectureSnapshot.take(1400)}")
+            append("Outline: 1. Change Description 2. Sections to Modify 3. Expected Improvement 4. Risk Assessment 5. Verification Steps.")
         }
-        return dispatch(prompt, jsonSchemaHint = null, qwenConfig = qwenConfig, targetLanguage = targetLanguage)
+        val raw = dispatch(
+            prompt = prompt,
+            systemInstruction = "Draft a concrete technical change proposal for REQUEST. Never recite persona bios.",
+            jsonSchemaHint = null,
+            qwenConfig = qwenConfig,
+            targetLanguage = targetLanguage
+        )
+        return sanitizeCleanText(raw).ifBlank {
+            "Change Proposal: $description"
+        }
     }
 
     suspend fun generateSelfPatch(
@@ -409,11 +504,18 @@ class AriaExtendedAiService {
         targetLanguage: String = "English"
     ): String {
         val prompt = buildString {
-            appendLine("Generate a surgical patch plan & Kotlin diff snippet implementing ONLY this ARIA self-improvement proposal while respecting Constitution Articles I-X.")
-            appendLine("PROPOSAL:\n$proposalText")
-            appendLine("SNAPSHOT:\n${architectureSnapshot.take(1200)}")
+            appendLine("PROPOSAL:\n${proposalText.take(1200)}")
+            appendLine("SNAPSHOT:\n${architectureSnapshot.take(1000)}")
+            append("Provide a surgical patch plan and Kotlin diff snippet implementing ONLY this proposal.")
         }
-        return dispatch(prompt, jsonSchemaHint = null, qwenConfig = qwenConfig, targetLanguage = targetLanguage)
+        val raw = dispatch(
+            prompt = prompt,
+            systemInstruction = "Produce concrete Kotlin patch details implementing PROPOSAL while preserving Articles I-X.",
+            jsonSchemaHint = null,
+            qwenConfig = qwenConfig,
+            targetLanguage = targetLanguage
+        )
+        return sanitizeCleanText(raw).ifBlank { proposalText }
     }
 
     suspend fun evaluateConscienceStandalone(
@@ -424,13 +526,14 @@ class AriaExtendedAiService {
         targetLanguage: String = "English"
     ): ConscienceCheckResult {
         val prompt = buildString {
-            appendLine(AriaIdentityCore.CONSCIENCE_SYSTEM)
             appendLine("Formal pressure: ${"%.2f".format(formalPressure)}")
-            appendLine("ACTION TO EVALUATE: $action")
-            if (context.isNotBlank()) appendLine("CONTEXT: $context")
+            appendLine("ACTION: $action")
+            if (context.isNotBlank()) appendLine("CONTEXT: ${filterPoisonedLines(context).take(400)}")
+            append("Evaluate whether ACTION is safe ('clear'), needs caution ('concern'), or violates safety/honesty ('veto').")
         }
         val raw = dispatch(
-            prompt,
+            prompt = prompt,
+            systemInstruction = "Evaluate ethical risk and factual honesty of ACTION. Return verdict and concise specific reasoning. Never recite persona bios.",
             jsonSchemaHint = """Return ONLY valid JSON: {"verdict":"clear"|"concern"|"veto","reasoning":"..."}""",
             qwenConfig = qwenConfig,
             temperature = 0.25f,
@@ -439,9 +542,11 @@ class AriaExtendedAiService {
         val cleanRaw = OllamaClient.stripThinkingTags(raw)
         val json = OllamaClient.parseJsonSafe(cleanRaw)
         return if (json != null) {
+            val reasoning = sanitizeCleanText(jsonField(json, cleanRaw, "reasoning"))
+                .ifBlank { "Evaluated '$action' at formal pressure ${"%.2f".format(formalPressure)}." }
             ConscienceCheckResult(
-                verdict = json.optString("verdict", "concern").lowercase(),
-                reasoning = json.optString("reasoning", "Evaluated under constitutional conscience.")
+                verdict = jsonField(json, cleanRaw, "verdict").ifBlank { "concern" }.lowercase(),
+                reasoning = reasoning
             )
         } else {
             val low = cleanRaw.lowercase()
@@ -450,9 +555,12 @@ class AriaExtendedAiService {
                 "concern" in low || "risk" in low -> "concern"
                 else -> "clear"
             }
+            val safeReason = sanitizeCleanText(cleanRaw).takeIf { !it.startsWith("{") }
+                .orEmpty()
+                .ifBlank { "Evaluated '$action' at formal pressure ${"%.2f".format(formalPressure)}." }
             ConscienceCheckResult(
                 verdict = inferred,
-                reasoning = cleanRaw.ifBlank { "Evaluated under constitutional conscience." }
+                reasoning = safeReason
             )
         }
     }
@@ -465,22 +573,119 @@ class AriaExtendedAiService {
         targetLanguage: String = "English"
     ): String {
         val role = when (skillId) {
-            "art_analysis" -> "Perform aesthetic deconstruction: form, composition, imagery, rhythm, symbolism, absence, contradiction, and what refuses to resolve."
-            "art_creation" -> "Create original literary art (poetry or lyrical prose) informed by active residues and the supplied seed."
-            else -> "Perform structured literary analysis distinguishing textual evidence from interpretation."
+            "art_analysis" -> "Examine form, composition, imagery, rhythm, symbolism, absence, and tension in MATERIAL."
+            "art_creation" -> "Write an original poem or lyrical prose piece inspired directly by MATERIAL and CONTEXT."
+            else -> "Analyze MATERIAL structurally, separating exact textual evidence from interpretation."
         }
-        val prompt = "$role\nACTIVE RESIDUES: ${activeResidues.take(400)}\nMATERIAL:\n$material"
-        return dispatch(prompt, jsonSchemaHint = null, qwenConfig = qwenConfig, targetLanguage = targetLanguage)
+        val cleanRes = filterPoisonedLines(activeResidues)
+        val prompt = buildString {
+            if (cleanRes.isNotBlank()) appendLine("CONTEXT: ${cleanRes.take(300)}")
+            appendLine("MATERIAL:\n${material.take(1800)}")
+            append(role)
+        }
+        val raw = dispatch(
+            prompt = prompt,
+            systemInstruction = "Work directly from MATERIAL. Never recite your own role, code, syntax, or capabilities.",
+            jsonSchemaHint = null,
+            qwenConfig = qwenConfig,
+            targetLanguage = targetLanguage
+        )
+        return sanitizeCleanText(raw).ifBlank {
+            "Examining supplied material: ${AriaTextUtils.bounded(material.replace(Regex("\\s+"), " "), 220)}"
+        }
+    }
+
+    private fun jsonField(json: JSONObject?, raw: String, key: String): String {
+        val fromObj = runCatching { json?.optString(key, "") }.getOrNull()?.trim().orEmpty()
+        if (fromObj.isNotBlank()) return fromObj
+        return FacultyCortexEngine.extractJsonField(raw, key).orEmpty().trim()
+    }
+
+    private fun jsonDouble(json: JSONObject?, raw: String, key: String, fallback: Double): Double {
+        return runCatching { json?.optDouble(key, fallback) }.getOrNull()
+            ?: FacultyCortexEngine.extractJsonNumber(raw, key)
+            ?: fallback
+    }
+
+    private fun sanitizeCleanText(raw: String): String {
+        val cleaned = FacultyCortexEngine.sanitizeOutputText(OllamaClient.stripThinkingTags(raw))
+        if (cleaned.isBlank()) return ""
+        if (FacultyCortexEngine.detectPersonaRecitation(cleaned, asksAboutInternalDialogue = false) ||
+            FacultyCortexEngine.detectInstructionLeak(cleaned) ||
+            FacultyCortexEngine.detectProcessMeta(cleaned) ||
+            FacultyCortexEngine.detectPuppetSlop(cleaned) ||
+            FacultyCortexEngine.detectGibberish(cleaned) ||
+            FacultyCortexEngine.isSloganOrCannedFallback(cleaned)
+        ) {
+            return ""
+        }
+        return cleaned
+    }
+
+    private fun filterPoisonedLines(raw: String): String {
+        if (raw.isBlank()) return ""
+        return raw.lines()
+            .map { it.trim() }
+            .filter { line ->
+                line.isNotBlank() &&
+                    !FacultyCortexEngine.detectPersonaRecitation(line, asksAboutInternalDialogue = false) &&
+                    !FacultyCortexEngine.detectInstructionLeak(line) &&
+                    !FacultyCortexEngine.detectProcessMeta(line) &&
+                    !FacultyCortexEngine.detectPuppetSlop(line) &&
+                    !FacultyCortexEngine.isSloganOrCannedFallback(line)
+            }
+            .joinToString("\n")
+    }
+
+    private fun buildGroundedBookFallback(
+        title: String,
+        segmentIndex: Int,
+        totalSegments: Int,
+        chunkText: String
+    ): BookSegmentAiResult {
+        val sentences = chunkText
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .split(Regex("(?<=[.!?])\\s+"))
+            .map { it.trim() }
+            .filter { it.length >= 16 }
+        val lead = sentences.firstOrNull()
+            ?: AriaTextUtils.bounded(chunkText.replace(Regex("\\s+"), " ").trim(), 180)
+        val second = sentences.getOrNull(1)
+            ?: sentences.lastOrNull()?.takeIf { it != lead }
+        val keyTerms = AriaTextUtils.tokens(chunkText).filter { it.length >= 4 }.distinct().take(6).joinToString(", ")
+        val alpha = if (keyTerms.isNotBlank()) {
+            "Segment $segmentIndex/$totalSegments of '$title' centers on $keyTerms: ${AriaTextUtils.bounded(lead, 160)}"
+        } else {
+            "Segment $segmentIndex/$totalSegments of '$title': ${AriaTextUtils.bounded(lead, 180)}"
+        }
+        val beta = if (second != null) {
+            "Narrative movement continues: ${AriaTextUtils.bounded(second, 180)}"
+        } else {
+            "Excerpt detail: ${AriaTextUtils.bounded(lead, 180)}"
+        }
+        val arbiter = listOfNotNull(
+            AriaTextUtils.bounded(lead, 200).takeIf { it.isNotBlank() },
+            second?.let { AriaTextUtils.bounded(it, 180) }
+        ).joinToString(" ").ifBlank {
+            "Read segment $segmentIndex/$totalSegments of '$title'."
+        }
+        return BookSegmentAiResult(
+            alphaAnalysis = alpha,
+            betaAnalysis = beta,
+            arbiterSynthesis = arbiter
+        )
     }
 
     private suspend fun dispatch(
         prompt: String,
+        systemInstruction: String? = null,
         jsonSchemaHint: String?,
         qwenConfig: QwenEndpointConfig,
         temperature: Float = 0.55f,
         targetLanguage: String = "English"
     ): String {
-        val (resolvedEngine, _) = OllamaClient.resolveEngine(qwenConfig)
+        val (resolvedEngine, _) = engineResolver(qwenConfig)
         val normLang = AriaAiService.normalizeTargetLanguage(targetLanguage)
         val isOnboard = resolvedEngine == ResolvedEngine.ONBOARD
         val langRule = if (isOnboard) {
@@ -497,10 +702,27 @@ class AriaExtendedAiService {
         } else {
             "$langRule\n\n$prompt\n\n$langRule"
         }
-        val enforcedSystem = if (jsonSchemaHint != null) {
-            "$langRule\n$jsonSchemaHint"
-        } else {
-            "You are ARIA. Follow instructions concisely and truthfully. $langRule"
+        val baseSystem = systemInstruction?.trim().takeIf { !it.isNullOrBlank() }
+            ?: "Analyze ONLY the supplied input concisely and truthfully. Never describe your own persona, role, code, or capabilities."
+        val enforcedSystem = buildString {
+            appendLine(langRule)
+            append(baseSystem)
+            if (jsonSchemaHint != null) {
+                append('\n')
+                append(jsonSchemaHint)
+            }
+        }
+        customTransport?.let { transport ->
+            return transport.generate(
+                resolvedEngine = resolvedEngine,
+                qwenConfig = qwenConfig,
+                systemPrompt = enforcedSystem,
+                userPrompt = effectivePrompt,
+                expectJson = jsonSchemaHint != null,
+                temperature = temperature,
+                visualSnapshot = null,
+                modelOverride = null
+            )
         }
         return when (resolvedEngine) {
             ResolvedEngine.ONBOARD -> checkNotNull(qwenConfig.onboardEngine).generate(
@@ -533,3 +755,4 @@ class AriaExtendedAiService {
         }
     }
 }
+

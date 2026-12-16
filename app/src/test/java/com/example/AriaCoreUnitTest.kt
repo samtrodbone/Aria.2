@@ -2474,6 +2474,135 @@ class AriaCoreUnitTest {
             )
         )
     }
+
+    @Test
+    fun personaRecitationIsBlockedAcrossDetectorsExtendedReaderAndTechnicalEncounter() = runBlocking {
+        // 1. All observed screenshot role-recitations must be caught by detector, ExpressionGate, and Lazarus
+        val poisonedSamples = listOf(
+            "I integrate and refine the code, capturing the essence of complexity and simplicity with minimal effort.",
+            "I intuitively synthesize code, capturing complexity with minimal effort. My work is seamless and elegant, answering Beta with clarity.",
+            "I create automated mechanisms that align with both internal and external goals, using minimal components for seamless execution.",
+            "dictating diction, syntax, and scansion with clarity. ARBITER: I integrate code and form, creating mechanisms that are both elegant and functional."
+        )
+        for (sample in poisonedSamples) {
+            assertTrue(
+                "detectPersonaRecitation must catch: $sample",
+                com.example.aria.FacultyCortexEngine.detectPersonaRecitation(sample, asksAboutInternalDialogue = false)
+            )
+            assertFalse(
+                "Lazarus must reject persona recitation memory: $sample",
+                com.example.aria.LazarusCorpusCallosum.isUsefulMemoryContent(sample)
+            )
+            val gated = com.example.aria.ExpressionOrgan.express(
+                candidate = com.example.aria.ExpressionCandidate(
+                    channel = com.example.aria.ExpressionChannel.AESTHETIC_STUDIO,
+                    userInput = "Chapter 1: Peter walked toward the lighthouse.",
+                    cognitiveDraft = sample,
+                    alphaVoice = poisonedSamples[0],
+                    betaVoice = poisonedSamples[3]
+                ),
+                context = com.example.aria.AriaExpressionContext()
+            )
+            assertEquals(
+                "ExpressionGate must reject persona recitation draft: $sample",
+                com.example.aria.ExpressionGateVerdict.ORGAN_SYNTHESIS,
+                gated.decision.verdict
+            )
+            assertFalse(
+                "ExpressionOrgan output must not retain poisoned text: ${gated.publicText}",
+                com.example.aria.FacultyCortexEngine.detectPersonaRecitation(gated.publicText, false)
+            )
+            assertFalse(
+                "ExpressionOrgan AESTHETIC_STUDIO must not emit generic ornament slogan",
+                gated.publicText.contains("clean restraint lets meaning carry", ignoreCase = true)
+            )
+        }
+
+        // 2. AriaExtendedAiService.readBookSegment must keep excerpt intact without persona manifestos and recover grounded notes
+        var seenBookSys = ""
+        var seenBookPrompt = ""
+        val extendedAi = com.example.ai.AriaExtendedAiService(
+            engineResolver = { ResolvedEngine.ONBOARD to "Mock Onboard" },
+            customTransport = com.example.ai.LanguageTransport { _, _, sys, usr, _, _, _, _ ->
+                seenBookSys = sys
+                seenBookPrompt = usr
+                """{"alphaAnalysis":"I integrate and refine the code, capturing the essence of complexity and simplicity with minimal effort.","betaAnalysis":"dictating diction, syntax, and scansion with clarity.","arbiterSynthesis":"I create automated mechanisms that align with both internal and external goals, using minimal components for seamless execution."}"""
+            }
+        )
+        val bookRes = extendedAi.readBookSegment(
+            title = "Peter 2.docx",
+            segmentIndex = 1,
+            totalSegments = 32,
+            chunkText = "Peter stood on the pier watching the ferry lights cut across the dark harbor. The harbor master called everyone aboard before the tide turned.",
+            priorNotesSummary = "I synthesize code with minimal effort."
+        )
+        assertFalse(
+            "Book Reader prompt must not inject ALPHA_SYSTEM savant bio",
+            seenBookPrompt.contains("non-neurological savant", ignoreCase = true)
+        )
+        assertFalse(
+            "Book Reader prompt must not inject BETA_SYSTEM professor bio",
+            seenBookPrompt.contains("tenured-professor-of-literature", ignoreCase = true)
+        )
+        assertTrue(
+            "Book Reader prompt must preserve the actual excerpt text",
+            seenBookPrompt.contains("ferry lights cut across the dark harbor")
+        )
+        assertFalse(
+            "Book Reader must filter poisoned prior notes",
+            seenBookPrompt.contains("minimal effort", ignoreCase = true)
+        )
+        assertTrue(
+            "Book Reader system prompt must instruct concrete excerpt analysis",
+            seenBookSys.contains("EXCERPT", ignoreCase = true)
+        )
+        assertFalse(
+            "Book Reader result must never retain persona recitation",
+            com.example.aria.FacultyCortexEngine.detectPersonaRecitation(bookRes.alphaAnalysis, false) ||
+                com.example.aria.FacultyCortexEngine.detectPersonaRecitation(bookRes.betaAnalysis, false) ||
+                com.example.aria.FacultyCortexEngine.detectPersonaRecitation(bookRes.arbiterSynthesis, false)
+        )
+        assertTrue(
+            "Book Reader fallback must ground in actual segment text",
+            bookRes.arbiterSynthesis.contains("Peter stood on the pier") || bookRes.alphaAnalysis.contains("Peter stood on the pier")
+        )
+
+        // 3. Technical/deep encounter prompts must not inject savant/professor buzzwords and must recover from role recitation
+        val techSystems = mutableListOf<String>()
+        var techCall = 0
+        val techAi = AriaAiService(
+            engineResolver = { ResolvedEngine.ONBOARD to "Mock Onboard" },
+            customTransport = com.example.ai.LanguageTransport { _, _, sys, _, _, _, _, _ ->
+                techCall++
+                techSystems.add(sys)
+                when (techCall) {
+                    1 -> "I synthesize code with minimal effort."
+                    5 -> "I integrate code and form, creating mechanisms that are both elegant and functional."
+                    6 -> "A Kotlin Mutex coordinates coroutine access cleanly using suspend lock/unlock without blocking the thread."
+                    else -> ""
+                }
+            }
+        )
+        val techRes = techAi.runBicameralEncounter(
+            userText = "How does a Kotlin coroutine mutex prevent a race condition in code?",
+            deepMode = true,
+            targetLanguage = "English",
+            contextSummary = "",
+            formalPressure = 0.2f
+        )
+        assertFalse(
+            "Technical Alpha prompt must not prime 'non-neurological savant'",
+            techSystems[0].contains("non-neurological savant", ignoreCase = true)
+        )
+        assertFalse(
+            "Technical Beta prompt must not prime 'tenured-professor-of-literature'",
+            techSystems[1].contains("tenured-professor-of-literature", ignoreCase = true)
+        )
+        assertTrue(
+            "Technical encounter must recover from persona recitation with actual Kotlin answer",
+            techRes.arbiterReply.contains("Kotlin Mutex", ignoreCase = true)
+        )
+    }
 }
 
 
