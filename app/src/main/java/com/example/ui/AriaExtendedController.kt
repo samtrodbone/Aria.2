@@ -55,6 +55,7 @@ import com.example.data.AriaDao
 import com.example.data.AriaPreferences
 import com.example.data.BeliefEntity
 import com.example.data.BookReadingSessionEntity
+import com.example.data.BookSegmentMemoryEntity
 import com.example.data.ConfigProposalEntity
 import com.example.data.ConscienceRecordEntity
 import com.example.data.ConversationMessageEntity
@@ -77,6 +78,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import kotlin.math.max
 
 private const val CTRL_TAG = "AriaExtendedCtrl"
@@ -185,20 +187,10 @@ class AriaExtendedController(
         bookNotesAccumulator.clear()
         val sessionId = AriaTextUtils.uid()
         val nowMs = System.currentTimeMillis()
-        uiState.update {
-            it.copy(
-                activeBook = ActiveBookReaderUiState(
-                    sessionId = sessionId,
-                    title = title,
-                    totalChars = text.length,
-                    chunks = chunks,
-                    currentSegmentIndex = 0,
-                    status = "loaded"
-                ),
-                inferenceState = InferenceState.Idle
-            )
-        }
-        withContext(Dispatchers.IO) {
+        val savedPath = withContext(Dispatchers.IO) {
+            val dir = File(context.filesDir, "books").apply { mkdirs() }
+            val file = File(dir, "$sessionId.txt")
+            file.writeText(text)
             dao.upsertBookSession(
                 BookReadingSessionEntity(
                     id = sessionId,
@@ -212,12 +204,96 @@ class AriaExtendedController(
                     lastArbiterNote = "",
                     runningSummary = "",
                     finalSynthesis = "",
-                    updatedAt = nowMs
+                    updatedAt = nowMs,
+                    charactersLedger = "",
+                    sourceFilePath = file.absolutePath
+                )
+            )
+            file.absolutePath
+        }
+        uiState.update {
+            it.copy(
+                activeBook = ActiveBookReaderUiState(
+                    sessionId = sessionId,
+                    title = title,
+                    totalChars = text.length,
+                    chunks = chunks,
+                    currentSegmentIndex = 0,
+                    charactersLedger = "",
+                    segmentHistory = emptyList(),
+                    status = "loaded"
+                ),
+                inferenceState = InferenceState.Idle
+            )
+        }
+        if (savedPath.isNotBlank()) {
+            Log.d(CTRL_TAG, "Persisted book text to $savedPath (${chunks.size} segments)")
+        }
+        // Automatically read Segment 1 so tapping Read immediately delivers literary engagement
+        readNextBookSegment()
+    }
+
+    suspend fun hydrateLatestBookSessionIfNeeded() {
+        if (uiState.value.activeBook.sessionId.isNotBlank()) return
+        val latest = withContext(Dispatchers.IO) {
+            dao.getLatestBookSessionOnce() ?: uiState.value.bookSessions.firstOrNull()
+        } ?: return
+        loadSavedBookIntoState(latest)
+    }
+
+    fun resumeBookSession(sessionId: String) {
+        if (sessionId.isBlank()) return
+        scope.launch {
+            val session = withContext(Dispatchers.IO) { dao.getBookSessionById(sessionId) }
+                ?: uiState.value.bookSessions.firstOrNull { it.id == sessionId }
+                ?: return@launch
+            loadSavedBookIntoState(session)
+        }
+    }
+
+    private suspend fun loadSavedBookIntoState(session: BookReadingSessionEntity) {
+        val (segments, chunks) = withContext(Dispatchers.IO) {
+            val segs = dao.getBookSegmentMemoriesOnce(session.id)
+            val cfg = uiState.value.runtimeConfig
+            val restoredChunks = session.sourceFilePath
+                .takeIf { it.isNotBlank() }
+                ?.let { path -> File(path).takeIf { it.exists() && it.canRead() }?.readText() }
+                ?.takeIf { it.isNotBlank() }
+                ?.let { fullText -> InteractiveBookReader.smartChunks(fullText, cfg.bookChunkChars, cfg.bookOverlapChars) }
+                ?: emptyList()
+            segs to restoredChunks
+        }
+        bookNotesAccumulator.clear()
+        segments.forEach { seg ->
+            val note = buildString {
+                appendLine("SEGMENT ${seg.segmentIndex}/${seg.totalSegments}")
+                if (seg.charactersMentioned.isNotBlank()) appendLine("CHARACTERS: ${seg.charactersMentioned}")
+                if (seg.alphaNote.isNotBlank()) appendLine("ALPHA: ${seg.alphaNote}")
+                if (seg.betaNote.isNotBlank()) appendLine("BETA: ${seg.betaNote}")
+                if (seg.arbiterNote.isNotBlank()) append("ARBITER: ${seg.arbiterNote}")
+            }.trim()
+            if (note.isNotBlank()) bookNotesAccumulator.add(note)
+        }
+        val safeIdx = if (chunks.isNotEmpty()) session.currentSegment.coerceIn(0, chunks.size) else session.currentSegment
+        uiState.update {
+            it.copy(
+                activeBook = ActiveBookReaderUiState(
+                    sessionId = session.id,
+                    title = session.title,
+                    totalChars = session.totalChars,
+                    chunks = chunks,
+                    currentSegmentIndex = safeIdx,
+                    lastAlphaNote = session.lastAlphaNote,
+                    lastBetaNote = session.lastBetaNote,
+                    lastArbiterNote = session.lastArbiterNote,
+                    runningSummary = session.runningSummary,
+                    finalSynthesis = session.finalSynthesis,
+                    charactersLedger = session.charactersLedger,
+                    segmentHistory = segments,
+                    status = session.status
                 )
             )
         }
-        // Automatically read Segment 1 so tapping Read immediately delivers bicameral engagement
-        readNextBookSegment()
     }
 
     fun readNextBookSegment() {
@@ -236,14 +312,38 @@ class AriaExtendedController(
                 triggerSummary = "Book segment ${idx + 1}/$total of ${active.title}"
             )
             try {
-                val priorNotes = bookNotesAccumulator
-                    .filterNot {
-                        FacultyCortexEngine.detectPersonaRecitation(it, false) ||
-                            FacultyCortexEngine.detectInstructionLeak(it) ||
-                            FacultyCortexEngine.detectProcessMeta(it)
+                val persistedSegments = withContext(Dispatchers.IO) {
+                    dao.getBookSegmentMemoriesOnce(active.sessionId)
+                }
+                val savedSession = withContext(Dispatchers.IO) {
+                    dao.getBookSessionById(active.sessionId)
+                }
+                val cleanRecentNotes = (if (persistedSegments.isNotEmpty()) {
+                    persistedSegments.takeLast(3).map { seg ->
+                        "SEGMENT ${seg.segmentIndex}/${seg.totalSegments}: ${seg.eventsSummary.ifBlank { seg.arbiterNote }}"
                     }
-                    .takeLast(2)
-                    .joinToString("\n\n")
+                } else {
+                    bookNotesAccumulator.takeLast(3)
+                }).filterNot {
+                    FacultyCortexEngine.detectPersonaRecitation(it, false) ||
+                        FacultyCortexEngine.detectInstructionLeak(it) ||
+                        FacultyCortexEngine.detectProcessMeta(it) ||
+                        FacultyCortexEngine.detectBlanketBookMeta(it)
+                }
+                val currentCharsLedger = (savedSession?.charactersLedger ?: active.charactersLedger).trim()
+                val currentStoryLedger = (savedSession?.runningSummary ?: active.runningSummary).trim()
+                val priorNotes = buildString {
+                    if (currentCharsLedger.isNotBlank()) {
+                        appendLine("CHARACTERS SO FAR: $currentCharsLedger")
+                    }
+                    if (currentStoryLedger.isNotBlank()) {
+                        appendLine("STORY SO FAR: ${AriaTextUtils.bounded(currentStoryLedger, 360)}")
+                    }
+                    if (cleanRecentNotes.isNotEmpty()) {
+                        appendLine(cleanRecentNotes.joinToString("\n"))
+                    }
+                }.trim()
+
                 val res = withTimeout(OllamaClient.ARIA_TIMEOUT_MS) {
                     extendedAi.readBookSegment(
                         title = active.title,
@@ -289,21 +389,64 @@ class AriaExtendedController(
                 val finalAlpha = pub.cleanAlphaVoice.takeUnless {
                     it.startsWith("Causal boundary focused on", ignoreCase = true) ||
                         FacultyCortexEngine.detectPersonaRecitation(it, false) ||
-                        FacultyCortexEngine.detectProcessMeta(it)
+                        FacultyCortexEngine.detectProcessMeta(it) ||
+                        FacultyCortexEngine.detectBlanketBookMeta(it, chunk)
                 } ?: res.alphaAnalysis
                 val finalBeta = pub.cleanBetaVoice.takeUnless {
                     FacultyCortexEngine.detectPersonaRecitation(it, false) ||
-                        FacultyCortexEngine.detectProcessMeta(it)
+                        FacultyCortexEngine.detectProcessMeta(it) ||
+                        FacultyCortexEngine.detectBlanketBookMeta(it, chunk)
                 } ?: res.betaAnalysis
                 val finalArbiter = pub.publicText.takeUnless {
                     pub.usedSovereignSynthesis ||
                         FacultyCortexEngine.detectPersonaRecitation(it, false) ||
-                        FacultyCortexEngine.detectProcessMeta(it)
+                        FacultyCortexEngine.detectProcessMeta(it) ||
+                        FacultyCortexEngine.detectBlanketBookMeta(it, chunk)
                 } ?: res.arbiterSynthesis
-                val note = "SEGMENT ${idx + 1}/$total\nALPHA: $finalAlpha\nBETA: $finalBeta\nARBITER: $finalArbiter"
+
+                val segChars = res.charactersMentioned
+                    .ifBlank { AriaExtendedAiService.extractCharacterCandidates(chunk).joinToString(", ") }
+                    .trim()
+                val updatedCharsLedger = mergeCharacterLedgers(currentCharsLedger, segChars)
+                val segBeat = res.storyBeat.ifBlank { AriaTextUtils.bounded(finalArbiter, 170) }
+                val updatedRunningSummary = buildRollingStoryLedger(
+                    priorSegments = persistedSegments,
+                    newSegmentIndex = idx + 1,
+                    totalSegments = total,
+                    newBeat = segBeat,
+                    charactersLedger = updatedCharsLedger
+                )
+
+                val note = buildString {
+                    appendLine("SEGMENT ${idx + 1}/$total")
+                    if (segChars.isNotBlank()) appendLine("CHARACTERS: $segChars")
+                    appendLine("ALPHA: $finalAlpha")
+                    appendLine("BETA: $finalBeta")
+                    append("ARBITER: $finalArbiter")
+                }
                 bookNotesAccumulator.add(note)
                 val nextIdx = idx + 1
                 val isLast = nextIdx >= total
+                val nowMs = System.currentTimeMillis()
+                val segEntity = BookSegmentMemoryEntity(
+                    id = "${active.sessionId}_seg_${idx + 1}",
+                    sessionId = active.sessionId,
+                    bookTitle = active.title,
+                    segmentIndex = idx + 1,
+                    totalSegments = total,
+                    excerptPreview = AriaTextUtils.bounded(chunk.replace(Regex("\\s+"), " ").trim(), 220),
+                    charactersMentioned = segChars,
+                    eventsSummary = segBeat,
+                    literaryCraftNote = AriaTextUtils.bounded(finalBeta, 260),
+                    alphaNote = finalAlpha,
+                    betaNote = finalBeta,
+                    arbiterNote = finalArbiter,
+                    cumulativeStoryLedger = updatedRunningSummary,
+                    createdAt = nowMs
+                )
+
+                val updatedHistory = (persistedSegments.filterNot { it.id == segEntity.id } + segEntity)
+                    .sortedBy { it.segmentIndex }
 
                 uiState.update {
                     it.copy(
@@ -312,6 +455,9 @@ class AriaExtendedController(
                             lastAlphaNote = finalAlpha,
                             lastBetaNote = finalBeta,
                             lastArbiterNote = finalArbiter,
+                            runningSummary = updatedRunningSummary,
+                            charactersLedger = updatedCharsLedger,
+                            segmentHistory = updatedHistory,
                             status = if (isLast) "reading_complete_ready_synth" else "reading"
                         ),
                         inferenceState = InferenceState.Idle
@@ -319,7 +465,7 @@ class AriaExtendedController(
                 }
 
                 withContext(Dispatchers.IO) {
-                    val nowMs = System.currentTimeMillis()
+                    dao.upsertBookSegmentMemory(segEntity)
                     dao.upsertBookSession(
                         BookReadingSessionEntity(
                             id = active.sessionId,
@@ -331,9 +477,30 @@ class AriaExtendedController(
                             lastAlphaNote = finalAlpha,
                             lastBetaNote = finalBeta,
                             lastArbiterNote = finalArbiter,
-                            runningSummary = active.runningSummary,
+                            runningSummary = updatedRunningSummary,
                             finalSynthesis = active.finalSynthesis,
-                            updatedAt = nowMs
+                            updatedAt = nowMs,
+                            charactersLedger = updatedCharsLedger,
+                            sourceFilePath = savedSession?.sourceFilePath.orEmpty()
+                        )
+                    )
+                    // Persist rolling book reading memory into main ARIA memory_traces so Voice/Mind chats recall characters & plot!
+                    val bookMemContent = buildString {
+                        append("[Book '${active.title}' (${nextIdx}/$total)] ")
+                        if (updatedCharsLedger.isNotBlank()) append("Characters: $updatedCharsLedger. ")
+                        append("Latest: ${AriaTextUtils.bounded(segBeat, 140)}")
+                    }
+                    dao.upsertMemory(
+                        MemoryTraceEntity(
+                            id = "book-rolling-${active.sessionId}",
+                            content = AriaTextUtils.bounded(bookMemContent, 260),
+                            modality = "literature",
+                            importance = 0.86f,
+                            emotionalValence = 0.28f,
+                            tagsCsv = "book,literature,characters,reading",
+                            provenance = "interactive-book-reader",
+                            createdAt = nowMs,
+                            lastAccessedAt = nowMs
                         )
                     )
                     val bookExchangeId = "book-${active.sessionId}-${idx + 1}"
@@ -352,7 +519,7 @@ class AriaExtendedController(
                         response = AriaTextUtils.bounded(pub.publicText, 160),
                         chi = TransitionCertificate(
                             reads = listOf("Alpha", "Beta", "ExpressionOrgan"),
-                            writes = listOf("BookReadingSession"),
+                            writes = listOf("BookReadingSession", "BookSegmentMemory", "MemoryTrace"),
                             notes = "book_segment:${baton?.markerCode ?: "live"}"
                         )
                     )
@@ -371,7 +538,7 @@ class AriaExtendedController(
                         BatonHopStatus.PASSED,
                         inputSummary = bookExchangeId,
                         outputSummary = "persisted segment ${idx + 1}",
-                        deltaNote = "Saved book session, receipts & goals"
+                        deltaNote = "Saved book session, segment memory, rolling trace & receipts"
                     )
                     persistAllStateFn()
                     refreshFormalMetricsFn()
@@ -396,16 +563,70 @@ class AriaExtendedController(
         }
     }
 
+    private fun mergeCharacterLedgers(existing: String, incoming: String): String {
+        val merged = linkedSetOf<String>()
+        fun addAll(raw: String) {
+            raw.split(",", ";", "\n")
+                .map { it.trim() }
+                .filter { it.length >= 2 && !it.equals("none", ignoreCase = true) }
+                .forEach { item ->
+                    val norm = item.lowercase()
+                    if (merged.none { it.lowercase() == norm }) {
+                        merged.add(item)
+                    }
+                }
+        }
+        addAll(existing)
+        addAll(incoming)
+        return merged.take(18).joinToString(", ")
+    }
+
+    private fun buildRollingStoryLedger(
+        priorSegments: List<BookSegmentMemoryEntity>,
+        newSegmentIndex: Int,
+        totalSegments: Int,
+        newBeat: String,
+        charactersLedger: String
+    ): String {
+        val recentBeats = priorSegments.takeLast(5).map { seg ->
+            "Seg ${seg.segmentIndex}: ${AriaTextUtils.bounded(seg.eventsSummary.ifBlank { seg.arbiterNote }, 140)}"
+        } + listOf("Seg $newSegmentIndex/$totalSegments: ${AriaTextUtils.bounded(newBeat, 160)}")
+        return buildString {
+            if (charactersLedger.isNotBlank()) {
+                appendLine("Characters: $charactersLedger")
+            }
+            append(recentBeats.joinToString("\n"))
+        }.trim().take(1200)
+    }
+
     fun requestRunningBookSummary() {
         val active = uiState.value.activeBook
-        if (bookNotesAccumulator.isEmpty()) return
         scope.launch {
             uiState.update { it.copy(inferenceState = InferenceState.Running("Generating running summary…")) }
             try {
+                val persistedSegments = withContext(Dispatchers.IO) {
+                    dao.getBookSegmentMemoriesOnce(active.sessionId)
+                }
+                val ledgerNotes = buildString {
+                    if (active.charactersLedger.isNotBlank()) {
+                        appendLine("CHARACTERS: ${active.charactersLedger}")
+                    }
+                    if (persistedSegments.isNotEmpty()) {
+                        persistedSegments.takeLast(8).forEach { seg ->
+                            appendLine("SEGMENT ${seg.segmentIndex}/${seg.totalSegments}: ${seg.arbiterNote}")
+                        }
+                    } else if (bookNotesAccumulator.isNotEmpty()) {
+                        append(bookNotesAccumulator.takeLast(6).joinToString("\n\n"))
+                    }
+                }.trim()
+                if (ledgerNotes.isBlank()) {
+                    uiState.update { it.copy(inferenceState = InferenceState.Idle) }
+                    return@launch
+                }
                 val summary = withTimeout(OllamaClient.ARIA_TIMEOUT_MS) {
                     extendedAi.summarizeBookProgress(
                         title = active.title,
-                        notes = bookNotesAccumulator.takeLast(6).joinToString("\n\n"),
+                        notes = ledgerNotes,
                         qwenConfig = currentQwenConfig(),
                         targetLanguage = currentLanguage()
                     )
@@ -415,6 +636,13 @@ class AriaExtendedController(
                         activeBook = it.activeBook.copy(runningSummary = summary),
                         inferenceState = InferenceState.Idle
                     )
+                }
+                withContext(Dispatchers.IO) {
+                    dao.getBookSessionById(active.sessionId)?.let { existing ->
+                        dao.upsertBookSession(
+                            existing.copy(runningSummary = summary, updatedAt = System.currentTimeMillis())
+                        )
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -426,7 +654,7 @@ class AriaExtendedController(
 
     fun finalizeBookReading(earlyStop: Boolean) {
         val active = uiState.value.activeBook
-        if (active.title.isBlank() || bookNotesAccumulator.isEmpty()) return
+        if (active.title.isBlank()) return
         scope.launch {
             uiState.update { it.copy(inferenceState = InferenceState.Running("Synthesizing whole-book understanding…")) }
             val baton = batonRegistry?.spawn(
@@ -436,14 +664,33 @@ class AriaExtendedController(
                 triggerSummary = "Finalize book ${active.title} (${if (earlyStop) "early_stop" else "completed"})"
             )
             try {
+                val (persistedSegments, savedSession) = withContext(Dispatchers.IO) {
+                    dao.getBookSegmentMemoriesOnce(active.sessionId) to dao.getBookSessionById(active.sessionId)
+                }
+                val fullNotes = buildString {
+                    val chars = (savedSession?.charactersLedger ?: active.charactersLedger).trim()
+                    if (chars.isNotBlank()) appendLine("CHARACTERS: $chars")
+                    if (persistedSegments.isNotEmpty()) {
+                        persistedSegments.forEach { seg ->
+                            appendLine("SEGMENT ${seg.segmentIndex}/${seg.totalSegments} (${seg.charactersMentioned}): ${seg.arbiterNote} | Craft: ${seg.literaryCraftNote}")
+                        }
+                    } else {
+                        append(bookNotesAccumulator.joinToString("\n\n"))
+                    }
+                }.trim()
+                if (fullNotes.isBlank()) {
+                    uiState.update { it.copy(inferenceState = InferenceState.Idle) }
+                    batonRegistry?.complete(baton?.batonId)
+                    return@launch
+                }
                 val synth = withTimeout(OllamaClient.ARIA_TIMEOUT_MS) {
                     extendedAi.synthesizeWholeBook(
                         title = active.title,
                         totalChars = active.totalChars,
                         processed = active.currentSegmentIndex,
-                        total = active.chunks.size,
+                        total = active.chunks.size.coerceAtLeast(persistedSegments.maxOfOrNull { it.totalSegments } ?: 1),
                         earlyStop = earlyStop,
-                        notes = bookNotesAccumulator.joinToString("\n\n"),
+                        notes = fullNotes,
                         qwenConfig = currentQwenConfig(),
                         targetLanguage = currentLanguage()
                     )
@@ -479,11 +726,18 @@ class AriaExtendedController(
                     batonId = baton?.batonId
                 )
                 onExpressionDecisionFn(pub.decision)
+                val finalSynth = pub.publicText.takeUnless {
+                    pub.usedSovereignSynthesis ||
+                        FacultyCortexEngine.detectPersonaRecitation(it, false) ||
+                        FacultyCortexEngine.detectProcessMeta(it) ||
+                        FacultyCortexEngine.detectBlanketBookMeta(it)
+                } ?: synth
                 val finalStatus = if (earlyStop) "early_stop" else "completed"
+                val totalSegsForSession = active.chunks.size.coerceAtLeast(savedSession?.totalSegments ?: 1)
                 val nowMs = System.currentTimeMillis()
                 uiState.update {
                     it.copy(
-                        activeBook = it.activeBook.copy(finalSynthesis = pub.publicText, status = finalStatus),
+                        activeBook = it.activeBook.copy(finalSynthesis = finalSynth, status = finalStatus),
                         inferenceState = InferenceState.Idle
                     )
                 }
@@ -493,24 +747,26 @@ class AriaExtendedController(
                             id = active.sessionId,
                             title = active.title,
                             totalChars = active.totalChars,
-                            totalSegments = active.chunks.size,
+                            totalSegments = totalSegsForSession,
                             currentSegment = active.currentSegmentIndex,
                             status = finalStatus,
                             lastAlphaNote = active.lastAlphaNote,
                             lastBetaNote = active.lastBetaNote,
                             lastArbiterNote = active.lastArbiterNote,
                             runningSummary = active.runningSummary,
-                            finalSynthesis = pub.publicText,
-                            updatedAt = nowMs
+                            finalSynthesis = finalSynth,
+                            updatedAt = nowMs,
+                            charactersLedger = savedSession?.charactersLedger ?: active.charactersLedger,
+                            sourceFilePath = savedSession?.sourceFilePath.orEmpty()
                         )
                     )
                     val memId = AriaTextUtils.uid()
                     dao.upsertMemory(
                         MemoryTraceEntity(
                             id = memId,
-                            content = "[Book ${active.title} (${active.currentSegmentIndex}/${active.chunks.size})] ${AriaTextUtils.bounded(pub.publicText, 240)}",
+                            content = "[Book ${active.title} (${active.currentSegmentIndex}/$totalSegsForSession)] ${AriaTextUtils.bounded(finalSynth, 240)}",
                             modality = "literature",
-                            importance = 0.85f,
+                            importance = 0.88f,
                             emotionalValence = 0.35f,
                             tagsCsv = "book,read,$finalStatus",
                             provenance = "interactive-book-reader",

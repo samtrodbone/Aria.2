@@ -722,8 +722,8 @@ class OnboardLlmEngine(context: Context) {
     }
 
     companion object {
-        const val MAX_ONBOARD_SYSTEM_CHARS = 750
-        const val MAX_ONBOARD_USER_CHARS = 1600
+        const val MAX_ONBOARD_SYSTEM_CHARS = 800
+        const val MAX_ONBOARD_USER_CHARS = 1800
 
         @Volatile
         private var nativeLibLoaded = false

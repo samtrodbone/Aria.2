@@ -123,6 +123,8 @@ object LazarusCorpusCallosum {
             FacultyCortexEngine.detectPuppetSlop(clean) ||
             FacultyCortexEngine.detectProcessMeta(clean) ||
             FacultyCortexEngine.detectPersonaRecitation(clean) ||
+            FacultyCortexEngine.detectUnpromptedArchitectureLeak(clean, asksAboutInternalDialogue = false) ||
+            FacultyCortexEngine.detectBlanketBookMeta(clean) ||
             FacultyCortexEngine.detectGibberish(clean) ||
             FacultyCortexEngine.isSloganOrCannedFallback(clean)
         ) {
@@ -155,7 +157,8 @@ object LazarusCorpusCallosum {
                 val isUserMemoryBoost = if ("human said" in mem.content.lowercase() ||
                     mem.provenance == "shared-history" ||
                     mem.modality == "voice" ||
-                    mem.modality == "dream"
+                    mem.modality == "dream" ||
+                    mem.modality == "literature"
                 ) 0.45 else 0.0
                 val score = kwHits * 3.0 +
                     mem.importance.coerceIn(0f, 1f) * 2.6 +

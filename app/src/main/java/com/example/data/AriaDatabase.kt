@@ -31,6 +31,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         CapabilitySkillEntity::class,
         CraftLogEntity::class,
         BookReadingSessionEntity::class,
+        BookSegmentMemoryEntity::class,
         FacultyStateEntity::class,
         SharedThreadEntryEntity::class,
         WebDiscoveryEntity::class,
@@ -38,7 +39,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         ExperienceRecordEntity::class,
         AriaCustomModelEntity::class
     ],
-    version = 9,
+    version = 10,
     exportSchema = false
 )
 abstract class AriaDatabase : RoomDatabase() {
@@ -157,6 +158,34 @@ abstract class AriaDatabase : RoomDatabase() {
             }
         }
 
+        internal val MIGRATION_9_10 = object : Migration(9, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `book_sessions` ADD COLUMN `charactersLedger` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `book_sessions` ADD COLUMN `sourceFilePath` TEXT NOT NULL DEFAULT ''")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `book_segment_memories` (
+                        `id` TEXT NOT NULL,
+                        `sessionId` TEXT NOT NULL,
+                        `bookTitle` TEXT NOT NULL,
+                        `segmentIndex` INTEGER NOT NULL,
+                        `totalSegments` INTEGER NOT NULL,
+                        `excerptPreview` TEXT NOT NULL,
+                        `charactersMentioned` TEXT NOT NULL,
+                        `eventsSummary` TEXT NOT NULL,
+                        `literaryCraftNote` TEXT NOT NULL,
+                        `alphaNote` TEXT NOT NULL,
+                        `betaNote` TEXT NOT NULL,
+                        `arbiterNote` TEXT NOT NULL,
+                        `cumulativeStoryLedger` TEXT NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): AriaDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -164,7 +193,7 @@ abstract class AriaDatabase : RoomDatabase() {
                     AriaDatabase::class.java,
                     "aria_organism_v32.db"
                 )
-                    .addMigrations(MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
+                    .addMigrations(MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10)
                     .fallbackToDestructiveMigration(true)
                     .build()
                     .also { INSTANCE = it }

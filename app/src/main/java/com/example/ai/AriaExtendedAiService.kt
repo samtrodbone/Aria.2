@@ -8,7 +8,10 @@ import org.json.JSONObject
 data class BookSegmentAiResult(
     val alphaAnalysis: String,
     val betaAnalysis: String,
-    val arbiterSynthesis: String
+    val arbiterSynthesis: String,
+    val charactersMentioned: String = "",
+    val storyBeat: String = "",
+    val literaryCraftNote: String = ""
 )
 
 data class RogueHealerAiResult(
@@ -66,46 +69,73 @@ class AriaExtendedAiService(
         qwenConfig: QwenEndpointConfig = QwenEndpointConfig(),
         targetLanguage: String = "English"
     ): BookSegmentAiResult {
-        val cleanPrior = sanitizeCleanText(priorNotesSummary)
+        val cleanPrior = filterPoisonedLines(priorNotesSummary)
         val prompt = buildString {
             appendLine("BOOK: $title — SEGMENT $segmentIndex/$totalSegments")
             if (cleanPrior.isNotBlank()) {
-                appendLine("EARLIER NOTES:\n${cleanPrior.take(360)}")
+                appendLine("PERSISTENT BOOK MEMORY SO FAR:\n${cleanPrior.take(850)}")
             }
-            appendLine("EXCERPT:\n${chunkText.take(1250)}")
-            append("Summarize ONLY what happens, what arguments or ideas appear, and what tone this excerpt conveys.")
+            appendLine("EXCERPT:\n${chunkText.take(1350)}")
+            append(
+                "Perform a concrete literary analysis of EXCERPT grounded in what came before: " +
+                    "1) Name the exact characters appearing here and what they specifically do or want; " +
+                    "2) Trace plot action, conflict/stakes, and continuity with prior segments; " +
+                    "3) Examine POV, diction, quoted or concrete imagery, tone, and thematic meaning. " +
+                    "NEVER write generic clichés like 'the protagonist performing daily life'."
+            )
         }
         val raw = dispatch(
             prompt = prompt,
-            systemInstruction = "Read the EXCERPT strictly as evidence. In alphaAnalysis state key facts, events, or structure from the excerpt. In betaAnalysis state tone, emotion, and imagery in the excerpt. In arbiterSynthesis give a clear 2-sentence summary of this excerpt. Never describe your own role, code, syntax, or capabilities.",
-            jsonSchemaHint = """Return ONLY valid JSON: {"alphaAnalysis":"...","betaAnalysis":"...","arbiterSynthesis":"..."}""",
+            systemInstruction = "Analyze EXCERPT rigorously as literature. " +
+                "In alphaAnalysis state the named characters (who they are and what they concretely do), POV/setting, plot events, and link to earlier segments. " +
+                "In betaAnalysis analyze literary craft: quote/cite specific images, diction, dialogue tension, motif, or emotional shift. " +
+                "In arbiterSynthesis deliver a cohesive 2-3 sentence literary interpretation naming the characters, conflict, and deeper meaning. " +
+                "In characters list the named characters in EXCERPT (e.g. 'Peter, Harbor Master'). " +
+                "In storyBeat write 1 factual plot sentence to store in long-term reading memory. " +
+                "Never use vague filler like 'this excerpt describes the protagonist performing daily life', and never describe your own role, code, or syntax.",
+            jsonSchemaHint = """Return ONLY valid JSON: {"alphaAnalysis":"...","betaAnalysis":"...","arbiterSynthesis":"...","characters":"...","storyBeat":"..."}""",
             qwenConfig = qwenConfig,
             temperature = 0.35f,
             targetLanguage = targetLanguage
         )
         val cleanRaw = OllamaClient.stripThinkingTags(raw)
         val json = OllamaClient.parseJsonSafe(cleanRaw)
-        val grounded = buildGroundedBookFallback(title, segmentIndex, totalSegments, chunkText)
+        val grounded = buildGroundedBookFallback(title, segmentIndex, totalSegments, chunkText, cleanPrior)
         val alphaField = jsonField(json, cleanRaw, "alphaAnalysis")
         val betaField = jsonField(json, cleanRaw, "betaAnalysis")
         val arbiterField = jsonField(json, cleanRaw, "arbiterSynthesis")
+        val charsField = jsonField(json, cleanRaw, "characters")
+            .ifBlank { jsonField(json, cleanRaw, "charactersMentioned") }
+        val beatField = jsonField(json, cleanRaw, "storyBeat")
+
+        fun cleanBookNote(rawField: String): String =
+            sanitizeCleanText(rawField).takeUnless { FacultyCortexEngine.detectBlanketBookMeta(it, chunkText) }.orEmpty()
+
         return if (json != null || alphaField.isNotBlank() || betaField.isNotBlank() || arbiterField.isNotBlank()) {
-            val alpha = sanitizeCleanText(alphaField).ifBlank { grounded.alphaAnalysis }
-            val beta = sanitizeCleanText(betaField).ifBlank { grounded.betaAnalysis }
-            val arbiter = sanitizeCleanText(arbiterField).ifBlank { grounded.arbiterSynthesis }
+            val alpha = cleanBookNote(alphaField).ifBlank { grounded.alphaAnalysis }
+            val beta = cleanBookNote(betaField).ifBlank { grounded.betaAnalysis }
+            val arbiter = cleanBookNote(arbiterField).ifBlank { grounded.arbiterSynthesis }
+            val chars = cleanBookNote(charsField).ifBlank { grounded.charactersMentioned }
+            val beat = cleanBookNote(beatField).ifBlank { grounded.storyBeat }
             BookSegmentAiResult(
                 alphaAnalysis = alpha,
                 betaAnalysis = beta,
-                arbiterSynthesis = arbiter
+                arbiterSynthesis = arbiter,
+                charactersMentioned = chars,
+                storyBeat = beat,
+                literaryCraftNote = beta
             )
         } else {
-            val cleanProse = sanitizeCleanText(cleanRaw)
+            val cleanProse = cleanBookNote(cleanRaw)
                 .takeIf { !it.startsWith("{") && !it.startsWith("[") && it.length >= 24 }
             if (cleanProse != null) {
                 BookSegmentAiResult(
                     alphaAnalysis = grounded.alphaAnalysis,
                     betaAnalysis = grounded.betaAnalysis,
-                    arbiterSynthesis = cleanProse.take(900)
+                    arbiterSynthesis = cleanProse.take(900),
+                    charactersMentioned = grounded.charactersMentioned,
+                    storyBeat = grounded.storyBeat,
+                    literaryCraftNote = grounded.literaryCraftNote
                 )
             } else {
                 grounded
@@ -122,20 +152,23 @@ class AriaExtendedAiService(
         val cleanNotes = filterPoisonedLines(notes)
         val prompt = buildString {
             appendLine("BOOK: $title")
-            appendLine("SEGMENT NOTES:\n${cleanNotes.take(4000)}")
-            append("Write a concise, factual summary of these reading notes.")
+            appendLine("READING MEMORY LEDGER:\n${cleanNotes.take(4000)}")
+            append("Write a concrete narrative & literary summary naming the characters, key events so far, developing conflicts, and recurring motifs.")
         }
         val raw = dispatch(
             prompt = prompt,
-            systemInstruction = "Summarize ONLY the supplied reading notes for '$title'. Never describe your own role, capabilities, or method.",
+            systemInstruction = "Summarize ONLY the supplied reading memory for '$title' with named characters, concrete events, and thematic tension. Never use blanket clichés or describe your own role.",
             jsonSchemaHint = null,
             qwenConfig = qwenConfig,
             targetLanguage = targetLanguage
         )
-        return sanitizeCleanText(raw).ifBlank {
-            AriaTextUtils.bounded(cleanNotes.replace('\n', ' '), 320)
-                .ifBlank { "No clean segment notes available yet for '$title'." }
-        }
+        return sanitizeCleanText(raw)
+            .takeUnless { FacultyCortexEngine.detectBlanketBookMeta(it, cleanNotes) }
+            .orEmpty()
+            .ifBlank {
+                AriaTextUtils.bounded(cleanNotes.replace('\n', ' '), 360)
+                    .ifBlank { "No clean segment notes available yet for '$title'." }
+            }
     }
 
     suspend fun synthesizeWholeBook(
@@ -151,20 +184,23 @@ class AriaExtendedAiService(
         val cleanNotes = filterPoisonedLines(notes)
         val prompt = buildString {
             appendLine("BOOK: $title | Characters: $totalChars | Segments read: $processed/$total (${if (earlyStop) "Early Stop" else "Complete Reading"})")
-            appendLine("NOTES:\n${cleanNotes.take(6000)}")
-            append("Synthesize the main ideas, arc, themes, and open questions across these segments.")
+            appendLine("FULL READING MEMORY:\n${cleanNotes.take(6000)}")
+            append("Synthesize the character arcs, central conflict, turning points, imagery/motifs, and literary meaning across these segments.")
         }
         val raw = dispatch(
             prompt = prompt,
-            systemInstruction = "Synthesize ONLY what appears in the supplied reading notes for '$title'. Distinguish textual evidence from interpretation and never describe your own role or writing style.",
+            systemInstruction = "Synthesize ONLY what appears in the supplied reading memory for '$title'. Name specific characters, textual evidence, motifs, and interpretive claims; never write vague blanket summaries or describe your own role.",
             jsonSchemaHint = null,
             qwenConfig = qwenConfig,
             targetLanguage = targetLanguage
         )
-        return sanitizeCleanText(raw).ifBlank {
-            AriaTextUtils.bounded(cleanNotes.replace('\n', ' '), 420)
-                .ifBlank { "Completed $processed/$total segments of '$title'." }
-        }
+        return sanitizeCleanText(raw)
+            .takeUnless { FacultyCortexEngine.detectBlanketBookMeta(it, cleanNotes) }
+            .orEmpty()
+            .ifBlank {
+                AriaTextUtils.bounded(cleanNotes.replace('\n', ' '), 460)
+                    .ifBlank { "Completed $processed/$total segments of '$title'." }
+            }
     }
 
     suspend fun analyzeLiterary(
@@ -174,18 +210,22 @@ class AriaExtendedAiService(
     ): String {
         val prompt = buildString {
             appendLine("PASSAGE:\n${text.take(2400)}")
-            append("Examine narrative structure, voice, imagery, motifs, tension, and ambiguities in this passage.")
+            append("Break down characters/speakers, concrete actions, narrative voice/POV, quoted imagery and diction, tension, and thematic ambiguities in this passage.")
         }
         val raw = dispatch(
             prompt = prompt,
-            systemInstruction = "Analyze ONLY the supplied literary passage. Cite exact words or moments from the passage and never describe your own persona or capabilities.",
+            systemInstruction = "Analyze ONLY the supplied literary passage. Cite exact names, words, or moments from the passage; avoid generic meta-statements and never describe your own persona or capabilities.",
             jsonSchemaHint = null,
             qwenConfig = qwenConfig,
             targetLanguage = targetLanguage
         )
-        return sanitizeCleanText(raw).ifBlank {
-            "Passage excerpt under review: ${AriaTextUtils.bounded(text.replace(Regex("\\s+"), " "), 220)}"
-        }
+        return sanitizeCleanText(raw)
+            .takeUnless { FacultyCortexEngine.detectBlanketBookMeta(it, text) }
+            .orEmpty()
+            .ifBlank {
+                val fallback = buildGroundedBookFallback("Passage", 1, 1, text, "")
+                "${fallback.alphaAnalysis} ${fallback.betaAnalysis}"
+            }
     }
 
     suspend fun analyzeMusic(
@@ -611,6 +651,7 @@ class AriaExtendedAiService(
         val cleaned = FacultyCortexEngine.sanitizeOutputText(OllamaClient.stripThinkingTags(raw))
         if (cleaned.isBlank()) return ""
         if (FacultyCortexEngine.detectPersonaRecitation(cleaned, asksAboutInternalDialogue = false) ||
+            FacultyCortexEngine.detectUnpromptedArchitectureLeak(cleaned, asksAboutInternalDialogue = false) ||
             FacultyCortexEngine.detectInstructionLeak(cleaned) ||
             FacultyCortexEngine.detectProcessMeta(cleaned) ||
             FacultyCortexEngine.detectPuppetSlop(cleaned) ||
@@ -629,6 +670,8 @@ class AriaExtendedAiService(
             .filter { line ->
                 line.isNotBlank() &&
                     !FacultyCortexEngine.detectPersonaRecitation(line, asksAboutInternalDialogue = false) &&
+                    !FacultyCortexEngine.detectUnpromptedArchitectureLeak(line, asksAboutInternalDialogue = false) &&
+                    !FacultyCortexEngine.detectBlanketBookMeta(line) &&
                     !FacultyCortexEngine.detectInstructionLeak(line) &&
                     !FacultyCortexEngine.detectProcessMeta(line) &&
                     !FacultyCortexEngine.detectPuppetSlop(line) &&
@@ -641,40 +684,161 @@ class AriaExtendedAiService(
         title: String,
         segmentIndex: Int,
         totalSegments: Int,
-        chunkText: String
+        chunkText: String,
+        priorNotesSummary: String = ""
     ): BookSegmentAiResult {
-        val sentences = chunkText
-            .replace(Regex("\\s+"), " ")
-            .trim()
+        val normalized = chunkText.replace(Regex("\\s+"), " ").trim()
+        val sentences = normalized
             .split(Regex("(?<=[.!?])\\s+"))
             .map { it.trim() }
-            .filter { it.length >= 16 }
+            .filter { it.length >= 12 }
         val lead = sentences.firstOrNull()
-            ?: AriaTextUtils.bounded(chunkText.replace(Regex("\\s+"), " ").trim(), 180)
+            ?: AriaTextUtils.bounded(normalized, 190)
         val second = sentences.getOrNull(1)
             ?: sentences.lastOrNull()?.takeIf { it != lead }
-        val keyTerms = AriaTextUtils.tokens(chunkText).filter { it.length >= 4 }.distinct().take(6).joinToString(", ")
-        val alpha = if (keyTerms.isNotBlank()) {
-            "Segment $segmentIndex/$totalSegments of '$title' centers on $keyTerms: ${AriaTextUtils.bounded(lead, 160)}"
-        } else {
-            "Segment $segmentIndex/$totalSegments of '$title': ${AriaTextUtils.bounded(lead, 180)}"
+
+        val extractedChars = extractCharacterCandidates(normalized)
+        val charDisplay = extractedChars.joinToString(", ")
+
+        val low = normalized.lowercase()
+        val povNote = when {
+            Regex("\\b(i|my|me|mine|myself)\\b").containsMatchIn(low) &&
+                !Regex("\"[^\"]*\\b(i|my|me)\\b[^\"]*\"").containsMatchIn(low) ->
+                "1st-person narration"
+            Regex("\\b(he|she|they|his|her|their)\\b").containsMatchIn(low) || extractedChars.isNotEmpty() ->
+                "3rd-person narrative focus"
+            else -> "direct descriptive perspective"
         }
-        val beta = if (second != null) {
-            "Narrative movement continues: ${AriaTextUtils.bounded(second, 180)}"
-        } else {
-            "Excerpt detail: ${AriaTextUtils.bounded(lead, 180)}"
-        }
-        val arbiter = listOfNotNull(
-            AriaTextUtils.bounded(lead, 200).takeIf { it.isNotBlank() },
-            second?.let { AriaTextUtils.bounded(it, 180) }
-        ).joinToString(" ").ifBlank {
-            "Read segment $segmentIndex/$totalSegments of '$title'."
-        }
+
+        val quotedLine = Regex("[\"“]([^\"”]{8,90})[\"”]").find(normalized)?.groupValues?.getOrNull(1)?.trim()
+        val tensionWords = listOf(
+            "before", "until", "cut", "dark", "wait", "waited", "called", "warned", "fear", "afraid",
+            "lost", "alone", "silent", "silence", "broken", "cold", "storm", "tide", "shadow", "urgent",
+            "secret", "refused", "argued", "hurried", "watched", "watching", "turned", "crossed", "left"
+        ).filter { Regex("\\b${Regex.escape(it)}\\b").containsMatchIn(low) }.distinct().take(4)
+
+        val sensoryWords = listOf(
+            "light", "lights", "dark", "harbor", "pier", "water", "rain", "wind", "fire", "glass",
+            "lantern", "night", "dawn", "door", "window", "street", "room", "voice", "eyes", "hands",
+            "sea", "train", "snow", "stone", "shadow", "sky", "ferry", "tide"
+        ).filter { Regex("\\b${Regex.escape(it)}\\b").containsMatchIn(low) }.distinct().take(4)
+
+        val continuityTag = priorNotesSummary.lines()
+            .firstOrNull { it.startsWith("CHARACTERS SO FAR:", ignoreCase = true) || it.startsWith("STORY SO FAR:", ignoreCase = true) }
+            ?.let { AriaTextUtils.bounded(it.substringAfter(":").trim(), 90) }
+            ?.takeIf { it.isNotBlank() }
+
+        val alpha = buildString {
+            append("Segment $segmentIndex/$totalSegments of '$title' ($povNote)")
+            if (charDisplay.isNotBlank()) {
+                append(" centers on $charDisplay")
+            }
+            append(": ${AriaTextUtils.bounded(lead, 190)}")
+            if (second != null) {
+                append(" Then: ${AriaTextUtils.bounded(second, 150)}")
+            }
+            if (continuityTag != null) {
+                append(" Continuity: links to $continuityTag.")
+            }
+        }.trim()
+
+        val beta = buildString {
+            when {
+                quotedLine != null ->
+                    append("Dialogue voice breaks in (\"${AriaTextUtils.bounded(quotedLine, 70)}\"), sharpening character intent.")
+                sensoryWords.isNotEmpty() ->
+                    append("Sensory grounding in ${sensoryWords.joinToString(", ")} establishes atmosphere and physical stakes.")
+                else ->
+                    append("Concrete phrasing keeps focus anchored on immediate movement and consequence.")
+            }
+            if (tensionWords.isNotEmpty()) {
+                append(" Narrative tension turns on ${tensionWords.joinToString(", ")}—creating pressure beneath the scene's surface.")
+            } else if (second != null) {
+                append(" Pacing shifts from the opening image toward ${AriaTextUtils.bounded(second, 110)}.")
+            }
+        }.trim()
+
+        val arbiter = buildString {
+            if (charDisplay.isNotBlank()) {
+                append("In Segment $segmentIndex/$totalSegments ($povNote), $charDisplay act within a concrete scene: ${AriaTextUtils.bounded(lead, 180)}")
+            } else {
+                append("Segment $segmentIndex/$totalSegments opens directly: ${AriaTextUtils.bounded(lead, 185)}")
+            }
+            if (second != null) {
+                append(" ${AriaTextUtils.bounded(second, 165)}")
+            }
+            val craftSummary = when {
+                sensoryWords.isNotEmpty() && tensionWords.isNotEmpty() ->
+                    " Through ${sensoryWords.take(2).joinToString(" and ")} imagery paired with ${tensionWords.take(2).joinToString("/")}, the passage deepens stakes rather than merely summarizing action."
+                sensoryWords.isNotEmpty() ->
+                    " Sensory details (${sensoryWords.joinToString(", ")}) anchor the scene's mood and meaning."
+                else -> ""
+            }
+            append(craftSummary)
+        }.trim()
+
+        val beat = buildString {
+            if (charDisplay.isNotBlank()) append("[$charDisplay] ")
+            append(AriaTextUtils.bounded(lead, 140))
+        }.trim()
+
         return BookSegmentAiResult(
             alphaAnalysis = alpha,
             betaAnalysis = beta,
-            arbiterSynthesis = arbiter
+            arbiterSynthesis = arbiter,
+            charactersMentioned = charDisplay,
+            storyBeat = beat,
+            literaryCraftNote = beta
         )
+    }
+
+    companion object {
+        private val NON_CHARACTER_PROPER_WORDS = setOf(
+            "the", "and", "but", "for", "nor", "yet", "so", "in", "on", "at", "by", "with", "from",
+            "to", "of", "as", "into", "before", "after", "while", "when", "where", "then", "there",
+            "here", "this", "that", "these", "those", "he", "she", "they", "his", "her", "their",
+            "him", "them", "it", "its", "we", "you", "your", "our", "chapter", "segment", "book",
+            "part", "section", "untitled", "passage", "monday", "tuesday", "wednesday", "thursday",
+            "friday", "saturday", "sunday", "january", "february", "march", "april", "may", "june",
+            "july", "august", "september", "october", "november", "december", "english", "spanish"
+        )
+
+        fun extractCharacterCandidates(text: String): List<String> {
+            val clean = text.trim()
+            if (clean.isEmpty()) return emptyList()
+            val counts = linkedMapOf<String, Int>()
+            val afterAction = Regex("\\b([A-Z][a-z]{2,18}(?:\\s+[A-Z][a-z]{2,18})?)\\s+(?:said|asked|replied|stood|walked|looked|watched|called|turned|felt|thought|knew|told|whispered|ran|sat|entered|opened|held|carried|wrote|swung|pulled|checked|gripped|grabbed|found|saw|heard|left|unlocked|closed)\\b")
+            for (m in afterAction.findAll(clean)) {
+                val cand = m.groupValues[1].trim()
+                if (cand.lowercase() !in NON_CHARACTER_PROPER_WORDS) {
+                    counts[cand] = (counts[cand] ?: 0) + 3
+                }
+            }
+            val twoWord = Regex("\\b([A-Z][a-z]{2,18}\\s+[A-Z][a-z]{2,18})\\b")
+            for (m in twoWord.findAll(clean)) {
+                val cand = m.groupValues[1].trim()
+                val firstWord = cand.substringBefore(' ').lowercase()
+                if (firstWord !in NON_CHARACTER_PROPER_WORDS) {
+                    counts[cand] = (counts[cand] ?: 0) + 2
+                }
+            }
+            val capitalized = Regex("\\b([A-Z][a-z]{2,18})\\b")
+            for (m in capitalized.findAll(clean)) {
+                val cand = m.groupValues[1].trim()
+                val low = cand.lowercase()
+                if (low !in NON_CHARACTER_PROPER_WORDS && counts.keys.none { it.contains(cand) && it != cand }) {
+                    // Boost mid-sentence capitalized names; still allow sentence-initial repeated names or opening character subjects
+                    val idx = m.range.first
+                    val isSentenceStart = idx == 0 || clean.substring((idx - 2).coerceAtLeast(0), idx).any { it in ".!?\n" }
+                    counts[cand] = (counts[cand] ?: 0) + if (isSentenceStart) 1 else 2
+                }
+            }
+            return counts.entries
+                .filter { it.value >= 2 || (counts.size <= 3 && it.value >= 1) }
+                .sortedByDescending { it.value }
+                .map { it.key }
+                .take(6)
+        }
     }
 
     private suspend fun dispatch(

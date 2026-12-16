@@ -281,7 +281,7 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
         synchronized(recentSpokenLock) {
             recentSpokenUtterances.addLast(now to clean)
             while (recentSpokenUtterances.isNotEmpty() &&
-                (now - recentSpokenUtterances.first().first > 22_000L || recentSpokenUtterances.size > 6)
+                (now - recentSpokenUtterances.first().first > 50_000L || recentSpokenUtterances.size > 12)
             ) {
                 recentSpokenUtterances.removeFirst()
             }
@@ -306,7 +306,7 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
         voiceManager.speak(clean, targetLanguage, flushQueue = priorityInterrupt)
     }
 
-    private fun recentAriaSpokenSnapshot(windowMs: Long = 18_000L): List<String> {
+    private fun recentAriaSpokenSnapshot(windowMs: Long = 45_000L): List<String> {
         val now = System.currentTimeMillis()
         return synchronized(recentSpokenLock) {
             recentSpokenUtterances.filter { now - it.first <= windowMs }.map { it.second }
@@ -650,6 +650,7 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
 
             extended.ensureDefaultCapabilitiesSeeded()
             extended.evaluateMigrationReadiness()
+            extended.hydrateLatestBookSessionIfNeeded()
             refreshFormalMetrics()
             recomputeAffectiveState()
 
@@ -3089,7 +3090,9 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                     !FacultyCortexEngine.detectInstructionLeak(msg.arbiterReply) &&
                     !FacultyCortexEngine.detectPuppetSlop(msg.arbiterReply) &&
                     !FacultyCortexEngine.detectProcessMeta(msg.arbiterReply) &&
-                    !FacultyCortexEngine.detectPersonaRecitation(msg.arbiterReply, false)
+                    !FacultyCortexEngine.detectPersonaRecitation(msg.arbiterReply, false) &&
+                    !FacultyCortexEngine.detectUnpromptedArchitectureLeak(msg.arbiterReply, false) &&
+                    !FacultyCortexEngine.detectBlanketBookMeta(msg.arbiterReply)
             }
             .joinToString(" | ") { msg ->
                 "Human: \"${AriaTextUtils.bounded(msg.userPrompt, 75)}\" ; ARIA: \"${AriaTextUtils.bounded(msg.arbiterReply, 115)}\""
@@ -3115,7 +3118,9 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                 FacultyCortexEngine.detectInstructionLeak(it.text) ||
                     FacultyCortexEngine.detectPuppetSlop(it.text) ||
                     FacultyCortexEngine.detectProcessMeta(it.text) ||
-                    FacultyCortexEngine.detectPersonaRecitation(it.text, false)
+                    FacultyCortexEngine.detectPersonaRecitation(it.text, false) ||
+                    FacultyCortexEngine.detectUnpromptedArchitectureLeak(it.text, false) ||
+                    FacultyCortexEngine.detectBlanketBookMeta(it.text)
             }
             .take(3)
             .joinToString(" | ") { AriaTextUtils.bounded(it.text, 75) }

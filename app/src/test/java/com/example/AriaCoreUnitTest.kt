@@ -2603,6 +2603,137 @@ class AriaCoreUnitTest {
             techRes.arbiterReply.contains("Kotlin Mutex", ignoreCase = true)
         )
     }
+
+    @Test
+    fun stopsAlphaBetaMonologueLeakAndBlanketBookMeta() = kotlinx.coroutines.runBlocking {
+        // 1. POV classifier must NOT trigger internal-dialogue explanation on complaints, beta testing, or normal questions
+        val complaintPov = com.example.aria.FacultyCortexEngine.analyzePointOfView(
+            "All you ever say is my brain Alpha is literal and Beta is ethic, stop talking about Alpha and Beta!"
+        )
+        assertFalse("Complaints about Alpha/Beta must NOT trigger internal-dialogue lecture", complaintPov.asksAboutInternalDialogue)
+
+        val betaTestPov = com.example.aria.FacultyCortexEngine.analyzePointOfView(
+            "How should we organize beta testing for this build?"
+        )
+        assertFalse("Non-ARIA 'beta testing' must NOT trigger internal-dialogue lecture", betaTestPov.asksAboutInternalDialogue)
+        assertFalse("Non-ARIA 'beta testing' must NOT trigger isAboutAria", betaTestPov.isAboutAria)
+
+        val normalQ = com.example.aria.FacultyCortexEngine.analyzePointOfView("What makes ocean water taste salty?")
+        assertFalse("Everyday science question is not about ARIA", normalQ.isAboutAria)
+        assertFalse("Everyday science question does not ask about Alpha/Beta", normalQ.asksAboutInternalDialogue)
+
+        // 2. Unprompted architecture leak detector catches brain-halves monologues
+        assertTrue(
+            com.example.aria.FacultyCortexEngine.detectUnpromptedArchitectureLeak(
+                "In my brain, Alpha is literal and Beta is ethic; together we work as two halves.",
+                asksAboutInternalDialogue = false
+            )
+        )
+        assertTrue(
+            com.example.aria.FacultyCortexEngine.detectUnpromptedArchitectureLeak(
+                "Alpha—my analytical side—and Beta—my expressive side—are two equal voices inside me.",
+                asksAboutInternalDialogue = false
+            )
+        )
+        assertFalse(
+            "Explicit internal dialogue answer is permitted when user explicitly asked",
+            com.example.aria.FacultyCortexEngine.detectUnpromptedArchitectureLeak(
+                "Alpha and Beta are the two voices in my internal dialogue.",
+                asksAboutInternalDialogue = true
+            )
+        )
+
+        // 3. Blanket book meta detector rejects generic scenario clichés
+        assertTrue(
+            com.example.aria.FacultyCortexEngine.detectBlanketBookMeta(
+                "This excerpt describes the protagonist performing daily life.",
+                sourceExcerpt = "Peter tied the skiff to the rusty ring as Maria watched from the boathouse."
+            )
+        )
+        assertFalse(
+            "Concrete named-character analysis must NOT be flagged as blanket meta",
+            com.example.aria.FacultyCortexEngine.detectBlanketBookMeta(
+                "Peter ties the skiff to the rusty harbor ring while Maria watches silently from the boathouse, establishing distrust.",
+                sourceExcerpt = "Peter tied the skiff to the rusty ring as Maria watched from the boathouse."
+            )
+        )
+
+        // 4. Short partial TTS-to-mic acoustic self-echo must be suppressed
+        assertTrue(
+            com.example.aria.FacultyCortexEngine.isAcousticSelfEcho(
+                transcript = "taste salty because rivers",
+                recentSpokenUtterances = listOf("Ocean water tastes salty because rivers carry dissolved mineral salts into the sea.")
+            )
+        )
+
+        // 5. Encounter pipeline & ExpressionOrgan must block Alpha/Beta architecture leaks on everyday questions
+        var leakCall = 0
+        val cleanEncounterService = AriaAiService(
+            engineResolver = { ResolvedEngine.ONBOARD to "Mock Onboard" },
+            customTransport = com.example.ai.LanguageTransport { _, _, _, _, _, _, _, _ ->
+                leakCall++
+                if (leakCall <= 3) {
+                    "Alpha is my analytical half and Beta is my expressive half inside my brain."
+                } else {
+                    "Rivers erode mineral salts from rocks and carry them into the oceans over millions of years."
+                }
+            }
+        )
+        val everydayRes = cleanEncounterService.runBicameralEncounter(
+            userText = "Why is ocean water salty?",
+            deepMode = false,
+            targetLanguage = "English",
+            contextSummary = "",
+            formalPressure = 0.2f
+        )
+        assertFalse(
+            "Public reply must never leak Alpha/Beta monologue when not asked: ${everydayRes.arbiterReply}",
+            com.example.aria.FacultyCortexEngine.detectUnpromptedArchitectureLeak(everydayRes.arbiterReply, false)
+        )
+
+        val gatedSpeech = com.example.aria.ExpressionOrgan.express(
+            candidate = com.example.aria.ExpressionCandidate(
+                channel = com.example.aria.ExpressionChannel.ENCOUNTER_VOICE,
+                userInput = "Can you explain why rivers flow downhill?",
+                cognitiveDraft = "Gravity pulls water downhill from higher elevation toward sea level.",
+                spokenDraft = "Alpha is my analytical half and Beta is my expressive half working together."
+            ),
+            context = com.example.aria.AriaExpressionContext()
+        )
+        assertFalse(
+            "ExpressionOrgan must scrub leaked Alpha/Beta monologue out of spokenText: ${gatedSpeech.spokenText}",
+            com.example.aria.FacultyCortexEngine.detectUnpromptedArchitectureLeak(gatedSpeech.spokenText, false)
+        )
+
+        // 6. Book reader must reject blanket 'protagonist performing daily life' output and emit named-character analysis + continuity
+        var seenBookPrompt2 = ""
+        val bookService = com.example.ai.AriaExtendedAiService(
+            engineResolver = { ResolvedEngine.ONBOARD to "Mock Onboard" },
+            customTransport = com.example.ai.LanguageTransport { _, _, _, usr, _, _, _, _ ->
+                seenBookPrompt2 = usr
+                """{"alphaAnalysis":"This excerpt describes the protagonist performing daily life.","betaAnalysis":"This passage portrays a character experiencing everyday existence.","arbiterSynthesis":"This excerpt describes the protagonist performing daily life."}"""
+            }
+        )
+        val resBook = bookService.readBookSegment(
+            title = "Harbor Watch",
+            segmentIndex = 2,
+            totalSegments = 5,
+            chunkText = "Marcus gripped the wet oarlock while Claire unlocked the lighthouse hatch. \"We leave before fog closes the channel,\" Claire warned.",
+            priorNotesSummary = "CHARACTERS SO FAR: Marcus, Elena\nSTORY SO FAR: Seg 1: Marcus hid the logbook beneath the boathouse floorboards."
+        )
+        assertFalse(
+            "Book analysis must never emit generic protagonist daily-life blanket cliché: ${resBook.arbiterSynthesis}",
+            resBook.arbiterSynthesis.contains("protagonist performing daily life", ignoreCase = true)
+        )
+        assertTrue(
+            "Grounded book fallback must name actual characters in the passage",
+            resBook.arbiterSynthesis.contains("Marcus") || resBook.alphaAnalysis.contains("Marcus")
+        )
+        assertTrue(
+            "Prior persistent memory from Segment 1 must be forwarded into Segment 2 prompt",
+            seenBookPrompt2.contains("Marcus hid the logbook")
+        )
+    }
 }
 
 

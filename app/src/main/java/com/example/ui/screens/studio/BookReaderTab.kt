@@ -60,7 +60,8 @@ fun BookReaderTab(
     onLoadBookText: (String, String) -> Unit,
     onReadNextSegment: () -> Unit,
     onRunningSummary: () -> Unit,
-    onFinalizeBook: (Boolean) -> Unit
+    onFinalizeBook: (Boolean) -> Unit,
+    onResumeBookSession: (String) -> Unit = {}
 ) {
     var titleInput by remember { mutableStateOf("") }
     var textInput by remember { mutableStateOf("") }
@@ -73,7 +74,12 @@ fun BookReaderTab(
 
     val active = uiState.activeBook
     val totalSegs = active.chunks.size
+    val displayTotal = totalSegs.coerceAtLeast(
+        active.segmentHistory.maxOfOrNull { it.totalSegments } ?: active.currentSegmentIndex.coerceAtLeast(1)
+    )
     val processed = active.currentSegmentIndex
+    val hasActiveReadableOrStored = active.title.isNotBlank() &&
+        (totalSegs > 0 || active.segmentHistory.isNotEmpty() || active.lastArbiterNote.isNotBlank() || active.finalSynthesis.isNotBlank())
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -131,7 +137,7 @@ fun BookReaderTab(
             }
         }
 
-        if (active.title.isNotBlank() && totalSegs > 0) {
+        if (hasActiveReadableOrStored) {
             item {
                 Card(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -140,15 +146,37 @@ fun BookReaderTab(
                 ) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(
-                            text = "${active.title} — Segment $processed / $totalSegs (${active.totalChars} chars)",
+                            text = "${active.title} — Segment $processed / $displayTotal (${active.totalChars} chars)",
                             style = MaterialTheme.typography.titleMedium,
                             color = BetaAmber
                         )
                         LinearProgressIndicator(
-                            progress = { processed.toFloat() / totalSegs.coerceAtLeast(1).toFloat() },
+                            progress = { (processed.toFloat() / displayTotal.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f) },
                             modifier = Modifier.fillMaxWidth(),
                             color = ArbiterEmerald
                         )
+
+                        if (active.charactersLedger.isNotBlank()) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = BetaAmber.copy(alpha = 0.12f),
+                                border = BorderStroke(1.dp, BetaAmber.copy(alpha = 0.4f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text("Characters Remembered", style = MaterialTheme.typography.labelMedium, color = BetaAmber)
+                                    Text(active.charactersLedger, style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
+                        }
+
+                        if (totalSegs == 0) {
+                            Text(
+                                text = "Resumed from saved reading memory. Pick or paste the book file again if you want to continue into unread segments.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
 
                         if (active.lastArbiterNote.isNotBlank()) {
                             Surface(
@@ -157,7 +185,7 @@ fun BookReaderTab(
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Text("ALPHA (Structural Evidence)", style = MaterialTheme.typography.labelMedium, color = AlphaCyan)
+                                    Text("ALPHA (Plot & Character Evidence)", style = MaterialTheme.typography.labelMedium, color = AlphaCyan)
                                     Text(active.lastAlphaNote, style = MaterialTheme.typography.bodySmall)
                                 }
                             }
@@ -167,7 +195,7 @@ fun BookReaderTab(
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Text("BETA (Poetic Resonance)", style = MaterialTheme.typography.labelMedium, color = BetaAmber)
+                                    Text("BETA (Voice, Imagery & Theme)", style = MaterialTheme.typography.labelMedium, color = BetaAmber)
                                     Text(active.lastBetaNote, style = MaterialTheme.typography.bodySmall)
                                 }
                             }
@@ -177,7 +205,7 @@ fun BookReaderTab(
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Text("ARBITER (Unified Reading)", style = MaterialTheme.typography.labelMedium, color = ArbiterEmerald)
+                                    Text("ARBITER (Literary Reading)", style = MaterialTheme.typography.labelMedium, color = ArbiterEmerald)
                                     Text(active.lastArbiterNote, style = MaterialTheme.typography.bodyMedium)
                                 }
                             }
@@ -187,7 +215,7 @@ fun BookReaderTab(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            if (processed < totalSegs) {
+                            if (totalSegs > 0 && processed < totalSegs) {
                                 Button(
                                     onClick = onReadNextSegment,
                                     modifier = Modifier.heightIn(min = 48.dp).testTag("read_next_segment_button")
@@ -196,7 +224,7 @@ fun BookReaderTab(
                                     Spacer(Modifier.width(6.dp))
                                     Text("Continue Segment ${processed + 1}/$totalSegs")
                                 }
-                            } else {
+                            } else if (processed > 0) {
                                 Button(
                                     onClick = { onFinalizeBook(false) },
                                     modifier = Modifier.heightIn(min = 48.dp).testTag("finalize_book_button")
@@ -215,7 +243,7 @@ fun BookReaderTab(
                                     Spacer(Modifier.width(6.dp))
                                     Text("Running Summary")
                                 }
-                                if (processed < totalSegs) {
+                                if (totalSegs > 0 && processed < totalSegs) {
                                     OutlinedButton(
                                         onClick = { onFinalizeBook(true) },
                                         modifier = Modifier.heightIn(min = 48.dp).testTag("book_early_stop_synth_button")
@@ -235,7 +263,7 @@ fun BookReaderTab(
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Text("Running Summary", style = MaterialTheme.typography.labelLarge, color = AlphaCyan)
+                                    Text("Running Story Memory", style = MaterialTheme.typography.labelLarge, color = AlphaCyan)
                                     Text(active.runningSummary, style = MaterialTheme.typography.bodySmall)
                                 }
                             }
@@ -253,6 +281,43 @@ fun BookReaderTab(
                                 }
                             }
                         }
+                        if (active.segmentHistory.isNotEmpty()) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(
+                                        text = "Persisted Segment Memory (${active.segmentHistory.size})",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = AlphaCyan
+                                    )
+                                    active.segmentHistory.takeLast(6).forEach { seg ->
+                                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Text(
+                                                text = buildString {
+                                                    append("Segment ${seg.segmentIndex}/${seg.totalSegments}")
+                                                    if (seg.charactersMentioned.isNotBlank()) append(" · ${seg.charactersMentioned}")
+                                                },
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = BetaAmber
+                                            )
+                                            if (seg.eventsSummary.isNotBlank()) {
+                                                Text(seg.eventsSummary, style = MaterialTheme.typography.bodySmall)
+                                            }
+                                            if (seg.literaryCraftNote.isNotBlank() && seg.literaryCraftNote != seg.eventsSummary) {
+                                                Text(
+                                                    text = "Craft: ${seg.literaryCraftNote}",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -263,23 +328,47 @@ fun BookReaderTab(
                 Text("Saved Reading Sessions (${uiState.bookSessions.size})", style = MaterialTheme.typography.titleMedium)
             }
             items(uiState.bookSessions.take(8), key = { it.id }) { session ->
+                val isCurrentActive = session.id == active.sessionId
                 Surface(
+                    onClick = { onResumeBookSession(session.id) },
                     shape = RoundedCornerShape(12.dp),
                     color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, GlassBorder),
-                    modifier = Modifier.fillMaxWidth()
+                    border = BorderStroke(1.dp, if (isCurrentActive) ArbiterEmerald else GlassBorder),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("resume_book_session_${session.id}")
                 ) {
                     Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(
-                            text = "${session.title} · ${session.currentSegment}/${session.totalSegments} (${session.status})",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = AlphaCyan
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "${session.title} · ${session.currentSegment}/${session.totalSegments} (${session.status})",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = if (isCurrentActive) ArbiterEmerald else AlphaCyan,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = if (isCurrentActive) "Active" else "Resume",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (isCurrentActive) ArbiterEmerald else BetaAmber
+                            )
+                        }
+                        if (session.charactersLedger.isNotBlank()) {
+                            Text(
+                                text = "Characters: ${session.charactersLedger}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = BetaAmber
+                            )
+                        }
                         val rawPreview = session.finalSynthesis.ifBlank { session.lastArbiterNote }
                         val preview = if (rawPreview.isBlank() ||
                             FacultyCortexEngine.detectPersonaRecitation(rawPreview, false) ||
                             FacultyCortexEngine.detectInstructionLeak(rawPreview) ||
-                            FacultyCortexEngine.detectProcessMeta(rawPreview)
+                            FacultyCortexEngine.detectProcessMeta(rawPreview) ||
+                            FacultyCortexEngine.detectBlanketBookMeta(rawPreview)
                         ) {
                             ""
                         } else {
@@ -289,7 +378,7 @@ fun BookReaderTab(
                             Text(preview, style = MaterialTheme.typography.bodySmall, maxLines = 4)
                         } else if (rawPreview.isNotBlank()) {
                             Text(
-                                text = "Stored from an earlier session — load the file again for a fresh reading.",
+                                text = "Stored from an earlier session — tap to review or load the file again for a fresh reading.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )

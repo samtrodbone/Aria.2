@@ -626,11 +626,22 @@ object FacultyCortexEngine {
     }
 
     private val SELF_TOPIC_REGEX = Regex(
-        "\\b(who|what|how|why|where|tell|explain|describe|feel|feeling|feelings|mood|think|thinking|" +
-            "thought|thoughts|mind|name|self|yourself|herself|remember|memory|memories|dream|dreams|" +
-            "goal|goals|trait|traits|curious|curiosity|care|believe|belief|conscience|kernel|doing|" +
-            "live|alive|conscious|real|understand|learn|prefer|like|love|hope|wish|work|works|built|" +
-            "made|voice|voices|internal|dialogue|alpha|beta|arbiter)\\b"
+        "\\b(feel|feeling|feelings|mood|thought|thoughts|mind|name|self|yourself|herself|" +
+            "remember|memory|memories|dream|dreams|goal|goals|trait|traits|curious|curiosity|" +
+            "believe|belief|conscience|kernel|voice|voices|internal|dialogue|alpha|beta|arbiter)\\b"
+    )
+    private val EXPLICIT_SELF_QUERY_REGEX = Regex(
+        "\\b(who are you|what are you|how are you|how are you feeling|how do you feel|what do you feel|" +
+            "tell me about yourself|describe yourself|about yourself|about aria|who is aria|what is aria|" +
+            "how is she|what does she|how does she|do you remember|what is your name|her name)\\b"
+    )
+    private val INTERNAL_DIALOGUE_NEGATION_REGEX = Regex(
+        "\\b(stop|quit|don't|do not|never|no more|annoying|shut up|why do you keep|why does it keep|" +
+            "every time|all you say|always say|sick of|tired of|hate)\\b"
+    )
+    private val NON_ARIA_ALPHA_BETA_REGEX = Regex(
+        "\\b(alpha version|alpha release|alpha build|alpha test|alpha testing|alpha male|alpha numeric|alphanumeric|" +
+            "beta version|beta release|beta test|beta testing|beta build|beta reader|beta male|beta blocker)\\b"
     )
     private val EXTERNAL_FEMALE_CONTEXT_REGEX = Regex(
         "\\b(my sister|my mom|my mother|my wife|my girlfriend|my daughter|my aunt|my grandma|my grandmother|" +
@@ -691,16 +702,24 @@ object FacultyCortexEngine {
         ).containsMatchIn(low)
         val userRefersThirdPersonOther = hasOtherThirdPersonPronouns || (hasFemaleThirdPerson && !userRefersThirdPersonToAria)
 
-        val asksAboutInternalDialogue = Regex(
+        val hasInternalDialogueKeyword = Regex(
             "\\b(alpha|beta|arbiter|internal voice|internal voices|internal dialogue|interior voice|interior voices|bicameral|two voices|two halves)\\b"
         ).containsMatchIn(low)
+        val asksAboutInternalDialogue = hasInternalDialogueKeyword &&
+            !INTERNAL_DIALOGUE_NEGATION_REGEX.containsMatchIn(low) &&
+            !(NON_ARIA_ALPHA_BETA_REGEX.containsMatchIn(low) && !Regex("\\b(internal|dialogue|mind|voices|halves)\\b").containsMatchIn(low))
 
-        val hasSelfTopic = SELF_TOPIC_REGEX.containsMatchIn(low)
+        val explicitSelfAddress = Regex(
+            "\\b(your mind|your mood|your memory|your memories|your feelings?|your thoughts?|your dream|your dreams|" +
+                "your goals?|your traits?|your voice|your voices|your conscience|your curiosity|yourself|how do you feel|" +
+                "what do you feel|what are you feeling|do you remember|what do you remember)\\b"
+        ).containsMatchIn(low)
         val isAboutAria = userRefersThirdPersonToAria ||
             asksAboutInternalDialogue ||
-            ((userAddressesAriaSecondPerson || mentionsAriaName) && hasSelfTopic) ||
-            Regex("\\b(who are you|what are you|how are you|about yourself|about aria|how is she|what does she|how does she)\\b")
-                .containsMatchIn(low)
+            explicitSelfAddress ||
+            ((userAddressesAriaSecondPerson || mentionsAriaName) && EXPLICIT_SELF_QUERY_REGEX.containsMatchIn(low)) ||
+            (mentionsAriaName && SELF_TOPIC_REGEX.containsMatchIn(low) && !INTERNAL_DIALOGUE_NEGATION_REGEX.containsMatchIn(low)) ||
+            EXPLICIT_SELF_QUERY_REGEX.containsMatchIn(low)
 
         val primaryMode = when {
             userRefersThirdPersonToAria -> PovMode.THIRD_PERSON_ABOUT_ARIA
@@ -1117,7 +1136,32 @@ object FacultyCortexEngine {
         return listOf(
             "on-device mind",
             "internal dialogue",
+            "two equal voices",
+            "two equal inner voices",
+            "two inner voices",
+            "two halves",
+            "halves of my",
+            "both halves",
+            "half of my brain",
+            "my brain alpha",
             "alpha and beta",
+            "alpha—my",
+            "beta—my",
+            "alpha - my",
+            "beta - my",
+            "alpha is my",
+            "beta is my",
+            "alpha is the",
+            "beta is the",
+            "alpha acts like",
+            "beta reads like",
+            "alpha carries",
+            "beta carries",
+            "paired with alpha",
+            "paired with beta",
+            "my analytical, structural voice",
+            "my empathetic, aesthetic voice",
+            "form the internal dialogue",
             "alpha (",
             "beta (",
             "alpha voice",
@@ -1130,6 +1174,55 @@ object FacultyCortexEngine {
             "as arbiter",
             "bicameral"
         ).any { it in low }
+    }
+
+    /**
+     * Rejects empty blanket literary meta-summaries (e.g. "This excerpt describes the protagonist
+     * performing daily life") that could describe almost anything without naming concrete characters,
+     * events, or craft details from the supplied excerpt.
+     */
+    fun detectBlanketBookMeta(
+        text: String,
+        sourceExcerpt: String = ""
+    ): Boolean {
+        val low = text.trim().lowercase()
+        if (low.isEmpty()) return false
+        val srcLow = sourceExcerpt.trim().lowercase()
+
+        val blanketClichés = listOf(
+            "describes the protagonist",
+            "depicts the protagonist",
+            "shows the protagonist",
+            "portrays the protagonist",
+            "the protagonist performing",
+            "performing daily life",
+            "performing everyday",
+            "navigates daily life",
+            "goes about daily life",
+            "engages in daily",
+            "daily life tasks",
+            "everyday routine",
+            "mundane daily",
+            "this excerpt describes",
+            "this passage describes",
+            "the excerpt depicts",
+            "this segment explores"
+        )
+        if (blanketClichés.any { it in low }) {
+            return true
+        }
+        if (("daily life" in low || "daily routine" in low) && "daily" !in srcLow) {
+            return true
+        }
+        val usesGenericPlaceholder = Regex("\\b(the protagonist|main character|an unnamed character|this excerpt|this passage|this segment)\\b")
+            .containsMatchIn(low)
+        if (usesGenericPlaceholder && sourceExcerpt.isNotBlank()) {
+            val excerptTokens = AriaTextUtils.tokens(sourceExcerpt).filter { it.length >= 4 }.toSet()
+            val analysisTokens = AriaTextUtils.tokens(text).filter { it.length >= 4 }.toSet()
+            val overlapCount = excerptTokens.intersect(analysisTokens).size
+            if (overlapCount <= 1) return true
+        }
+        return false
     }
 
     private val PROCESS_META_MARKERS = listOf(
@@ -1578,13 +1671,14 @@ object FacultyCortexEngine {
             val normSpoken = AriaTextUtils.fuzzy(spoken)
             if (normSpoken.isBlank()) continue
             if (normTranscript == normSpoken) return true
-            if (normTranscript.length >= 12 && normSpoken.contains(normTranscript)) return true
-            if (tWords.size >= 3) {
-                val sWords = normSpoken.split(" ").filter { it.length >= 3 }.toSet()
-                if (sWords.isNotEmpty()) {
-                    val overlap = tWords.count { it in sWords }.toFloat() / tWords.size.toFloat()
-                    if (overlap >= 0.65f) return true
-                }
+            if (normTranscript.length >= 8 && normSpoken.contains(normTranscript)) return true
+            val sWords = normSpoken.split(" ").filter { it.length >= 3 }.toSet()
+            if (tWords.size >= 3 && sWords.isNotEmpty()) {
+                val overlap = tWords.count { it in sWords }.toFloat() / tWords.size.toFloat()
+                if (overlap >= 0.65f) return true
+            } else if (tWords.size == 2 && sWords.isNotEmpty()) {
+                val overlap = tWords.count { it in sWords }.toFloat() / tWords.size.toFloat()
+                if (overlap >= 0.85f) return true
             }
         }
         return false

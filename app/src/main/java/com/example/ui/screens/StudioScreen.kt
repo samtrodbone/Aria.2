@@ -60,6 +60,7 @@ fun StudioScreen(
     onReadNextSegment: () -> Unit,
     onRunningSummary: () -> Unit,
     onFinalizeBook: (Boolean) -> Unit,
+    onResumeBookSession: (String) -> Unit = {},
     onScanSource: (String, String) -> Unit,
     onRunHealer: (String, String) -> Unit,
     onApproveHealPatch: (HealingDiagnosisEntity) -> Unit,
@@ -194,7 +195,8 @@ fun StudioScreen(
                         onLoadBookText = onLoadBookText,
                         onReadNextSegment = onReadNextSegment,
                         onRunningSummary = onRunningSummary,
-                        onFinalizeBook = onFinalizeBook
+                        onFinalizeBook = onFinalizeBook,
+                        onResumeBookSession = onResumeBookSession
                     )
                     1 -> HealerSwarmTab(
                         uiState = uiState,

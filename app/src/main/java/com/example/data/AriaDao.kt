@@ -179,8 +179,26 @@ interface AriaDao {
     @Query("SELECT * FROM book_sessions ORDER BY updatedAt DESC LIMIT 30")
     fun observeBookSessions(): Flow<List<BookReadingSessionEntity>>
 
+    @Query("SELECT * FROM book_sessions WHERE id = :id LIMIT 1")
+    suspend fun getBookSessionById(id: String): BookReadingSessionEntity?
+
+    @Query("SELECT * FROM book_sessions ORDER BY updatedAt DESC LIMIT 1")
+    suspend fun getLatestBookSessionOnce(): BookReadingSessionEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertBookSession(item: BookReadingSessionEntity)
+
+    @Query("SELECT * FROM book_segment_memories WHERE sessionId = :sessionId ORDER BY segmentIndex ASC")
+    fun observeBookSegmentMemories(sessionId: String): Flow<List<BookSegmentMemoryEntity>>
+
+    @Query("SELECT * FROM book_segment_memories WHERE sessionId = :sessionId ORDER BY segmentIndex ASC")
+    suspend fun getBookSegmentMemoriesOnce(sessionId: String): List<BookSegmentMemoryEntity>
+
+    @Query("SELECT * FROM book_segment_memories ORDER BY createdAt DESC LIMIT 60")
+    suspend fun getRecentBookSegmentMemoriesOnce(): List<BookSegmentMemoryEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertBookSegmentMemory(item: BookSegmentMemoryEntity)
 
     @Query("SELECT * FROM beliefs")
     suspend fun getBeliefsOnce(): List<BeliefEntity>

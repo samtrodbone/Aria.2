@@ -853,13 +853,15 @@ object ExpressionOrgan {
         if (verdict == ExpressionGateVerdict.VETO || verdict == ExpressionGateVerdict.ORGAN_SYNTHESIS) {
             return AriaTextUtils.bounded(publicText, 380)
         }
+        val pov = FacultyCortexEngine.analyzePointOfView(userInput)
         val cleanSpoken = ExpressionGate.cleanCognitiveFragment(spokenDraft)
         val spokenValid = cleanSpoken.isNotBlank() &&
             !cleanSpoken.startsWith("{") &&
             !FacultyCortexEngine.detectInstructionLeak(cleanSpoken) &&
+            !FacultyCortexEngine.detectUnpromptedArchitectureLeak(cleanSpoken, pov.asksAboutInternalDialogue) &&
             !FacultyCortexEngine.detectPuppetSlop(cleanSpoken) &&
             !FacultyCortexEngine.detectProcessMeta(cleanSpoken) &&
-            !FacultyCortexEngine.detectPersonaRecitation(cleanSpoken, false) &&
+            !FacultyCortexEngine.detectPersonaRecitation(cleanSpoken, pov.asksAboutInternalDialogue) &&
             !FacultyCortexEngine.detectGibberish(cleanSpoken) &&
             !FacultyCortexEngine.detectPerspectiveConfusion(cleanSpoken, userInput, isPublicReply = true) &&
             !AriaConstitution.isForbidden(cleanSpoken) &&

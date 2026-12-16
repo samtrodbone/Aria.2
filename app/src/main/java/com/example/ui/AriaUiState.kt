@@ -32,6 +32,7 @@ import com.example.aria.RuntimeConfigSnapshot
 import com.example.data.AriaCustomModelEntity
 import com.example.data.BeliefEntity
 import com.example.data.BookReadingSessionEntity
+import com.example.data.BookSegmentMemoryEntity
 import com.example.data.CapabilitySkillEntity
 import com.example.data.ConfigProposalEntity
 import com.example.data.ConscienceRecordEntity
@@ -117,6 +118,8 @@ data class ActiveBookReaderUiState(
     val lastArbiterNote: String = "",
     val runningSummary: String = "",
     val finalSynthesis: String = "",
+    val charactersLedger: String = "",
+    val segmentHistory: List<BookSegmentMemoryEntity> = emptyList(),
     val status: String = "idle" // idle, loaded, reading, early_stop, completed, abandoned
 )
 

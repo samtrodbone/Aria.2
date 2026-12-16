@@ -277,7 +277,27 @@ data class BookReadingSessionEntity(
     val lastArbiterNote: String,
     val runningSummary: String,
     val finalSynthesis: String,
-    val updatedAt: Long
+    val updatedAt: Long,
+    val charactersLedger: String = "",
+    val sourceFilePath: String = ""
+)
+
+@Entity(tableName = "book_segment_memories")
+data class BookSegmentMemoryEntity(
+    @PrimaryKey val id: String,
+    val sessionId: String,
+    val bookTitle: String,
+    val segmentIndex: Int,
+    val totalSegments: Int,
+    val excerptPreview: String,
+    val charactersMentioned: String,
+    val eventsSummary: String,
+    val literaryCraftNote: String,
+    val alphaNote: String,
+    val betaNote: String,
+    val arbiterNote: String,
+    val cumulativeStoryLedger: String,
+    val createdAt: Long
 )
 
 @Entity(tableName = "faculty_states")

@@ -596,6 +596,7 @@ fun AriaRootApp(
                             onReadNextSegment = { viewModel.extended.readNextBookSegment() },
                             onRunningSummary = { viewModel.extended.requestRunningBookSummary() },
                             onFinalizeBook = { early -> viewModel.extended.finalizeBookReading(early) },
+                            onResumeBookSession = { sessionId -> viewModel.extended.resumeBookSession(sessionId) },
                             onScanSource = { name, code -> viewModel.extended.scanBotSource(name, code) },
                             onRunHealer = { name, code -> viewModel.extended.runRogueHealer(name, code) },
                             onApproveHealPatch = { diag -> viewModel.extended.approveHealingPatch(diag) },
