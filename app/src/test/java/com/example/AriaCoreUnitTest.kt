@@ -2734,6 +2734,119 @@ class AriaCoreUnitTest {
             seenBookPrompt2.contains("Marcus hid the logbook")
         )
     }
+
+    @Test
+    fun joinThoughtAvoidsRoleRecitationAndReadArbiterRefinesIncoherentSynopsis() = kotlinx.coroutines.runBlocking {
+        // 1. Note labels in Join Thought / user prompts must NEVER trigger internal-dialogue role lectures
+        val noteLabelPov = com.example.aria.FacultyCortexEngine.analyzePointOfView(
+            "Let's reflect together on what you read on nature.com: \"Bioluminescent Fungi\". Your Alpha note: Fungi emit light via luciferin oxidation. Your Beta impression: The glow turns decay into quiet lantern light."
+        )
+        assertFalse(
+            "Quoting 'Your Alpha note' / 'Your Beta impression' must NOT trigger internal-dialogue lecture",
+            noteLabelPov.asksAboutInternalDialogue
+        )
+        assertFalse(
+            "Scientific 'alpha decay' / 'beta waves' must NOT trigger internal-dialogue lecture",
+            com.example.aria.FacultyCortexEngine.analyzePointOfView("How do alpha decay and beta waves differ?").asksAboutInternalDialogue
+        )
+        assertTrue(
+            "Explicit question about Arbiter's role must still trigger internal-dialogue explanation",
+            com.example.aria.FacultyCortexEngine.analyzePointOfView("What is Arbiter's role with Alpha and Beta?").asksAboutInternalDialogue
+        )
+
+        // 2. AriaViewModel.buildJoinThoughtPrompt strips role labels AND poisoned Alpha/Beta notes while keeping article substance
+        val discovery = com.example.data.WebDiscoveryEntity(
+            id = "disc_1",
+            sessionId = "sess_1",
+            queryUsed = "bioluminescent fungi",
+            url = "https://example.org/fungi",
+            domain = "example.org",
+            title = "How Bioluminescent Fungi Glow in Dark Forests",
+            excerpt = "Over eighty fungal species emit steady green light through an enzyme-driven luciferin reaction.",
+            alphaNote = "Alpha is my analytical voice and Beta is my expressive voice inside my brain.",
+            betaImpression = "The forest glow feels like nature refusing pure darkness, turning fallen bark into dim lanterns.",
+            resonanceScore = 0.85f,
+            whimsyScore = 0.78f,
+            relevanceScore = 0.88f,
+            depth = 1,
+            persistenceTier = "deep_belief",
+            parentDiscoveryId = null,
+            revisitReminderId = null,
+            fromReminder = false,
+            briefedToUser = false,
+            discoveredAt = 1750000000000L
+        )
+        val joinPrompt = com.example.ui.AriaViewModel.buildJoinThoughtPrompt(discovery)
+        assertFalse("Join Thought prompt must omit 'Alpha note' label", joinPrompt.contains("Alpha note", ignoreCase = true))
+        assertFalse("Join Thought prompt must omit 'Beta impression' label", joinPrompt.contains("Beta impression", ignoreCase = true))
+        assertFalse("Join Thought prompt must strip poisoned architecture blurb", joinPrompt.contains("analytical voice", ignoreCase = true))
+        assertTrue("Join Thought prompt must preserve article title", joinPrompt.contains("Bioluminescent Fungi"))
+        assertTrue("Join Thought prompt must fall back to clean excerpt when alphaNote was poisoned", joinPrompt.contains("luciferin reaction"))
+        assertFalse("Join Thought prompt must NOT trigger asksAboutInternalDialogue", com.example.aria.FacultyCortexEngine.analyzePointOfView(joinPrompt).asksAboutInternalDialogue)
+
+        // 3. Join Thought prompt through AriaAiService must answer about the article, not describe Alpha/Beta/Arbiter
+        val joinAi = AriaAiService(
+            engineResolver = { ResolvedEngine.ONBOARD to "Mock Onboard" },
+            customTransport = com.example.ai.LanguageTransport { _, _, _, _, _, _, _, _ ->
+                "What intrigues me about bioluminescent fungi is how an energy-costly luciferin reaction persists because attracting nocturnal insects helps disperse spores."
+            }
+        )
+        val joinRes = joinAi.runBicameralEncounter(
+            userText = joinPrompt,
+            deepMode = false,
+            targetLanguage = "English",
+            contextSummary = "",
+            formalPressure = 0.2f
+        )
+        assertTrue(joinRes.arbiterReply.contains("luciferin", ignoreCase = true))
+        assertFalse(com.example.aria.FacultyCortexEngine.detectUnpromptedArchitectureLeak(joinRes.arbiterReply, false))
+
+        // 4. Read Book system prompt must stay under MAX_ONBOARD_SYSTEM_CHARS so instructions are never truncated
+        val seenBookSystems = mutableListOf<String>()
+        var bookCall = 0
+        val bookRefineAi = com.example.ai.AriaExtendedAiService(
+            engineResolver = { ResolvedEngine.ONBOARD to "Mock Onboard" },
+            customTransport = com.example.ai.LanguageTransport { _, _, sys, _, _, _, _, _ ->
+                bookCall++
+                seenBookSystems.add(sys)
+                if (bookCall == 1) {
+                    // Strong Alpha & Beta, but stunted/truncated Arbiter synopsis missing character names!
+                    """{"alphaAnalysis":"Julian confronts Mara inside the flooded archive and discovers the ledger pages were intentionally torn out before dawn.","betaAnalysis":"Waterline shadows and brittle paper turn the archive into a physical mirror of erased history and uneasy silence between them.","arbiterSynthesis":"A tense scene unfolds with shadows","characters":"Julian, Mara","storyBeat":"Julian finds torn ledger pages while confronting Mara in the flooded archive."}"""
+                } else {
+                    "Inside the flooded archive, Julian confronts Mara after finding that crucial ledger pages were deliberately torn out before dawn. The looming waterline shadows and brittle paper transform the ruined room into a physical emblem of erased history and the strained silence dividing them."
+                }
+            }
+        )
+        val refinedBook = bookRefineAi.readBookSegment(
+            title = "The Salt Archive",
+            segmentIndex = 3,
+            totalSegments = 10,
+            chunkText = "Julian held the lantern low across the flooded archive while Mara watched from the staircase. The ledger pages lay torn beside the iron grate.",
+            priorNotesSummary = "CHARACTERS SO FAR: Julian, Mara"
+        )
+        assertEquals("Weak Stage 1 Arbiter must trigger dedicated Stage 2 plain-text refinement", 2, bookCall)
+        assertTrue("Stage 1 system prompt must fit within MAX_ONBOARD_SYSTEM_CHARS", seenBookSystems[0].length <= com.example.ai.OnboardLlmEngine.MAX_ONBOARD_SYSTEM_CHARS)
+        assertTrue("Stage 2 system prompt must fit within MAX_ONBOARD_SYSTEM_CHARS", seenBookSystems[1].length <= com.example.ai.OnboardLlmEngine.MAX_ONBOARD_SYSTEM_CHARS)
+        assertTrue("Refined Arbiter synopsis must name Julian and Mara", refinedBook.arbiterSynthesis.contains("Julian") && refinedBook.arbiterSynthesis.contains("Mara"))
+        assertTrue("Refined Arbiter synopsis must synthesize plot and imagery cleanly", refinedBook.arbiterSynthesis.contains("ledger") && refinedBook.arbiterSynthesis.contains("erased history"))
+
+        // 5. If Stage 2 also fails/degenerates, composeCohesiveArbiterSynopsis weaves Alpha & Beta cleanly without repetition
+        val fallbackBookAi = com.example.ai.AriaExtendedAiService(
+            engineResolver = { ResolvedEngine.ONBOARD to "Mock Onboard" },
+            customTransport = com.example.ai.LanguageTransport { _, _, _, _, _, _, _, _ ->
+                """{"alphaAnalysis":"Julian inspects the iron grate after Mara refuses to explain the missing ledger.","betaAnalysis":"Cold rust and echoing drips intensify the widening silence between the two archivists.","arbiterSynthesis":"incomplete fragment","characters":"Julian, Mara","storyBeat":"Julian examines the grate while Mara withholds the truth."}"""
+            }
+        )
+        val wovenBook = fallbackBookAi.readBookSegment(
+            title = "The Salt Archive",
+            segmentIndex = 4,
+            totalSegments = 10,
+            chunkText = "Julian knelt by the iron grate as cold water dripped around Mara's boots.",
+            priorNotesSummary = "CHARACTERS SO FAR: Julian, Mara"
+        )
+        assertTrue("Woven Arbiter fallback must retain Alpha plot substance", wovenBook.arbiterSynthesis.contains("Julian inspects the iron grate"))
+        assertTrue("Woven Arbiter fallback must retain Beta craft insight", wovenBook.arbiterSynthesis.contains("Cold rust and echoing drips"))
+    }
 }
 
 

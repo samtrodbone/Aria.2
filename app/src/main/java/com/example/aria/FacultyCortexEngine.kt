@@ -641,7 +641,18 @@ object FacultyCortexEngine {
     )
     private val NON_ARIA_ALPHA_BETA_REGEX = Regex(
         "\\b(alpha version|alpha release|alpha build|alpha test|alpha testing|alpha male|alpha numeric|alphanumeric|" +
-            "beta version|beta release|beta test|beta testing|beta build|beta reader|beta male|beta blocker)\\b"
+            "alpha particle|alpha decay|alpha wave|alpha centauri|alpha channel|cronbach'?s alpha|" +
+            "beta version|beta release|beta test|beta testing|beta build|beta reader|beta male|beta blocker|" +
+            "beta decay|beta wave|beta distribution|beta fish)\\b"
+    )
+    private val QUOTED_NOTE_LABEL_REGEX = Regex(
+        "\\b(?:your\\s+|my\\s+|the\\s+)?(?:alpha|beta|arbiter)\\s+(?:note|notes|impression|summary|analysis|read|reading)\\s*:",
+        RegexOption.IGNORE_CASE
+    )
+    private val ASKS_ROLE_OR_DIALOGUE_REGEX = Regex(
+        "\\b(?:what|who|how|why|explain|describe|tell me about)\\b.{0,32}\\b(?:alpha|beta|arbiter|internal voice|internal voices|internal dialogue|bicameral|two voices|two halves)\\b|" +
+            "\\b(?:internal voice|internal voices|internal dialogue|interior voice|interior voices|bicameral|two voices|two halves)\\b",
+        RegexOption.IGNORE_CASE
     )
     private val EXTERNAL_FEMALE_CONTEXT_REGEX = Regex(
         "\\b(my sister|my mom|my mother|my wife|my girlfriend|my daughter|my aunt|my grandma|my grandmother|" +
@@ -702,12 +713,17 @@ object FacultyCortexEngine {
         ).containsMatchIn(low)
         val userRefersThirdPersonOther = hasOtherThirdPersonPronouns || (hasFemaleThirdPerson && !userRefersThirdPersonToAria)
 
+        val lowWithoutNoteLabels = QUOTED_NOTE_LABEL_REGEX.replace(low, " note:")
         val hasInternalDialogueKeyword = Regex(
             "\\b(alpha|beta|arbiter|internal voice|internal voices|internal dialogue|interior voice|interior voices|bicameral|two voices|two halves)\\b"
-        ).containsMatchIn(low)
+        ).containsMatchIn(lowWithoutNoteLabels)
         val asksAboutInternalDialogue = hasInternalDialogueKeyword &&
             !INTERNAL_DIALOGUE_NEGATION_REGEX.containsMatchIn(low) &&
-            !(NON_ARIA_ALPHA_BETA_REGEX.containsMatchIn(low) && !Regex("\\b(internal|dialogue|mind|voices|halves)\\b").containsMatchIn(low))
+            !(NON_ARIA_ALPHA_BETA_REGEX.containsMatchIn(lowWithoutNoteLabels) && !Regex("\\b(internal|dialogue|mind|voices|halves)\\b").containsMatchIn(lowWithoutNoteLabels)) &&
+            (ASKS_ROLE_OR_DIALOGUE_REGEX.containsMatchIn(lowWithoutNoteLabels) ||
+                (!QUOTED_NOTE_LABEL_REGEX.containsMatchIn(low) &&
+                    Regex("\\b(alpha|beta|arbiter)\\b").containsMatchIn(lowWithoutNoteLabels) &&
+                    Regex("\\b(your|mind|brain|role|roles|voices|work|mean|difference)\\b").containsMatchIn(lowWithoutNoteLabels)))
 
         val explicitSelfAddress = Regex(
             "\\b(your mind|your mood|your memory|your memories|your feelings?|your thoughts?|your dream|your dreams|" +

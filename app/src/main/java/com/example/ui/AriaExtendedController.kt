@@ -671,8 +671,13 @@ class AriaExtendedController(
                     val chars = (savedSession?.charactersLedger ?: active.charactersLedger).trim()
                     if (chars.isNotBlank()) appendLine("CHARACTERS: $chars")
                     if (persistedSegments.isNotEmpty()) {
+                        val compactMode = persistedSegments.size > 6
                         persistedSegments.forEach { seg ->
-                            appendLine("SEGMENT ${seg.segmentIndex}/${seg.totalSegments} (${seg.charactersMentioned}): ${seg.arbiterNote} | Craft: ${seg.literaryCraftNote}")
+                            if (compactMode) {
+                                appendLine("Seg ${seg.segmentIndex}/${seg.totalSegments} (${seg.charactersMentioned}): ${AriaTextUtils.bounded(seg.eventsSummary.ifBlank { seg.arbiterNote }, 150)}")
+                            } else {
+                                appendLine("SEGMENT ${seg.segmentIndex}/${seg.totalSegments} (${seg.charactersMentioned}): ${AriaTextUtils.bounded(seg.arbiterNote, 240)} | Craft: ${AriaTextUtils.bounded(seg.literaryCraftNote, 140)}")
+                            }
                         }
                     } else {
                         append(bookNotesAccumulator.joinToString("\n\n"))

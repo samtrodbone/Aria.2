@@ -674,6 +674,7 @@ class WebCuriosityOrchestrator(
         val clean = FacultyCortexEngine.sanitizeOutputText(raw).trim()
         if (clean.isBlank() ||
             FacultyCortexEngine.detectPersonaRecitation(clean, asksAboutInternalDialogue = false) ||
+            FacultyCortexEngine.detectUnpromptedArchitectureLeak(clean, asksAboutInternalDialogue = false) ||
             FacultyCortexEngine.detectInstructionLeak(clean) ||
             FacultyCortexEngine.detectProcessMeta(clean) ||
             FacultyCortexEngine.detectPuppetSlop(clean) ||

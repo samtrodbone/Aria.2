@@ -3404,13 +3404,38 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
     fun joinThoughtFromDiscovery(discovery: com.example.data.WebDiscoveryEntity) {
         setIdleSalonActive(false)
         markDiscoveryBriefed(discovery.id)
-        val prompt = buildString {
-            append("Let's reflect together on what you read on ${discovery.domain}: ")
-            append("\"${discovery.title}\" (${discovery.url}). ")
-            append("Your Alpha note: ${discovery.alphaNote} ")
-            append("Your Beta impression: ${discovery.betaImpression}")
-        }
+        val prompt = buildJoinThoughtPrompt(discovery)
         sendEncounter(prompt, attachCameraFrame = false, mirrorToLiveCard = false)
+    }
+
+    companion object {
+        internal fun buildJoinThoughtPrompt(discovery: com.example.data.WebDiscoveryEntity): String {
+            fun cleanSnippet(raw: String): String = raw.trim().takeUnless {
+                it.isBlank() ||
+                    FacultyCortexEngine.detectPersonaRecitation(it, asksAboutInternalDialogue = false) ||
+                    FacultyCortexEngine.detectUnpromptedArchitectureLeak(it, asksAboutInternalDialogue = false) ||
+                    FacultyCortexEngine.detectInstructionLeak(it) ||
+                    FacultyCortexEngine.detectProcessMeta(it) ||
+                    FacultyCortexEngine.detectPuppetSlop(it) ||
+                    FacultyCortexEngine.detectGibberish(it)
+            }.orEmpty()
+
+            val cleanExcerpt = cleanSnippet(discovery.excerpt)
+            val cleanTakeaway = cleanSnippet(discovery.alphaNote)
+            val cleanReflection = cleanSnippet(discovery.betaImpression)
+            return buildString {
+                append("Let's reflect together on \"${discovery.title}\" from ${discovery.domain}.")
+                if (cleanTakeaway.isNotBlank()) {
+                    append(" Main point: ${AriaTextUtils.bounded(cleanTakeaway, 200)}")
+                } else if (cleanExcerpt.isNotBlank()) {
+                    append(" Excerpt: ${AriaTextUtils.bounded(cleanExcerpt, 220)}")
+                }
+                if (cleanReflection.isNotBlank() && cleanReflection != cleanTakeaway) {
+                    append(" Angle: ${AriaTextUtils.bounded(cleanReflection, 160)}")
+                }
+                append(" What do you think is most interesting or questionable about this topic?")
+            }.trim()
+        }
     }
 
     // ── APK Install & Build Diagnostics Overlay ──────────────────────────────
