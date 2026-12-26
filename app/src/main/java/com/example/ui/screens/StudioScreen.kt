@@ -106,6 +106,8 @@ fun StudioScreen(
     onArenaSetSeed: (String) -> Unit = {},
     onArenaReset: () -> Unit = {},
     onArenaUpdateSeed: (String) -> Unit = {},
+    onArenaUpdatePeerPrompt: (String) -> Unit = {},
+    onArenaResetPeerPrompt: () -> Unit = {},
     onArenaUpdateDelay: (String) -> Unit = {},
     onArenaUpdatePeerModel: (String) -> Unit = {},
     onArenaInjectThirdParty: (String) -> Unit = {},
@@ -270,6 +272,8 @@ fun StudioScreen(
                         onSetSeed = onArenaSetSeed,
                         onReset = onArenaReset,
                         onUpdateSeed = onArenaUpdateSeed,
+                        onUpdatePeerPrompt = onArenaUpdatePeerPrompt,
+                        onResetPeerPrompt = onArenaResetPeerPrompt,
                         onUpdateDelay = onArenaUpdateDelay,
                         onUpdatePeerModel = onArenaUpdatePeerModel,
                         onInjectThirdParty = onArenaInjectThirdParty

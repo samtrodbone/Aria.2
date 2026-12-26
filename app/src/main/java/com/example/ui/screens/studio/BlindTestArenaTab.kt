@@ -83,6 +83,8 @@ fun BlindTestArenaTab(
     onSetSeed: (String) -> Unit,
     onReset: () -> Unit,
     onUpdateSeed: (String) -> Unit,
+    onUpdatePeerPrompt: (String) -> Unit = {},
+    onResetPeerPrompt: () -> Unit = {},
     onUpdateDelay: (String) -> Unit,
     onUpdatePeerModel: (String) -> Unit,
     onInjectThirdParty: (String) -> Unit,
@@ -141,7 +143,7 @@ fun BlindTestArenaTab(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "100% Local · Zero API Keys · $activeEngineHint",
+                                text = "Bicameral 5-Stage · Local · Zero API Keys · $activeEngineHint",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = ArbiterEmerald,
                                 maxLines = 1,
@@ -227,6 +229,35 @@ fun BlindTestArenaTab(
                                 .fillMaxWidth()
                                 .testTag("arena_seed_input")
                         )
+                        OutlinedTextField(
+                            value = arena.peerSystemPrompt,
+                            onValueChange = onUpdatePeerPrompt,
+                            label = { Text("Peer identity prompt (anti-mimicry)") },
+                            singleLine = false,
+                            maxLines = 4,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("arena_peer_prompt_input")
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "ARIA always runs full Bicameral 5-Stage in Arena",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ArbiterEmerald
+                            )
+                            OutlinedButton(
+                                onClick = onResetPeerPrompt,
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("arena_reset_peer_prompt_button")
+                            ) {
+                                Text("Default")
+                            }
+                        }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),

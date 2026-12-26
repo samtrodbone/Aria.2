@@ -644,6 +644,8 @@ fun AriaRootApp(
                             onArenaSetSeed = { viewModel.arenaSetSeed(it) },
                             onArenaReset = { viewModel.arenaReset() },
                             onArenaUpdateSeed = { viewModel.arenaUpdateSeed(it) },
+                            onArenaUpdatePeerPrompt = { viewModel.arenaUpdatePeerPrompt(it) },
+                            onArenaResetPeerPrompt = { viewModel.arenaResetPeerPrompt() },
                             onArenaUpdateDelay = { viewModel.arenaUpdateDelay(it) },
                             onArenaUpdatePeerModel = { viewModel.arenaUpdatePeerModel(it) },
                             onArenaInjectThirdParty = { viewModel.arenaInjectThirdParty(it) }

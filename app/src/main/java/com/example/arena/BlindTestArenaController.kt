@@ -41,10 +41,38 @@ class BlindTestArenaController(
         const val MIN_DELAY_SECONDS = 0.2f
         const val MAX_DELAY_SECONDS = 60f
 
-        const val PEER_SYSTEM_PROMPT =
-            "You are a sharp, curious conversational peer talking directly with ARIA. " +
-                "Respond naturally and concisely (2-4 sentences). " +
-                "Build on what was just said, ask grounded follow-up questions, and avoid meta-commentary."
+        const val PEER_SYSTEM_PROMPT = ArenaUiState.DEFAULT_PEER_SYSTEM_PROMPT
+
+        private val LEADING_SPEAKER_TAG_REGEX =
+            Regex("^\\s*(?:\\[?\\s*(?:peer|you|aria|aria replied|assistant|psychologist|third party)\\s*\\]?\\s*:\\s*)+", RegexOption.IGNORE_CASE)
+
+        /**
+         * Strips accidental echoed speaker tags so the peer speaks strictly in its own voice
+         * rather than mimicking dialogue labels.
+         */
+        fun stripLeadingSpeakerPrefix(raw: String): String {
+            return LEADING_SPEAKER_TAG_REGEX.replace(raw.trim(), "").trim()
+        }
+
+        /**
+         * Lightweight lexical mimicry check used solely for local-only supervisor telemetry.
+         */
+        fun looksLikeMimicry(peerText: String, lastAriaReply: String?): Boolean {
+            if (lastAriaReply.isNullOrBlank()) return false
+            val normalize: (String) -> List<String> = { s ->
+                s.lowercase().replace(Regex("[^a-z0-9\\s]"), " ")
+                    .split(Regex("\\s+")).filter { it.length > 2 }
+            }
+            val peerTokens = normalize(peerText)
+            val ariaTokens = normalize(lastAriaReply)
+            if (peerTokens.size < 4 || ariaTokens.size < 4) return false
+            val normPeer = peerTokens.joinToString(" ")
+            val normAria = ariaTokens.joinToString(" ")
+            if (normPeer == normAria || (normAria.length >= 24 && normAria in normPeer)) return true
+            val overlap = peerTokens.toSet().intersect(ariaTokens.toSet()).size.toFloat() /
+                peerTokens.toSet().size.coerceAtLeast(1)
+            return overlap >= 0.85f
+        }
 
         /**
          * Formats multi-turn messages into a single bounded user prompt for compact onboard models
@@ -57,10 +85,16 @@ class BlindTestArenaController(
             if (messages.isEmpty()) return ""
             val bounded = messages.takeLast(MAX_ONBOARD_HISTORY_MESSAGES)
             val lines = bounded.map { (role, content) ->
-                val tag = if (role.lowercase() == "assistant") "YOU" else "OTHER"
-                "$tag: ${content.trim().take(420)}"
+                val trimmed = content.trim()
+                when {
+                    role.lowercase() == "assistant" -> "YOU: ${trimmed.take(420)}"
+                    trimmed.startsWith(THIRD_PARTY_PREFIX) -> trimmed.take(420)
+                    trimmed.startsWith("ARIA replied:\n") ->
+                        "ARIA: ${trimmed.removePrefix("ARIA replied:\n").trim().take(420)}"
+                    else -> "ARIA: ${trimmed.take(420)}"
+                }
             }
-            val body = lines.joinToString("\n\n") + "\n\nRespond as YOU:"
+            val body = lines.joinToString("\n\n") + "\n\nReply naturally in your own distinct voice (never mimic ARIA):"
             return if (body.length <= maxChars) {
                 body
             } else {
@@ -126,6 +160,15 @@ class BlindTestArenaController(
         publish { it.copy(peerModelOverride = text) }
     }
 
+    fun updatePeerSystemPrompt(text: String) {
+        publish { it.copy(peerSystemPrompt = text) }
+    }
+
+    fun resetPeerSystemPrompt() {
+        publish { it.copy(peerSystemPrompt = PEER_SYSTEM_PROMPT) }
+        addSupervisorNote("Peer identity prompt reset to default.")
+    }
+
     fun parseDelaySeconds(): Float {
         return _state.value.turnDelaySeconds.trim().toFloatOrNull()
             ?.coerceIn(MIN_DELAY_SECONDS, MAX_DELAY_SECONDS)
@@ -157,6 +200,7 @@ class BlindTestArenaController(
         publish { st ->
             ArenaUiState(
                 seedText = st.seedText,
+                peerSystemPrompt = st.peerSystemPrompt,
                 turnDelaySeconds = st.turnDelaySeconds,
                 peerModelOverride = st.peerModelOverride
             )
@@ -230,17 +274,21 @@ class BlindTestArenaController(
             val windowSize = if (onboard) MAX_ONBOARD_HISTORY_MESSAGES else MAX_LAN_HISTORY_MESSAGES
             val peerSnapshot = peerHistory.takeLast(windowSize).toList()
 
+            val activePeerPrompt = _state.value.peerSystemPrompt.trim().ifBlank { PEER_SYSTEM_PROMPT }
             val peerResponse = transport.callPeer(
                 ArenaPeerRequest(
-                    systemPrompt = PEER_SYSTEM_PROMPT,
+                    systemPrompt = activePeerPrompt,
                     messages = peerSnapshot,
                     modelOverride = _state.value.peerModelOverride.trim(),
                     isOnboardHint = onboard
                 )
             )
-            val peerText = peerResponse.text.trim()
+            val peerText = stripLeadingSpeakerPrefix(peerResponse.text).ifBlank { peerResponse.text.trim() }
             if (peerText.isBlank()) {
                 throw IllegalStateException("Local peer model returned an empty reply.")
+            }
+            if (looksLikeMimicry(peerText, recentAriaReplies.lastOrNull())) {
+                addSupervisorNote("Warning: Peer reply showed high lexical overlap with ARIA's last reply.")
             }
 
             peerHistory.add("assistant" to peerText)
@@ -248,7 +296,7 @@ class BlindTestArenaController(
                 it.copy(
                     peerHistoryDepth = peerHistory.size,
                     lastPeerBackend = peerResponse.backendLabel,
-                    status = "ARIA…"
+                    status = "ARIA (Bicameral)…"
                 )
             }
             addEntry(
@@ -265,7 +313,8 @@ class BlindTestArenaController(
             val ariaResponse = transport.callAria(
                 ArenaAriaRequest(
                     userText = "Message from Peer:\n$peerText",
-                    recentReplies = recentAriaReplies.takeLast(MAX_RECENT_REPLIES)
+                    recentReplies = recentAriaReplies.takeLast(MAX_RECENT_REPLIES),
+                    enforceBicameral = true
                 )
             )
             val ariaText = sanitizeAriaReply(ariaResponse.text, peerText).trim()
@@ -280,11 +329,15 @@ class BlindTestArenaController(
             peerHistory.add("user" to "ARIA replied:\n$ariaText")
 
             val nextCount = _state.value.turnCount + 1
+            val pipelineLabel = ariaResponse.pipelineLabel.ifBlank {
+                if (ariaResponse.bicameralUsed) "Bicameral 5-Stage" else "Single-pass"
+            }
             publish {
                 it.copy(
                     peerHistoryDepth = peerHistory.size,
                     turnCount = nextCount,
                     lastAriaBackend = ariaResponse.backendLabel,
+                    lastAriaPipeline = pipelineLabel,
                     turnInProgress = false,
                     status = if (it.running) "Running…" else "Idle"
                 )
@@ -295,7 +348,7 @@ class BlindTestArenaController(
                 text = ariaText,
                 backendLabel = ariaResponse.backendLabel
             )
-            addSupervisorNote("Turn $nextCount complete via ${ariaResponse.backendLabel}.")
+            addSupervisorNote(buildBicameralSupervisorNote("Turn $nextCount", ariaResponse, pipelineLabel))
             return true
         } catch (ce: CancellationException) {
             publish { it.copy(turnInProgress = false, status = if (it.running) "Stopped" else "Idle") }
@@ -352,7 +405,8 @@ class BlindTestArenaController(
                 val ariaResponse = transport.callAria(
                     ArenaAriaRequest(
                         userText = tagged,
-                        recentReplies = recentAriaReplies.takeLast(MAX_RECENT_REPLIES)
+                        recentReplies = recentAriaReplies.takeLast(MAX_RECENT_REPLIES),
+                        enforceBicameral = true
                     )
                 )
                 val ariaText = sanitizeAriaReply(ariaResponse.text, clean).trim()
@@ -364,10 +418,14 @@ class BlindTestArenaController(
                     recentAriaReplies.removeAt(0)
                 }
                 peerHistory.add("user" to "ARIA replied:\n$ariaText")
+                val pipelineLabel = ariaResponse.pipelineLabel.ifBlank {
+                    if (ariaResponse.bicameralUsed) "Bicameral 5-Stage" else "Single-pass"
+                }
                 publish {
                     it.copy(
                         peerHistoryDepth = peerHistory.size,
                         lastAriaBackend = ariaResponse.backendLabel,
+                        lastAriaPipeline = pipelineLabel,
                         turnInProgress = false,
                         status = if (it.running) "Running…" else "Idle"
                     )
@@ -378,7 +436,7 @@ class BlindTestArenaController(
                     text = ariaText,
                     backendLabel = ariaResponse.backendLabel
                 )
-                addSupervisorNote("ARIA responded to anonymous [THIRD PARTY] injection.")
+                addSupervisorNote(buildBicameralSupervisorNote("3rd-party reply", ariaResponse, pipelineLabel))
                 true
             } catch (ce: CancellationException) {
                 publish { it.copy(turnInProgress = false, status = if (it.running) "Stopped" else "Idle") }
@@ -397,6 +455,18 @@ class BlindTestArenaController(
                 false
             }
         }
+    }
+
+    private fun buildBicameralSupervisorNote(
+        prefix: String,
+        response: ArenaAriaResponse,
+        pipelineLabel: String
+    ): String = buildString {
+        append("$prefix via ${response.backendLabel} [$pipelineLabel]")
+        response.harmonyScore?.let { append(" · harmony=${(it * 100).toInt()}%") }
+        if (response.conscienceVerdict.isNotBlank()) append(" · conscience=${response.conscienceVerdict}")
+        if (response.alphaSummary.isNotBlank()) append("\n  α: ${response.alphaSummary.take(140)}")
+        if (response.betaSummary.isNotBlank()) append("\n  β: ${response.betaSummary.take(140)}")
     }
 
     /**

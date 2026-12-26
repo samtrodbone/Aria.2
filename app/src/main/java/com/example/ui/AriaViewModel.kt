@@ -210,6 +210,20 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
 
             override suspend fun callAria(request: ArenaAriaRequest): ArenaAriaResponse {
                 val st = _uiState.value
+                val baseCfg = currentQwenConfig()
+                val arenaCfg = if (request.enforceBicameral) {
+                    baseCfg.copy(
+                        facultySettings = baseCfg.facultySettings.copy(
+                            pipeEnabled = true,
+                            loopBackRefineEnabled = true
+                        )
+                    )
+                } else {
+                    baseCfg
+                }
+                val alphaSnap = alphaFaculty.toSnapshot()
+                val betaSnap = betaFaculty.toSnapshot()
+                val betaLens = BetaAestheticEmpathyEngine.attune(request.userText, st.affectiveState, betaSnap)
                 val result = withForegroundPriority {
                     withTimeout(OllamaClient.ARIA_TIMEOUT_MS) {
                         aiService.runBicameralEncounter(
@@ -219,21 +233,37 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                             contextSummary = "Direct conversation turn. Reply substantively in natural prose.",
                             formalPressure = formalKernel.pressure(),
                             visualSnapshot = null,
-                            qwenConfig = currentQwenConfig(),
+                            qwenConfig = arenaCfg,
                             epistemicStance = "grounded, curious, direct",
                             recentReplies = request.recentReplies,
-                            alphaState = alphaFaculty.toSnapshot(),
-                            betaState = betaFaculty.toSnapshot(),
+                            alphaState = alphaSnap,
+                            betaState = betaSnap,
                             affectiveState = st.affectiveState,
                             sharedThread = emptyList(),
-                            betaEmpathyLens = st.betaEmpathyLens
+                            betaEmpathyLens = betaLens
                         )
                     }
                 }
+                // Maintain Alpha/Beta faculty continuity across Arena exchanges (never reads supervisor notes).
+                alphaFaculty.updateFromExchange(request.userText, result.alphaVoice, "arena_bicameral")
+                betaFaculty.updateFromExchange(request.userText, result.betaVoice, "arena_bicameral")
+                alphaFaculty.updateIdentityFromCrossExchange(result.alphaVoice, result.betaCross)
+                betaFaculty.updateIdentityFromCrossExchange(result.betaVoice, result.alphaCross, betaLens.humanUndertone)
                 val candidate = result.arbiterReply.ifBlank { result.spokenSummary }
+                val pipelineLabel = if (st.deepBicameralMode) {
+                    "Deep 5-Stage Bicameral"
+                } else {
+                    "Bicameral 5-Stage"
+                }
                 return ArenaAriaResponse(
                     text = candidate,
-                    backendLabel = result.backendUsed
+                    backendLabel = result.backendUsed,
+                    bicameralUsed = true,
+                    pipelineLabel = pipelineLabel,
+                    alphaSummary = result.alphaVoice.trim(),
+                    betaSummary = result.betaVoice.trim(),
+                    harmonyScore = result.harmonyScore,
+                    conscienceVerdict = result.conscienceVerdict
                 )
             }
         },
@@ -4161,6 +4191,8 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
     fun arenaSetSeed(seed: String) = arenaController.setSeed(seed)
     fun arenaReset() = arenaController.reset()
     fun arenaUpdateSeed(seed: String) = arenaController.updateSeedText(seed)
+    fun arenaUpdatePeerPrompt(prompt: String) = arenaController.updatePeerSystemPrompt(prompt)
+    fun arenaResetPeerPrompt() = arenaController.resetPeerSystemPrompt()
     fun arenaUpdateDelay(delay: String) = arenaController.updateDelaySeconds(delay)
     fun arenaUpdatePeerModel(model: String) = arenaController.updatePeerModelOverride(model)
     fun arenaInjectThirdParty(text: String) { arenaController.triggerInjectThirdParty(text) }

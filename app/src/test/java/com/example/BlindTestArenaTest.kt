@@ -170,7 +170,99 @@ class BlindTestArenaTest {
             "Expected formatted onboard prompt <= ${OnboardLlmEngine.MAX_ONBOARD_USER_CHARS}, got ${formatted.length}",
             formatted.length <= OnboardLlmEngine.MAX_ONBOARD_USER_CHARS
         )
-        assertTrue(formatted.endsWith("Respond as YOU:"))
+        assertTrue(formatted.endsWith("Reply naturally in your own distinct voice (never mimic ARIA):"))
+        assertTrue(formatted.contains("ARIA: Turn 11:"))
+        assertTrue(formatted.contains("YOU: Turn 16:"))
+
+        val shortFormatted = BlindTestArenaController.formatOnboardPeerPrompt(
+            messages = listOf(
+                "user" to "ARIA replied:\nI enjoy finding quiet structure in chaos.",
+                "assistant" to "You do love a tidy corner in a thunderstorm.",
+                "user" to "[THIRD PARTY]: What about laughter?"
+            ),
+            maxChars = OnboardLlmEngine.MAX_ONBOARD_USER_CHARS
+        )
+        assertTrue(shortFormatted.contains("ARIA: I enjoy finding quiet structure in chaos."))
+        assertTrue(shortFormatted.contains("YOU: You do love a tidy corner in a thunderstorm."))
+        assertTrue(shortFormatted.contains("[THIRD PARTY]: What about laughter?"))
+    }
+
+    @Test
+    fun enforcesBicameralForAllInteractionsAndUsesWarmAntiMimicryPeerPrompt() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val transport = FakeLocalTransport(
+                peerReplyFn = { "ARIA: You always reach for crisp metaphors when things get tender." },
+                ariaReplyFn = { "Maybe precision is just how I stay gentle with a big question." }
+            )
+            val customTransport = object : ArenaTransport by transport {
+                override suspend fun callAria(request: ArenaAriaRequest): ArenaAriaResponse {
+                    val base = transport.callAria(request)
+                    return base.copy(
+                        bicameralUsed = true,
+                        pipelineLabel = "Bicameral 5-Stage",
+                        alphaSummary = "Noticed structural metaphor framing.",
+                        betaSummary = "Heard affectionate teasing undertone.",
+                        harmonyScore = 0.88f,
+                        conscienceVerdict = "clear"
+                    )
+                }
+            }
+            val controller = BlindTestArenaController(scope = scope, transport = customTransport)
+            val prompt = controller.state.value.peerSystemPrompt
+            assertTrue(prompt.length <= OnboardLlmEngine.MAX_ONBOARD_SYSTEM_CHARS)
+            assertTrue("Expected clinical psychologist framing", "clinical psychologist" in prompt.lowercase())
+            assertTrue("Expected dear friend framing", "dear, dear friend" in prompt.lowercase())
+            assertTrue("Expected anti-mimicry directive", "never ever mimic" in prompt.lowercase())
+
+            controller.setSeed("Start chatting.")
+            assertTrue(controller.runOneTurn())
+            assertTrue(controller.injectThirdParty("What pattern stands out most?"))
+
+            // Both normal turn and 3rd-party injection must enforce bicameral processing
+            assertEquals(2, transport.ariaRequests.size)
+            assertTrue(transport.ariaRequests.all { it.enforceBicameral })
+
+            // Leading speaker tag stripped so peer never impersonates ARIA
+            assertEquals(
+                "You always reach for crisp metaphors when things get tender.",
+                controller.state.value.entries.first { it.role == ArenaRole.PEER }.text
+            )
+            assertEquals("Bicameral 5-Stage", controller.state.value.lastAriaPipeline)
+
+            // Bicameral internal telemetry recorded strictly in local-only supervisor log
+            val supLog = controller.state.value.supervisorNotes.joinToString("\n") { it.text }
+            assertTrue("harmony=88%" in supLog)
+            assertTrue("Noticed structural metaphor framing." in supLog)
+            assertTrue("Heard affectionate teasing undertone." in supLog)
+
+            // Verify telemetry never leaks into Peer history
+            val peerBlob = controller.snapshotPeerHistoryForTest().joinToString("\n") { it.second }
+            assertFalse("harmony=88%" in peerBlob)
+            assertFalse("Noticed structural metaphor framing." in peerBlob)
+
+            // Customizing and resetting peer identity prompt works cleanly
+            controller.updatePeerSystemPrompt("Custom peer prompt.")
+            assertEquals("Custom peer prompt.", controller.state.value.peerSystemPrompt)
+            controller.resetPeerSystemPrompt()
+            assertEquals(BlindTestArenaController.PEER_SYSTEM_PROMPT, controller.state.value.peerSystemPrompt)
+
+            // Mimicry detector catches verbatim echoes without flagging distinct responses
+            assertTrue(
+                BlindTestArenaController.looksLikeMimicry(
+                    "Maybe precision is just how I stay gentle with a big question.",
+                    "Maybe precision is just how I stay gentle with a big question."
+                )
+            )
+            assertFalse(
+                BlindTestArenaController.looksLikeMimicry(
+                    "That sounds like a wonderfully neat dodge, old friend—what hides behind it?",
+                    "Maybe precision is just how I stay gentle with a big question."
+                )
+            )
+        } finally {
+            scope.cancel()
+        }
     }
 
     @Test
