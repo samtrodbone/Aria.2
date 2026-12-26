@@ -52,6 +52,12 @@ import com.example.aria.TensionAndCraftEngine
 import com.example.aria.ThoughtBatonRegistry
 import com.example.aria.ThoughtBranch
 import com.example.aria.TransitionCertificate
+import com.example.arena.ArenaAriaRequest
+import com.example.arena.ArenaAriaResponse
+import com.example.arena.ArenaPeerRequest
+import com.example.arena.ArenaPeerResponse
+import com.example.arena.ArenaTransport
+import com.example.arena.BlindTestArenaController
 import com.example.data.AriaCustomModelEntity
 import com.example.data.AriaDatabase
 import com.example.data.AriaPreferences
@@ -150,6 +156,102 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _uiState = MutableStateFlow(AriaUiState())
     val uiState: StateFlow<AriaUiState> = _uiState.asStateFlow()
+
+    val arenaController: BlindTestArenaController = BlindTestArenaController(
+        scope = viewModelScope,
+        transport = object : ArenaTransport {
+            override suspend fun isOnboardMode(): Boolean {
+                val cfg = currentQwenConfig()
+                return try {
+                    OllamaClient.resolveEngine(cfg).first == com.example.ai.ResolvedEngine.ONBOARD
+                } catch (_: Exception) {
+                    cfg.backendMode == AiBackendMode.ONBOARD_LITERT
+                }
+            }
+
+            override suspend fun callPeer(request: ArenaPeerRequest): ArenaPeerResponse {
+                val cfg = currentQwenConfig()
+                val (resolved, backendLabel) = OllamaClient.resolveEngine(cfg)
+                return if (resolved == com.example.ai.ResolvedEngine.ONBOARD) {
+                    val userPrompt = BlindTestArenaController.formatOnboardPeerPrompt(
+                        messages = request.messages,
+                        maxChars = OnboardLlmEngine.MAX_ONBOARD_USER_CHARS
+                    )
+                    val reply = onboardLlm.generate(
+                        systemPrompt = request.systemPrompt.take(OnboardLlmEngine.MAX_ONBOARD_SYSTEM_CHARS),
+                        userPrompt = userPrompt,
+                        expectJson = false,
+                        temperature = 0.55f
+                    )
+                    ArenaPeerResponse(
+                        text = reply.trim(),
+                        backendLabel = backendLabel,
+                        isOnboard = true
+                    )
+                } else {
+                    val modelName = request.modelOverride.trim().ifBlank { cfg.model }
+                    val reply = OllamaClient.chatMessages(
+                        rawHost = cfg.host,
+                        model = modelName,
+                        systemPrompt = request.systemPrompt,
+                        historyMessages = request.messages,
+                        protocol = cfg.protocol,
+                        numCtx = 2048,
+                        temperature = 0.65f,
+                        timeoutMs = OllamaClient.ARIA_TIMEOUT_INT_MS
+                    )
+                    ArenaPeerResponse(
+                        text = reply.trim(),
+                        backendLabel = "${cfg.protocol.shortLabel} · $modelName",
+                        isOnboard = false
+                    )
+                }
+            }
+
+            override suspend fun callAria(request: ArenaAriaRequest): ArenaAriaResponse {
+                val st = _uiState.value
+                val result = withForegroundPriority {
+                    withTimeout(OllamaClient.ARIA_TIMEOUT_MS) {
+                        aiService.runBicameralEncounter(
+                            userText = request.userText,
+                            deepMode = st.deepBicameralMode,
+                            targetLanguage = st.targetLanguage,
+                            contextSummary = "Direct conversation turn. Reply substantively in natural prose.",
+                            formalPressure = formalKernel.pressure(),
+                            visualSnapshot = null,
+                            qwenConfig = currentQwenConfig(),
+                            epistemicStance = "grounded, curious, direct",
+                            recentReplies = request.recentReplies,
+                            alphaState = alphaFaculty.toSnapshot(),
+                            betaState = betaFaculty.toSnapshot(),
+                            affectiveState = st.affectiveState,
+                            sharedThread = emptyList(),
+                            betaEmpathyLens = st.betaEmpathyLens
+                        )
+                    }
+                }
+                val candidate = result.arbiterReply.ifBlank { result.spokenSummary }
+                return ArenaAriaResponse(
+                    text = candidate,
+                    backendLabel = result.backendUsed
+                )
+            }
+        },
+        onStateChanged = { arenaState ->
+            _uiState.update { it.copy(arena = arenaState) }
+        },
+        sanitizeAriaReply = { raw, userText ->
+            val cleaned = FacultyCortexEngine.sanitizeOutputText(raw).trim()
+            val pov = FacultyCortexEngine.analyzePointOfView(userText)
+            if (cleaned.isNotBlank() &&
+                !FacultyCortexEngine.detectUnpromptedArchitectureLeak(cleaned, pov.asksAboutInternalDialogue)
+            ) {
+                cleaned
+            } else {
+                cleaned.ifBlank { raw.trim() }
+            }
+        }
+    )
 
     val extended: AriaExtendedController = AriaExtendedController(
         context = application,
@@ -4053,6 +4155,16 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun arenaStart() = arenaController.start()
+    fun arenaStop() = arenaController.stop()
+    fun arenaOneTurn() { arenaController.triggerOneTurn() }
+    fun arenaSetSeed(seed: String) = arenaController.setSeed(seed)
+    fun arenaReset() = arenaController.reset()
+    fun arenaUpdateSeed(seed: String) = arenaController.updateSeedText(seed)
+    fun arenaUpdateDelay(delay: String) = arenaController.updateDelaySeconds(delay)
+    fun arenaUpdatePeerModel(model: String) = arenaController.updatePeerModelOverride(model)
+    fun arenaInjectThirdParty(text: String) { arenaController.triggerInjectThirdParty(text) }
+
     private data class QuadrupleData<A, B, C, D>(
         val first: A,
         val second: B,
@@ -4062,6 +4174,7 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         super.onCleared()
+        arenaController.stop()
         activeBackgroundLlmJob?.cancel()
         salonLoopJob?.cancel()
         onboardLlm.shutdown()

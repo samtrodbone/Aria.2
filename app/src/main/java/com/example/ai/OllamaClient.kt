@@ -524,6 +524,28 @@ object OllamaClient {
         timeoutMs = timeoutMs
     )
 
+    suspend fun chatMessages(
+        rawHost: String,
+        model: String,
+        systemPrompt: String,
+        historyMessages: List<Pair<String, String>>,
+        protocol: QwenProtocol = QwenProtocol.OLLAMA,
+        numCtx: Int = 2048,
+        temperature: Float = 0.65f,
+        timeoutMs: Int = ARIA_TIMEOUT_INT_MS
+    ): String = chatInternal(
+        rawHost = rawHost,
+        model = model,
+        systemPrompt = systemPrompt,
+        userPrompt = "",
+        protocol = protocol,
+        expectJson = false,
+        numCtx = numCtx,
+        temperature = temperature,
+        timeoutMs = timeoutMs,
+        historyMessages = historyMessages
+    )
+
     suspend fun chatVisionJson(
         rawHost: String,
         model: String,
@@ -562,7 +584,8 @@ object OllamaClient {
         numCtx: Int,
         temperature: Float,
         timeoutMs: Int,
-        imageBase64: String? = null
+        imageBase64: String? = null,
+        historyMessages: List<Pair<String, String>>? = null
     ): String = withContext(Dispatchers.IO) {
         val host = normalizeHost(rawHost)
         val modelName = model.trim().ifBlank { DEFAULT_MODEL }
@@ -575,10 +598,24 @@ object OllamaClient {
                         put("content", systemPrompt)
                     })
                 }
-                put(JSONObject().apply {
-                    put("role", "user")
-                    when {
-                        imageBase64 != null && protocol == QwenProtocol.OLLAMA -> {
+                if (!historyMessages.isNullOrEmpty()) {
+                    historyMessages.forEach { (role, content) ->
+                        val normalizedRole = when (role.lowercase()) {
+                            "assistant", "system" -> role.lowercase()
+                            else -> "user"
+                        }
+                        if (content.isNotBlank()) {
+                            put(JSONObject().apply {
+                                put("role", normalizedRole)
+                                put("content", content)
+                            })
+                        }
+                    }
+                } else {
+                    put(JSONObject().apply {
+                        put("role", "user")
+                        when {
+                            imageBase64 != null && protocol == QwenProtocol.OLLAMA -> {
                             put("content", userPrompt)
                             put("images", JSONArray().apply { put(imageBase64) })
                         }
@@ -601,7 +638,8 @@ object OllamaClient {
                         }
                         else -> put("content", userPrompt)
                     }
-                })
+                    })
+                }
             }
 
             val (endpointUrl, payload) = when (protocol) {

@@ -17,6 +17,7 @@ import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.Extension
+import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.Healing
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -44,6 +45,7 @@ import com.example.data.HealingDiagnosisEntity
 import com.example.data.SelfWriteProposalEntity
 import com.example.ui.AriaUiState
 import com.example.ui.components.InferenceStatusBanner
+import com.example.ui.screens.studio.BlindTestArenaTab
 import com.example.ui.screens.studio.BookReaderTab
 import com.example.ui.screens.studio.HealerSwarmTab
 import com.example.ui.screens.studio.MigrateSkillsTab
@@ -98,12 +100,21 @@ fun StudioScreen(
     onRecoverOnboardCpuSafe: () -> Unit = {},
     onOpenModelFoundry: () -> Unit = {},
     onInspectArchitecture: () -> Unit = {},
+    onArenaStart: () -> Unit = {},
+    onArenaStop: () -> Unit = {},
+    onArenaOneTurn: () -> Unit = {},
+    onArenaSetSeed: (String) -> Unit = {},
+    onArenaReset: () -> Unit = {},
+    onArenaUpdateSeed: (String) -> Unit = {},
+    onArenaUpdateDelay: (String) -> Unit = {},
+    onArenaUpdatePeerModel: (String) -> Unit = {},
+    onArenaInjectThirdParty: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     LaunchedEffect(requestedTab) {
         if (requestedTab != null) {
-            selectedTab = requestedTab.coerceIn(0, 3)
+            selectedTab = requestedTab.coerceIn(0, 4)
             onConsumeRequestedTab()
         }
     }
@@ -129,7 +140,7 @@ fun StudioScreen(
                         color = MaterialTheme.colorScheme.onBackground
                     )
                     Text(
-                        text = "Book Reader · Rogue Healer & Swarm · Self-Write · Migrate",
+                        text = "Read · Heal & Swarm · Self-Write · Migrate · Arena",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -185,6 +196,13 @@ fun StudioScreen(
                     icon = { Icon(Icons.Rounded.Extension, contentDescription = null) },
                     modifier = Modifier.testTag("studio_tab_migrate")
                 )
+                Tab(
+                    selected = selectedTab == 4,
+                    onClick = { selectedTab = 4 },
+                    text = { Text("Arena") },
+                    icon = { Icon(Icons.Rounded.Forum, contentDescription = null) },
+                    modifier = Modifier.testTag("studio_tab_arena")
+                )
             }
 
             Box(modifier = Modifier.weight(1f)) {
@@ -234,7 +252,7 @@ fun StudioScreen(
                         onOpenModelFoundry = onOpenModelFoundry,
                         onInspectArchitecture = onInspectArchitecture
                     )
-                    else -> MigrateSkillsTab(
+                    3 -> MigrateSkillsTab(
                         uiState = uiState,
                         onEvaluateMigration = onEvaluateMigration,
                         onExportMigrationUri = onExportMigrationUri,
@@ -243,6 +261,18 @@ fun StudioScreen(
                         onToggleSkill = onToggleSkill,
                         onScoutSourceUri = onScoutSourceUri,
                         onRunCapability = onRunCapability
+                    )
+                    else -> BlindTestArenaTab(
+                        uiState = uiState,
+                        onStart = onArenaStart,
+                        onStop = onArenaStop,
+                        onOneTurn = onArenaOneTurn,
+                        onSetSeed = onArenaSetSeed,
+                        onReset = onArenaReset,
+                        onUpdateSeed = onArenaUpdateSeed,
+                        onUpdateDelay = onArenaUpdateDelay,
+                        onUpdatePeerModel = onArenaUpdatePeerModel,
+                        onInjectThirdParty = onArenaInjectThirdParty
                     )
                 }
             }

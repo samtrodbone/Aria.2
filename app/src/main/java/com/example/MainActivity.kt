@@ -637,7 +637,16 @@ fun AriaRootApp(
                             onRollbackSelfWrite = { sw -> viewModel.extended.rollbackSelfWriteProposal(sw) },
                             onRecoverOnboardCpuSafe = { viewModel.recoverOnboardCpuSafe() },
                             onOpenModelFoundry = { viewModel.openModelFoundry() },
-                            onInspectArchitecture = { viewModel.extended.inspectArchitectureTransparencyNow() }
+                            onInspectArchitecture = { viewModel.extended.inspectArchitectureTransparencyNow() },
+                            onArenaStart = { viewModel.arenaStart() },
+                            onArenaStop = { viewModel.arenaStop() },
+                            onArenaOneTurn = { viewModel.arenaOneTurn() },
+                            onArenaSetSeed = { viewModel.arenaSetSeed(it) },
+                            onArenaReset = { viewModel.arenaReset() },
+                            onArenaUpdateSeed = { viewModel.arenaUpdateSeed(it) },
+                            onArenaUpdateDelay = { viewModel.arenaUpdateDelay(it) },
+                            onArenaUpdatePeerModel = { viewModel.arenaUpdatePeerModel(it) },
+                            onArenaInjectThirdParty = { viewModel.arenaInjectThirdParty(it) }
                         )
                     }
                     composable(ROUTE_MEMORY) {

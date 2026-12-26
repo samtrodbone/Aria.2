@@ -29,6 +29,7 @@ import com.example.aria.ModelInferenceResult
 import com.example.aria.ModelTrainingProgress
 import com.example.aria.PreLanguagePacket
 import com.example.aria.RuntimeConfigSnapshot
+import com.example.arena.ArenaUiState
 import com.example.data.AriaCustomModelEntity
 import com.example.data.BeliefEntity
 import com.example.data.BookReadingSessionEntity
@@ -284,5 +285,8 @@ data class AriaUiState(
     val liveAuditSummary: String? = null,
 
     // Tiered Autonomy Governance, Capability Broker, Hash Chain & SLO Watchdog
-    val governanceTelemetry: GovernanceTelemetrySnapshot = GovernanceTelemetrySnapshot()
+    val governanceTelemetry: GovernanceTelemetrySnapshot = GovernanceTelemetrySnapshot(),
+
+    // Local Blind-Test Peer <-> ARIA Supervisor Arena (Zero API keys)
+    val arena: ArenaUiState = ArenaUiState()
 )
