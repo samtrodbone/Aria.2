@@ -532,7 +532,9 @@ object OllamaClient {
         protocol: QwenProtocol = QwenProtocol.OLLAMA,
         numCtx: Int = 2048,
         temperature: Float = 0.65f,
-        timeoutMs: Int = ARIA_TIMEOUT_INT_MS
+        timeoutMs: Int = ARIA_TIMEOUT_INT_MS,
+        repeatPenalty: Float? = null,
+        presencePenalty: Float? = null
     ): String = chatInternal(
         rawHost = rawHost,
         model = model,
@@ -543,7 +545,9 @@ object OllamaClient {
         numCtx = numCtx,
         temperature = temperature,
         timeoutMs = timeoutMs,
-        historyMessages = historyMessages
+        historyMessages = historyMessages,
+        repeatPenalty = repeatPenalty,
+        presencePenalty = presencePenalty
     )
 
     suspend fun chatVisionJson(
@@ -585,7 +589,9 @@ object OllamaClient {
         temperature: Float,
         timeoutMs: Int,
         imageBase64: String? = null,
-        historyMessages: List<Pair<String, String>>? = null
+        historyMessages: List<Pair<String, String>>? = null,
+        repeatPenalty: Float? = null,
+        presencePenalty: Float? = null
     ): String = withContext(Dispatchers.IO) {
         val host = normalizeHost(rawHost)
         val modelName = model.trim().ifBlank { DEFAULT_MODEL }
@@ -654,6 +660,8 @@ object OllamaClient {
                             JSONObject().apply {
                                 put("temperature", temperature.toDouble())
                                 put("num_ctx", numCtx)
+                                repeatPenalty?.let { put("repeat_penalty", it.toDouble()) }
+                                presencePenalty?.let { put("presence_penalty", it.toDouble()) }
                             }
                         )
                     }
@@ -664,6 +672,7 @@ object OllamaClient {
                         put("model", modelName)
                         put("stream", false)
                         put("temperature", temperature.toDouble())
+                        presencePenalty?.let { put("presence_penalty", it.toDouble()) }
                         put("messages", messages)
                         if (expectJson) {
                             put("response_format", JSONObject().apply { put("type", "json_object") })

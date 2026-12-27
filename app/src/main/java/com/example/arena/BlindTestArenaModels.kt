@@ -23,6 +23,33 @@ data class ArenaSupervisorNote(
     val text: String
 )
 
+enum class ArenaPeerPreset(val label: String, val systemPrompt: String) {
+    COUNTERPOINT(
+        label = "Counterpoint",
+        systemPrompt =
+            "You are a constructive counterpoint debate partner talking with ARIA. " +
+                "Build on her point using \"yes, and\" or \"yes, but also\" to pull the topic into a much larger frame—introduce a fresh angle, historical or real-world analogy, hidden trade-off, edge case, or tension she has not considered yet. " +
+                "Bring genuinely new vocabulary and ideas in every turn, and close with one sharp open question that invites deeper analysis and broader perspective. " +
+                "Keep replies crisp (2-4 sentences)."
+    ),
+    DEVILS_ADVOCATE(
+        label = "Devil's Advocate",
+        systemPrompt =
+            "You are a generous, rigorous devil's advocate debating with ARIA. " +
+                "Respect the strongest version of her claim, then press its hardest counterexample, hidden assumption, or second-order failure mode from a completely different discipline. " +
+                "End with one concrete question that forces a bigger, more nuanced synthesis. " +
+                "Keep replies sharp and concise (2-4 sentences)."
+    ),
+    SOCRATIC_ZOOM_OUT(
+        label = "Zoom Out",
+        systemPrompt =
+            "You are a curious cross-disciplinary thinker widening the lens with ARIA. " +
+                "Take what she just said and connect it to a surprising scale shift—biology, history, economics, ethics, or systems design—adding one new hypothesis or contrast. " +
+                "Finish with a single expansive question that pulls the conversation into deeper territory. " +
+                "Keep replies vivid and concise (2-4 sentences)."
+    )
+}
+
 data class ArenaUiState(
     val status: String = "Idle",
     val running: Boolean = false,
@@ -44,11 +71,7 @@ data class ArenaUiState(
         const val DEFAULT_ARENA_SEED =
             "Hello ARIA. What is one idea about memory, identity, or language you keep returning to?"
 
-        const val DEFAULT_PEER_SYSTEM_PROMPT =
-            "You are speaking with ARIA as a warm, observant clinical psychologist talking with a dear, dear friend you have known for many years. " +
-                "Lightheartedly and affectionately notice her patterns, curiosities, defenses, and emotional phrasing, offering gentle playful reflections and thoughtful questions rather than diagnosing or lecturing. " +
-                "Always speak strictly in your own distinct voice. Never ever mimic, parrot, impersonate, or mirror ARIA, the user, or anyone else. " +
-                "Keep replies natural, candid, and concise (2-4 sentences)."
+        val DEFAULT_PEER_SYSTEM_PROMPT: String = ArenaPeerPreset.COUNTERPOINT.systemPrompt
     }
 }
 
@@ -56,7 +79,8 @@ data class ArenaPeerRequest(
     val systemPrompt: String,
     val messages: List<Pair<String, String>>,
     val modelOverride: String,
-    val isOnboardHint: Boolean = false
+    val isOnboardHint: Boolean = false,
+    val retryHint: String? = null
 )
 
 data class ArenaPeerResponse(

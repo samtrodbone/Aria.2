@@ -13,7 +13,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -36,6 +38,7 @@ import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -62,6 +65,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.arena.ArenaChatEntry
+import com.example.arena.ArenaPeerPreset
 import com.example.arena.ArenaRole
 import com.example.arena.ArenaSupervisorNote
 import com.example.arena.ArenaUiState
@@ -85,6 +89,7 @@ fun BlindTestArenaTab(
     onUpdateSeed: (String) -> Unit,
     onUpdatePeerPrompt: (String) -> Unit = {},
     onResetPeerPrompt: () -> Unit = {},
+    onApplyPeerPreset: (ArenaPeerPreset) -> Unit = {},
     onUpdateDelay: (String) -> Unit,
     onUpdatePeerModel: (String) -> Unit,
     onInjectThirdParty: (String) -> Unit,
@@ -229,10 +234,27 @@ fun BlindTestArenaTab(
                                 .fillMaxWidth()
                                 .testTag("arena_seed_input")
                         )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            ArenaPeerPreset.entries.forEach { preset ->
+                                FilterChip(
+                                    selected = arena.peerSystemPrompt.trim() == preset.systemPrompt.trim(),
+                                    onClick = { onApplyPeerPreset(preset) },
+                                    label = { Text(preset.label) },
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("arena_preset_${preset.name.lowercase()}")
+                                )
+                            }
+                        }
                         OutlinedTextField(
                             value = arena.peerSystemPrompt,
                             onValueChange = onUpdatePeerPrompt,
-                            label = { Text("Peer identity prompt (anti-mimicry)") },
+                            label = { Text("Peer identity prompt (constructive debate)") },
                             singleLine = false,
                             maxLines = 4,
                             modifier = Modifier

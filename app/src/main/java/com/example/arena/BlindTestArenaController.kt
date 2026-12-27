@@ -41,10 +41,22 @@ class BlindTestArenaController(
         const val MIN_DELAY_SECONDS = 0.2f
         const val MAX_DELAY_SECONDS = 60f
 
-        const val PEER_SYSTEM_PROMPT = ArenaUiState.DEFAULT_PEER_SYSTEM_PROMPT
+        val PEER_SYSTEM_PROMPT: String = ArenaUiState.DEFAULT_PEER_SYSTEM_PROMPT
+
+        private const val COUNTERPOINT_RETRY_HINT =
+            "Shift to a fresh angle: open with \"Yes, but also\" or \"Yes, and\", bring in a concrete counterexample or cross-disciplinary analogy not yet raised, and end with one new widening question."
+
+        private const val MIMICRY_OVERLAP_THRESHOLD = 0.62f
+
+        private val STOP_WORDS = setOf(
+            "the", "and", "that", "this", "with", "from", "have", "your", "about", "what",
+            "when", "where", "which", "would", "could", "should", "there", "their", "they",
+            "been", "into", "more", "some", "than", "then", "also", "just", "like", "very",
+            "over", "such", "does", "didn", "will", "were", "here", "only"
+        )
 
         private val LEADING_SPEAKER_TAG_REGEX =
-            Regex("^\\s*(?:\\[?\\s*(?:peer|you|aria|aria replied|assistant|psychologist|third party)\\s*\\]?\\s*:\\s*)+", RegexOption.IGNORE_CASE)
+            Regex("^\\s*(?:\\[?\\s*(?:peer|you|aria|aria replied|assistant|psychologist|counterpoint|debater|third party)\\s*\\]?\\s*:\\s*)+", RegexOption.IGNORE_CASE)
 
         /**
          * Strips accidental echoed speaker tags so the peer speaks strictly in its own voice
@@ -54,24 +66,51 @@ class BlindTestArenaController(
             return LEADING_SPEAKER_TAG_REGEX.replace(raw.trim(), "").trim()
         }
 
+        private fun normalizeTokens(text: String, dropStopWords: Boolean = false): List<String> {
+            return text.lowercase()
+                .replace(Regex("[^a-z0-9\\s]"), " ")
+                .split(Regex("\\s+"))
+                .filter { it.length > 2 && (!dropStopWords || it !in STOP_WORDS) }
+        }
+
         /**
-         * Lightweight lexical mimicry check used solely for local-only supervisor telemetry.
+         * Fraction of [candidate]'s content words that already appear in [reference].
+         */
+        fun lexicalOverlapRatio(candidate: String, reference: String?): Float {
+            if (reference.isNullOrBlank()) return 0f
+            val candSet = normalizeTokens(candidate, dropStopWords = true).toSet()
+            val refSet = normalizeTokens(reference, dropStopWords = true).toSet()
+            if (candSet.isEmpty() || refSet.isEmpty()) return 0f
+            return candSet.intersect(refSet).size.toFloat() / candSet.size.toFloat()
+        }
+
+        private fun sharesVerbatimNgram(candidate: String, reference: String, n: Int = 4): Boolean {
+            val candTokens = normalizeTokens(candidate)
+            val refTokens = normalizeTokens(reference)
+            if (candTokens.size < n || refTokens.size < n) return false
+            val refGrams = refTokens.windowed(n).mapTo(HashSet()) { it.joinToString(" ") }
+            return candTokens.windowed(n).any { it.joinToString(" ") in refGrams }
+        }
+
+        /**
+         * Detects exact echoes, lifted 4-word clauses, or heavy content-word parroting.
+         * Used both for automatic counterpoint retry and local-only supervisor telemetry.
          */
         fun looksLikeMimicry(peerText: String, lastAriaReply: String?): Boolean {
             if (lastAriaReply.isNullOrBlank()) return false
-            val normalize: (String) -> List<String> = { s ->
-                s.lowercase().replace(Regex("[^a-z0-9\\s]"), " ")
-                    .split(Regex("\\s+")).filter { it.length > 2 }
-            }
-            val peerTokens = normalize(peerText)
-            val ariaTokens = normalize(lastAriaReply)
+            val peerTokens = normalizeTokens(peerText)
+            val ariaTokens = normalizeTokens(lastAriaReply)
             if (peerTokens.size < 4 || ariaTokens.size < 4) return false
             val normPeer = peerTokens.joinToString(" ")
             val normAria = ariaTokens.joinToString(" ")
             if (normPeer == normAria || (normAria.length >= 24 && normAria in normPeer)) return true
-            val overlap = peerTokens.toSet().intersect(ariaTokens.toSet()).size.toFloat() /
-                peerTokens.toSet().size.coerceAtLeast(1)
-            return overlap >= 0.85f
+            if (sharesVerbatimNgram(peerText, lastAriaReply, n = 4)) return true
+            val peerContentSize = normalizeTokens(peerText, dropStopWords = true).toSet().size
+            val ariaContentSize = normalizeTokens(lastAriaReply, dropStopWords = true).toSet().size
+            if (peerContentSize >= 5 && ariaContentSize >= 5) {
+                return lexicalOverlapRatio(peerText, lastAriaReply) >= MIMICRY_OVERLAP_THRESHOLD
+            }
+            return false
         }
 
         /**
@@ -80,7 +119,8 @@ class BlindTestArenaController(
          */
         fun formatOnboardPeerPrompt(
             messages: List<Pair<String, String>>,
-            maxChars: Int = MAX_ONBOARD_USER_CHARS
+            maxChars: Int = MAX_ONBOARD_USER_CHARS,
+            retryHint: String? = null
         ): String {
             if (messages.isEmpty()) return ""
             val bounded = messages.takeLast(MAX_ONBOARD_HISTORY_MESSAGES)
@@ -94,7 +134,9 @@ class BlindTestArenaController(
                     else -> "ARIA: ${trimmed.take(420)}"
                 }
             }
-            val body = lines.joinToString("\n\n") + "\n\nReply naturally in your own distinct voice (never mimic ARIA):"
+            val cue = retryHint?.trim()?.takeIf { it.isNotEmpty() }
+                ?: "Counter with \"Yes, and\" or \"Yes, but also\" using a fresh angle, new concept, or counterexample, then ask one widening question:"
+            val body = lines.joinToString("\n\n") + "\n\n$cue"
             return if (body.length <= maxChars) {
                 body
             } else {
@@ -166,7 +208,12 @@ class BlindTestArenaController(
 
     fun resetPeerSystemPrompt() {
         publish { it.copy(peerSystemPrompt = PEER_SYSTEM_PROMPT) }
-        addSupervisorNote("Peer identity prompt reset to default.")
+        addSupervisorNote("Peer identity prompt reset to Counterpoint default.")
+    }
+
+    fun applyPeerPreset(preset: ArenaPeerPreset) {
+        publish { it.copy(peerSystemPrompt = preset.systemPrompt) }
+        addSupervisorNote("Peer identity preset applied: ${preset.label}.")
     }
 
     fun parseDelaySeconds(): Float {
@@ -275,7 +322,7 @@ class BlindTestArenaController(
             val peerSnapshot = peerHistory.takeLast(windowSize).toList()
 
             val activePeerPrompt = _state.value.peerSystemPrompt.trim().ifBlank { PEER_SYSTEM_PROMPT }
-            val peerResponse = transport.callPeer(
+            var peerResponse = transport.callPeer(
                 ArenaPeerRequest(
                     systemPrompt = activePeerPrompt,
                     messages = peerSnapshot,
@@ -283,12 +330,55 @@ class BlindTestArenaController(
                     isOnboardHint = onboard
                 )
             )
-            val peerText = stripLeadingSpeakerPrefix(peerResponse.text).ifBlank { peerResponse.text.trim() }
+            var peerText = stripLeadingSpeakerPrefix(peerResponse.text).ifBlank { peerResponse.text.trim() }
             if (peerText.isBlank()) {
                 throw IllegalStateException("Local peer model returned an empty reply.")
             }
-            if (looksLikeMimicry(peerText, recentAriaReplies.lastOrNull())) {
-                addSupervisorNote("Warning: Peer reply showed high lexical overlap with ARIA's last reply.")
+
+            val lastAria = recentAriaReplies.lastOrNull()
+            val lastPeer = peerHistory.lastOrNull { it.first == "assistant" }?.second
+            val echoedAria = looksLikeMimicry(peerText, lastAria)
+            val echoedSelf = looksLikeMimicry(peerText, lastPeer)
+            if (echoedAria || echoedSelf) {
+                val beforeOverlap = maxOf(
+                    lexicalOverlapRatio(peerText, lastAria),
+                    lexicalOverlapRatio(peerText, lastPeer)
+                )
+                val targetLabel = if (echoedAria) "ARIA" else "prior Peer turn"
+                addSupervisorNote(
+                    "Peer echo vs $targetLabel detected (overlap=${(beforeOverlap * 100).toInt()}%) — retrying with counterpoint angle."
+                )
+                val retryResponse = runCatching {
+                    transport.callPeer(
+                        ArenaPeerRequest(
+                            systemPrompt = activePeerPrompt,
+                            messages = peerSnapshot,
+                            modelOverride = _state.value.peerModelOverride.trim(),
+                            isOnboardHint = onboard,
+                            retryHint = COUNTERPOINT_RETRY_HINT
+                        )
+                    )
+                }.getOrNull()
+                val retryText = retryResponse?.let {
+                    stripLeadingSpeakerPrefix(it.text).ifBlank { it.text.trim() }
+                }.orEmpty()
+                if (retryResponse != null && retryText.isNotBlank()) {
+                    val afterOverlap = maxOf(
+                        lexicalOverlapRatio(retryText, lastAria),
+                        lexicalOverlapRatio(retryText, lastPeer)
+                    )
+                    if (afterOverlap < beforeOverlap || !looksLikeMimicry(retryText, lastAria)) {
+                        peerResponse = retryResponse
+                        peerText = retryText
+                        addSupervisorNote(
+                            "Accepted counterpoint retry (overlap ${(beforeOverlap * 100).toInt()}% -> ${(afterOverlap * 100).toInt()}%)."
+                        )
+                    } else {
+                        addSupervisorNote(
+                            "Retry did not lower overlap (${(afterOverlap * 100).toInt()}%); keeping original draft."
+                        )
+                    }
+                }
             }
 
             peerHistory.add("assistant" to peerText)

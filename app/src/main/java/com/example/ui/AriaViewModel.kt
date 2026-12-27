@@ -54,6 +54,7 @@ import com.example.aria.ThoughtBranch
 import com.example.aria.TransitionCertificate
 import com.example.arena.ArenaAriaRequest
 import com.example.arena.ArenaAriaResponse
+import com.example.arena.ArenaPeerPreset
 import com.example.arena.ArenaPeerRequest
 import com.example.arena.ArenaPeerResponse
 import com.example.arena.ArenaTransport
@@ -175,13 +176,14 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                 return if (resolved == com.example.ai.ResolvedEngine.ONBOARD) {
                     val userPrompt = BlindTestArenaController.formatOnboardPeerPrompt(
                         messages = request.messages,
-                        maxChars = OnboardLlmEngine.MAX_ONBOARD_USER_CHARS
+                        maxChars = OnboardLlmEngine.MAX_ONBOARD_USER_CHARS,
+                        retryHint = request.retryHint
                     )
                     val reply = onboardLlm.generate(
                         systemPrompt = request.systemPrompt.take(OnboardLlmEngine.MAX_ONBOARD_SYSTEM_CHARS),
                         userPrompt = userPrompt,
                         expectJson = false,
-                        temperature = 0.55f
+                        temperature = if (request.retryHint != null) 0.58f else 0.56f
                     )
                     ArenaPeerResponse(
                         text = reply.trim(),
@@ -190,15 +192,22 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 } else {
                     val modelName = request.modelOverride.trim().ifBlank { cfg.model }
+                    val lanMessages = if (!request.retryHint.isNullOrBlank()) {
+                        request.messages + ("user" to request.retryHint)
+                    } else {
+                        request.messages
+                    }
                     val reply = OllamaClient.chatMessages(
                         rawHost = cfg.host,
                         model = modelName,
                         systemPrompt = request.systemPrompt,
-                        historyMessages = request.messages,
+                        historyMessages = lanMessages,
                         protocol = cfg.protocol,
                         numCtx = 2048,
-                        temperature = 0.65f,
-                        timeoutMs = OllamaClient.ARIA_TIMEOUT_INT_MS
+                        temperature = if (request.retryHint != null) 0.88f else 0.78f,
+                        timeoutMs = OllamaClient.ARIA_TIMEOUT_INT_MS,
+                        repeatPenalty = 1.18f,
+                        presencePenalty = 0.45f
                     )
                     ArenaPeerResponse(
                         text = reply.trim(),
@@ -4193,6 +4202,7 @@ class AriaViewModel(application: Application) : AndroidViewModel(application) {
     fun arenaUpdateSeed(seed: String) = arenaController.updateSeedText(seed)
     fun arenaUpdatePeerPrompt(prompt: String) = arenaController.updatePeerSystemPrompt(prompt)
     fun arenaResetPeerPrompt() = arenaController.resetPeerSystemPrompt()
+    fun arenaApplyPeerPreset(preset: ArenaPeerPreset) = arenaController.applyPeerPreset(preset)
     fun arenaUpdateDelay(delay: String) = arenaController.updateDelaySeconds(delay)
     fun arenaUpdatePeerModel(model: String) = arenaController.updatePeerModelOverride(model)
     fun arenaInjectThirdParty(text: String) { arenaController.triggerInjectThirdParty(text) }

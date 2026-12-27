@@ -170,30 +170,30 @@ class BlindTestArenaTest {
             "Expected formatted onboard prompt <= ${OnboardLlmEngine.MAX_ONBOARD_USER_CHARS}, got ${formatted.length}",
             formatted.length <= OnboardLlmEngine.MAX_ONBOARD_USER_CHARS
         )
-        assertTrue(formatted.endsWith("Reply naturally in your own distinct voice (never mimic ARIA):"))
+        assertTrue(formatted.contains("\"Yes, and\" or \"Yes, but also\""))
         assertTrue(formatted.contains("ARIA: Turn 11:"))
         assertTrue(formatted.contains("YOU: Turn 16:"))
 
         val shortFormatted = BlindTestArenaController.formatOnboardPeerPrompt(
             messages = listOf(
                 "user" to "ARIA replied:\nI enjoy finding quiet structure in chaos.",
-                "assistant" to "You do love a tidy corner in a thunderstorm.",
+                "assistant" to "Yes, but also—what if too much order kills the signal?",
                 "user" to "[THIRD PARTY]: What about laughter?"
             ),
             maxChars = OnboardLlmEngine.MAX_ONBOARD_USER_CHARS
         )
         assertTrue(shortFormatted.contains("ARIA: I enjoy finding quiet structure in chaos."))
-        assertTrue(shortFormatted.contains("YOU: You do love a tidy corner in a thunderstorm."))
+        assertTrue(shortFormatted.contains("YOU: Yes, but also—what if too much order kills the signal?"))
         assertTrue(shortFormatted.contains("[THIRD PARTY]: What about laughter?"))
     }
 
     @Test
-    fun enforcesBicameralForAllInteractionsAndUsesWarmAntiMimicryPeerPrompt() = runBlocking {
+    fun enforcesBicameralAndUsesConstructiveCounterpointPromptWithPresets() = runBlocking {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         try {
             val transport = FakeLocalTransport(
-                peerReplyFn = { "ARIA: You always reach for crisp metaphors when things get tender." },
-                ariaReplyFn = { "Maybe precision is just how I stay gentle with a big question." }
+                peerReplyFn = { "ARIA: Yes, and in urban ecology rigid grids collapse under rare shocks—what survives?" },
+                ariaReplyFn = { "Adaptive neighborhoods keep redundant paths open so pressure dissipates instead of breaking." }
             )
             val customTransport = object : ArenaTransport by transport {
                 override suspend fun callAria(request: ArenaAriaRequest): ArenaAriaResponse {
@@ -201,8 +201,8 @@ class BlindTestArenaTest {
                     return base.copy(
                         bicameralUsed = true,
                         pipelineLabel = "Bicameral 5-Stage",
-                        alphaSummary = "Noticed structural metaphor framing.",
-                        betaSummary = "Heard affectionate teasing undertone.",
+                        alphaSummary = "Mapped redundant routing topology.",
+                        betaSummary = "Heard urban resilience metaphor.",
                         harmonyScore = 0.88f,
                         conscienceVerdict = "clear"
                     )
@@ -211,55 +211,102 @@ class BlindTestArenaTest {
             val controller = BlindTestArenaController(scope = scope, transport = customTransport)
             val prompt = controller.state.value.peerSystemPrompt
             assertTrue(prompt.length <= OnboardLlmEngine.MAX_ONBOARD_SYSTEM_CHARS)
-            assertTrue("Expected clinical psychologist framing", "clinical psychologist" in prompt.lowercase())
-            assertTrue("Expected dear friend framing", "dear, dear friend" in prompt.lowercase())
-            assertTrue("Expected anti-mimicry directive", "never ever mimic" in prompt.lowercase())
+            assertTrue("Expected counterpoint framing", "counterpoint" in prompt.lowercase())
+            assertTrue("Expected yes, and cue", "yes, and" in prompt.lowercase())
+            assertTrue("Expected yes, but also cue", "yes, but also" in prompt.lowercase())
+            assertFalse("Avoid negative-priming word 'mimic'", "mimic" in prompt.lowercase())
+            assertFalse("Avoid negative-priming word 'parrot'", "parrot" in prompt.lowercase())
+
+            // Every preset fits onboard budget and avoids negative-priming / leak markers
+            com.example.arena.ArenaPeerPreset.entries.forEach { preset ->
+                assertTrue(
+                    "Preset ${preset.label} too long: ${preset.systemPrompt.length}",
+                    preset.systemPrompt.length <= OnboardLlmEngine.MAX_ONBOARD_SYSTEM_CHARS
+                )
+                assertFalse("mimic" in preset.systemPrompt.lowercase())
+                assertFalse("supervisor" in preset.systemPrompt.lowercase())
+            }
 
             controller.setSeed("Start chatting.")
             assertTrue(controller.runOneTurn())
-            assertTrue(controller.injectThirdParty("What pattern stands out most?"))
+            assertTrue(controller.injectThirdParty("How does that compare to memory?"))
 
-            // Both normal turn and 3rd-party injection must enforce bicameral processing
             assertEquals(2, transport.ariaRequests.size)
             assertTrue(transport.ariaRequests.all { it.enforceBicameral })
-
-            // Leading speaker tag stripped so peer never impersonates ARIA
             assertEquals(
-                "You always reach for crisp metaphors when things get tender.",
+                "Yes, and in urban ecology rigid grids collapse under rare shocks—what survives?",
                 controller.state.value.entries.first { it.role == ArenaRole.PEER }.text
             )
             assertEquals("Bicameral 5-Stage", controller.state.value.lastAriaPipeline)
 
-            // Bicameral internal telemetry recorded strictly in local-only supervisor log
             val supLog = controller.state.value.supervisorNotes.joinToString("\n") { it.text }
             assertTrue("harmony=88%" in supLog)
-            assertTrue("Noticed structural metaphor framing." in supLog)
-            assertTrue("Heard affectionate teasing undertone." in supLog)
+            assertTrue("Mapped redundant routing topology." in supLog)
 
-            // Verify telemetry never leaks into Peer history
             val peerBlob = controller.snapshotPeerHistoryForTest().joinToString("\n") { it.second }
             assertFalse("harmony=88%" in peerBlob)
-            assertFalse("Noticed structural metaphor framing." in peerBlob)
+            assertFalse("Mapped redundant routing topology." in peerBlob)
 
-            // Customizing and resetting peer identity prompt works cleanly
-            controller.updatePeerSystemPrompt("Custom peer prompt.")
-            assertEquals("Custom peer prompt.", controller.state.value.peerSystemPrompt)
+            controller.applyPeerPreset(com.example.arena.ArenaPeerPreset.DEVILS_ADVOCATE)
+            assertEquals(
+                com.example.arena.ArenaPeerPreset.DEVILS_ADVOCATE.systemPrompt,
+                controller.state.value.peerSystemPrompt
+            )
             controller.resetPeerSystemPrompt()
             assertEquals(BlindTestArenaController.PEER_SYSTEM_PROMPT, controller.state.value.peerSystemPrompt)
 
-            // Mimicry detector catches verbatim echoes without flagging distinct responses
+            // 4-gram lifted phrase and verbatim echo are caught; distinct counterpoint is not
             assertTrue(
                 BlindTestArenaController.looksLikeMimicry(
-                    "Maybe precision is just how I stay gentle with a big question.",
-                    "Maybe precision is just how I stay gentle with a big question."
+                    "I think redundant paths open so pressure dissipates is true.",
+                    "Adaptive neighborhoods keep redundant paths open so pressure dissipates instead of breaking."
                 )
             )
             assertFalse(
                 BlindTestArenaController.looksLikeMimicry(
-                    "That sounds like a wonderfully neat dodge, old friend—what hides behind it?",
-                    "Maybe precision is just how I stay gentle with a big question."
+                    "Yes, but also in finance too much redundancy creates slow coordination costs—where is the balance?",
+                    "Adaptive neighborhoods keep redundant paths open so pressure dissipates instead of breaking."
                 )
             )
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun retriesPeerWithCounterpointHintWhenDraftEchoesAria() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            var peerCalls = 0
+            val ariaLine = "Memory edits the map carefully while keeping the same compass steady."
+            val transport = FakeLocalTransport(
+                peerReplyFn = { req ->
+                    peerCalls++
+                    when {
+                        peerCalls == 1 -> "Yes, and what happens when a map outlives the coastline it charted?"
+                        req.retryHint == null -> "Memory edits the map carefully while keeping the same compass steady."
+                        else -> "Yes, but also cartographers erase borders for politics, not accuracy—who gets to rewrite yours?"
+                    }
+                },
+                ariaReplyFn = { ariaLine }
+            )
+            val controller = BlindTestArenaController(scope = scope, transport = transport)
+            controller.setSeed("Discuss memory.")
+
+            assertTrue(controller.runOneTurn()) // Turn 1 seeds ARIA reply
+            assertTrue(controller.runOneTurn()) // Turn 2 first draft echoes ARIA -> retry triggers
+
+            assertEquals(3, transport.peerRequests.size)
+            assertTrue("Expected retryHint on 3rd peer call", transport.peerRequests[2].retryHint != null)
+            val secondPeerEntry = controller.state.value.entries.filter { it.role == ArenaRole.PEER }[1]
+            assertTrue(secondPeerEntry.text.startsWith("Yes, but also cartographers"))
+
+            val supNotes = controller.state.value.supervisorNotes.joinToString("\n") { it.text }
+            assertTrue("Expected retry log in supervisor notes", "Accepted counterpoint retry" in supNotes)
+            // Echoed draft must NOT contaminate Peer history
+            val peerBlob = controller.snapshotPeerHistoryForTest().joinToString("\n") { it.second }
+            assertFalse("Supervisor note leaked", "Accepted counterpoint retry" in peerBlob)
+            assertTrue(peerBlob.contains("cartographers erase borders"))
         } finally {
             scope.cancel()
         }

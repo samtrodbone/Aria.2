@@ -40,6 +40,7 @@ import com.example.ai.OnboardModelPreset
 import com.example.ai.QwenProtocol
 import com.example.aria.CognitiveFaculty
 import com.example.aria.FacultyCortexSettings
+import com.example.arena.ArenaPeerPreset
 import com.example.data.ConfigProposalEntity
 import com.example.data.HealingDiagnosisEntity
 import com.example.data.SelfWriteProposalEntity
@@ -108,6 +109,7 @@ fun StudioScreen(
     onArenaUpdateSeed: (String) -> Unit = {},
     onArenaUpdatePeerPrompt: (String) -> Unit = {},
     onArenaResetPeerPrompt: () -> Unit = {},
+    onArenaApplyPeerPreset: (ArenaPeerPreset) -> Unit = {},
     onArenaUpdateDelay: (String) -> Unit = {},
     onArenaUpdatePeerModel: (String) -> Unit = {},
     onArenaInjectThirdParty: (String) -> Unit = {},
@@ -274,6 +276,7 @@ fun StudioScreen(
                         onUpdateSeed = onArenaUpdateSeed,
                         onUpdatePeerPrompt = onArenaUpdatePeerPrompt,
                         onResetPeerPrompt = onArenaResetPeerPrompt,
+                        onApplyPeerPreset = onArenaApplyPeerPreset,
                         onUpdateDelay = onArenaUpdateDelay,
                         onUpdatePeerModel = onArenaUpdatePeerModel,
                         onInjectThirdParty = onArenaInjectThirdParty
